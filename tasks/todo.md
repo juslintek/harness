@@ -54,6 +54,9 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 ## Wave 4: signed releases and phone/distribution
 
+- [x] Native release preparation checkpoint: add the unsigned package workflow, manual main-only signed preflight, Android signing/recovery helper and check, macOS bundle runtime check, and signing prerequisites. Source review passed; normal commit hooks passed. Android APK signing/recovery/concurrency and .NET 10.0.403 Release publishes for win-x64/linux-x64/linux-arm64 have local evidence; universal macOS Swift/Zig/UI build and fresh-HOME health/shutdown check passed. Android testing used disposable keys; no production signing key was accessed.
+- [ ] Signed CI remains blocked on a restricted `harness-signing` runner group and protected `native-signing` environment, plus Apple Developer ID/notarization and Apple Distribution identities/provisioning profile, and a trusted Windows Authenticode identity. Owner: repository owner; next action: configure these external prerequisites, then run signed mode from `main` and verify the resulting signatures. No credentials or identities are configured in this checkpoint.
+- [ ] Await fresh PR #12 CI after push. Prior six reported jobs passed; TypeScript run `47317292709` failed in the memory access shutdown hook at 2,352/1, with its fix pending in `fix/memory-drain-shutdown`. New CI is separate from the superseded run.
 - [ ] Android: build native package; document private local signing-key generation and verify signature without exposing key material.
 - [ ] iOS: prepare native package workflow and document required Apple identity/enrollment; trusted signature remains blocked until supplied.
 - [ ] macOS: prepare native release workflow and verify trusted signature/notarization when Apple identity is available.

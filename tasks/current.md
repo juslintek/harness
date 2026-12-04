@@ -10,9 +10,9 @@ trusted signing identities are unavailable. Keep incomplete gates open.
 
 ## Integration checkout
 
-`/Users/linasjusys/harness`, branch `feat/platform-completion-20261204`. The latest implementation
-commit is `f8b624e` (`feat(runtimes): add generation-safe checkout publication store`); the last verified push remains
-`fab58981c445777d07039ec97e7b80b58192cfa5` until the current push finishes. The macOS checkpoint is committed as `ddc6795`
+`/Users/linasjusys/harness`, branch `feat/platform-completion-20261204`. The storage implementation
+is `f8b624e` (`feat(runtimes): add generation-safe checkout publication store`); native release preparation is integrated locally as `5661d45` and awaits push. The last verified remote SHA is
+`b0ce33e73ca63515d1bf54e4dfdd67e2a6a0922e`. The macOS checkpoint is committed as `ddc6795`
 (`feat(desktop): add macOS runs and approvals`), and the .NET checkpoint as `d1d9789`
 (`feat(desktop): add native Windows and Linux client`). Memory shutdown/Git and real-HOME guard
 fixes remain in the branch; their hooks passed 2,333 backend tests plus type/dependency/duplicate/size checks.
@@ -28,7 +28,11 @@ coverage was Headless on macOS, not a Windows/Linux app-window run. The three re
 The normal pre-push hook ran `android-test`, `ios-test`, and `protected-branches` successfully;
 `deps`, `dup`, `knip`, `size`, `test`, and `typecheck` reported no matching push files. The GitHub
 connector found no push workflow runs or combined statuses for `fab58981`; CI is configured for
-pull requests or main pushes, and this feature branch has no pull request yet.
+pull requests or main pushes. Draft PR #12 (`https://github.com/juslintek/harness/pull/12`) is
+open. Its six reported CI jobs passed; the earlier TypeScript run `47317292709` failed in the
+memory access shutdown hook at 2,352/1, and its fix remains in the separate
+`fix/memory-drain-shutdown` worktree. A new push starts fresh CI; cancellation of superseded runs
+is not a failure.
 
 ## Active worktrees
 
@@ -54,13 +58,15 @@ pull requests or main pushes, and this feature branch has no pull request yet.
   projects, and task inspector. The complete workspace regression has not passed: current
   debugging is on held request races, account reactivation, revocation and cleanup. Do not claim
   checkpoint 1 complete from the partial run.
-- Native release preparation is in `/Users/linasjusys/.codex/worktrees/native-release-preparation/harness`,
-  branch `feat/native-release-preparation`, still uncommitted at `fab58981`. Owner has changed
-  `.github/workflows/native-packages.yml`, `docs/native-release.md`, and `scripts/android-release.sh`.
-  Root review found bundle, signing runner, Android key concurrency/checksum, dotnet PR-path/SDK,
-  and iOS plist escaping issues; fixes are in progress. Local Android, Linux x64/arm64 .NET, and
-  universal Swift builds and unsigned DMG checksum passed. Apple/Windows trusted identities remain
-  external prerequisites. No release workflow is approved or integrated yet.
+- Native release preparation is integrated from `/Users/linasjusys/.codex/worktrees/native-release-preparation/harness`
+  as `5661d45`, limited to six approved files. Evidence includes Android release APK signing,
+  concurrent key creation/signing, checksum recovery and refusal checks; .NET 10.0.403 Release
+  publishes for win-x64, linux-x64 and linux-arm64; universal macOS Swift/Zig/UI builds; and a fresh-
+  HOME macOS package health/shutdown check. The Android check used a temporary key; the existing
+  developer key was not read or changed. Signed runner access controls and Apple/Windows identities
+  remain unconfigured external gates. This is release preparation, not signed-release or end-user
+  installation proof. The six-file commit did not change the existing tag release workflow. The
+  new push's CI is pending.
 - Desktop Core base: `/Users/linasjusys/.codex/worktrees/desktop-remote-core`, branch
   `feat/desktop-remote-core`, `72b1d1e` on `b3d16295`. This base is included in the native UI branch.
   It adds validated origins, blocks redirects, constrains paths and emits ASCII IDN Origin.
@@ -92,8 +98,7 @@ must be rehearsed while quiescent, preserving index, dirty/untracked files and o
 
 ## Next steps
 
-1. Push the reviewed store checkpoint, commit the approved native workspace plan, and open a draft
-   PR for review/CI. Do not merge.
+1. Push the integrated platform branch and track fresh PR #12 CI. Do not merge.
 2. Finish native workspace checkpoint 1 from
    `docs/superpowers/plans/2026-12-04-native-workspace.md`. Add access-loss clearing and distinct
    auth/unsupported/transport states, finish held-request and account reactivation regressions,
