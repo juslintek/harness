@@ -15,6 +15,7 @@ import {
   onTaskChange,
   removeDependency,
   taskDetail,
+  taskEditHash,
   updateTask,
 } from "./repo";
 
@@ -42,6 +43,7 @@ export {
   removeDependency,
   setRemoteTasks,
   taskDetail,
+  taskEditHash,
   updateTask,
 };
 

@@ -52,6 +52,7 @@ export interface CommentView {
 
 export interface TaskDetail {
   task: TaskView;
+  editHash?: string | undefined;
   deps: TaskView[];
   subtasks: TaskView[];
   comments: CommentView[];
@@ -80,6 +81,10 @@ export const taskViewSchema: z.ZodType<TaskView> = z.object({
 
 export const taskDetailSchema: z.ZodType<TaskDetail> = z.object({
   task: taskViewSchema,
+  editHash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   deps: z.array(taskViewSchema),
   subtasks: z.array(taskViewSchema),
   comments: z.array(
@@ -132,6 +137,7 @@ export const createTaskBody: z.ZodType<CreateTaskBody> = z
   .strict();
 
 export interface TaskPatchBody {
+  baseHash?: string | undefined;
   title?: string | undefined;
   description?: string | undefined;
   estimateMinutes?: number | null | undefined;
@@ -139,6 +145,10 @@ export interface TaskPatchBody {
 }
 export const taskPatchBody: z.ZodType<TaskPatchBody> = z
   .object({
+    baseHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     title: title.optional(),
     description: z.string().max(20000).optional(),
     estimateMinutes: z.number().int().min(0).max(525600).nullable().optional(),

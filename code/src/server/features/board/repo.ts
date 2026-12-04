@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import type { CommentView, Status, TaskDetail, TaskView } from "../../../shared/board";
 import { DomainError } from "../../route-kit";
 import { personOf } from "../orgs/api";
@@ -65,6 +66,23 @@ const commentView = (db: Database, r: Raw): CommentView => ({
 export function getTask(db: Database, id: string): TaskView | null {
   const r = db.query<Raw, [string]>("SELECT * FROM tasks WHERE id = ?").get(id);
   return r ? taskView(db, r) : null;
+}
+
+export function taskEditHash(
+  task: Pick<TaskView, "id" | "title" | "description" | "estimateMinutes" | "assigneeId">,
+): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        task.id,
+        task.title,
+        task.description,
+        task.estimateMinutes,
+        task.assigneeId,
+      ]),
+      "utf8",
+    )
+    .digest("hex");
 }
 export function getTaskByNumber(db: Database, orgId: string, number: number): TaskView | null {
   const r = db
@@ -237,6 +255,7 @@ export function taskDetail(db: Database, id: string): TaskDetail {
       .map((r) => taskView(db, r));
   return {
     task,
+    editHash: taskEditHash(task),
     deps: tasks(
       "SELECT t.* FROM tasks t JOIN task_deps d ON d.depends_on = t.id WHERE d.task_id = ? ORDER BY t.number",
     ),

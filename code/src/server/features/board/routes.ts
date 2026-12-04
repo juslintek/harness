@@ -35,6 +35,7 @@ import {
   releaseTask,
   removeDependency,
   taskDetail,
+  taskEditHash,
   updateTask,
 } from "./api";
 
@@ -126,16 +127,27 @@ function taskRoutes(db: Database, app: Hono<AuthEnv>): void {
     return found instanceof Response ? found : c.json(taskDetail(db, found.task.id));
   });
   app.patch("/tasks/:id", async (c) => {
-    const found = taskScope(db, c, "write");
-    if (found instanceof Response) return found;
+    const initial = taskScope(db, c, "write");
+    if (initial instanceof Response) return initial;
     const body = await parseBody(c, taskPatchBody);
     if (body instanceof Response) return body;
-    // An assignee who has since lost write access stays on the task; only a change is checked.
-    const changed = body.assigneeId !== undefined && body.assigneeId !== found.task.assigneeId;
-    if (changed && !assignable(db, found.task.projectId, body.assigneeId)) {
-      return c.json({ error: "invalid assignee" }, 400);
-    }
-    return c.json(updateTask(db, found.task.id, defined(body), found.member.id));
+    const updated = db
+      .transaction((): TaskView | Response => {
+        const found = taskScope(db, c, "write");
+        if (found instanceof Response) return found;
+        // An assignee who lost write access stays assigned unless the patch changes them.
+        const changed = body.assigneeId !== undefined && body.assigneeId !== found.task.assigneeId;
+        if (changed && !assignable(db, found.task.projectId, body.assigneeId)) {
+          return c.json({ error: "invalid assignee" }, 400);
+        }
+        const { baseHash, ...patch } = body;
+        if (baseHash !== undefined && baseHash !== taskEditHash(found.task)) {
+          return c.json({ error: "stale_edit" }, 409);
+        }
+        return updateTask(db, found.task.id, defined(patch), found.member.id);
+      })
+      .immediate();
+    return updated instanceof Response ? updated : c.json(updated);
   });
   app.post("/tasks/:id/comments", async (c) => {
     const found = taskScope(db, c, "write");
