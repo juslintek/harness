@@ -57,6 +57,11 @@ let nextTaskListResponseId = 0;
 const heldTaskListResponses = new Map<number, () => void>();
 let holdNextTaskDetailRead = false;
 let releaseHeldTaskDetailRead: (() => void) | null = null;
+let failNextTaskDetailRead = false;
+let holdTaskDetailReadsAfterFailure = false;
+let nextTaskEditHashMode: "omit" | "malformed" | "wrong-type" | null = null;
+let omitTaskEditHashesUntilRestored = false;
+let failNextProjectWritersRead = false;
 let holdNextTaskDetailResponse = false;
 let nextTaskDetailResponseId = 0;
 let holdTaskDetailResponsesFor: string | null = null;
@@ -71,6 +76,10 @@ let releaseHeldCommentResponse: (() => void) | null = null;
 let corruptNextCommentResponse = false;
 let corruptNextTaskResponse = false;
 let refuseNextCommentForStepUp = false;
+let holdNextTaskPatch = false;
+let releaseHeldTaskPatch: (() => void) | null = null;
+let corruptNextTaskPatchResponse = false;
+let omitNextTaskEditHashAfterPatch = false;
 let holdNextWorkspaceRead = false;
 let releaseHeldWorkspaceRead: (() => void) | null = null;
 let holdNextWorkspaceResponse = false;
@@ -124,7 +133,7 @@ const wrappedApp = new Proxy(app, {
       }
       if (workspaceReadId !== null)
         process.stdout.write(`${JSON.stringify({ type: "workspace-read-started", path: url.pathname, readId: workspaceReadId })}\n`);
-      if (request.method !== "GET" && /^\/api\/(?:projects\/[^/]+\/tasks|tasks\/[^/]+\/(?:comments|move|checkout|release|deps))$/.test(url.pathname))
+      if (request.method !== "GET" && /^\/api\/(?:projects\/[^/]+\/tasks|tasks\/[^/]+(?:\/(?:comments|move|checkout|release|deps))?)$/.test(url.pathname))
         writeRequestCount++;
       if (request.method === "POST" && url.pathname === "/api/auth/email/request") {
         const body = await request.clone().json() as { email?: string };
@@ -165,6 +174,15 @@ const wrappedApp = new Proxy(app, {
       }
       if (request.method === "GET" && /^\/api\/tasks\/[^/]+$/.test(url.pathname)) {
         taskDetailReadCount++;
+        if (failNextTaskDetailRead) {
+          failNextTaskDetailRead = false;
+          if (holdTaskDetailReadsAfterFailure) {
+            holdTaskDetailReadsAfterFailure = false;
+            holdTaskDetailReads = true;
+          }
+          process.stdout.write(`${JSON.stringify({ type: "task-detail-read-failed", path: url.pathname, status: 503 })}\n`);
+          return Response.json({ error: "fixture_failure" }, { status: 503 });
+        }
         if (unauthorizedNextTaskDetailRead) {
           unauthorizedNextTaskDetailRead = false;
           process.stdout.write(`${JSON.stringify({ type: "task-detail-unauthorized-served", path: url.pathname, status: 401 })}\n`);
@@ -181,6 +199,15 @@ const wrappedApp = new Proxy(app, {
           });
         }
         const response = await fetchApp(request, environment as never);
+        if ((nextTaskEditHashMode !== null || omitTaskEditHashesUntilRestored) && response.ok) {
+          const mode = omitTaskEditHashesUntilRestored ? "omit" : nextTaskEditHashMode!;
+          nextTaskEditHashMode = null;
+          const detail = await response.clone().json() as Record<string, unknown>;
+          if (mode === "omit") delete detail.editHash;
+          else detail.editHash = mode === "wrong-type" ? 42 : "not-a-sha256-hash";
+          process.stdout.write(`${JSON.stringify({ type: "task-edit-hash-modified", path: url.pathname, mode })}\n`);
+          return Response.json(detail, { status: response.status });
+        }
         if (holdNextTaskDetailResponse || holdTaskDetailResponsesFor === url.pathname) {
           holdNextTaskDetailResponse = false;
           const requestId = ++nextTaskDetailResponseId;
@@ -190,6 +217,35 @@ const wrappedApp = new Proxy(app, {
         }
         if (wasHeld) process.stdout.write(`${JSON.stringify({ type: "released-task-detail-read" })}\n`);
         return response;
+      }
+      if (request.method === "PATCH" && /^\/api\/tasks\/[^/]+$/.test(url.pathname)) {
+        const requestBody = await request.clone().json() as Record<string, unknown>;
+        process.stdout.write(`${JSON.stringify({ type: "task-patch-received", path: url.pathname,
+          keys: Object.keys(requestBody).sort() })}\n`);
+        if (holdNextTaskPatch) {
+          holdNextTaskPatch = false;
+          process.stdout.write(`${JSON.stringify({ type: "held-task-patch", path: url.pathname })}\n`);
+          await new Promise<void>((resolve) => { releaseHeldTaskPatch = resolve; });
+          process.stdout.write(`${JSON.stringify({ type: "released-task-patch", path: url.pathname })}\n`);
+        }
+        const response = await fetchApp(request, environment as never);
+        process.stdout.write(`${JSON.stringify({ type: "task-patch-responded", path: url.pathname,
+          title: requestBody.title, status: response.status })}\n`);
+        if (omitNextTaskEditHashAfterPatch) {
+          omitNextTaskEditHashAfterPatch = false;
+          omitTaskEditHashesUntilRestored = true;
+        }
+        if (corruptNextTaskPatchResponse && response.ok) {
+          corruptNextTaskPatchResponse = false;
+          process.stdout.write(`${JSON.stringify({ type: "task-patch-response-corrupted", path: url.pathname })}\n`);
+          return new Response("{", { status: response.status, headers: { "content-type": "application/json" } });
+        }
+        return response;
+      }
+      if (request.method === "GET" && /^\/api\/projects\/[^/]+\/members$/.test(url.pathname) && failNextProjectWritersRead) {
+        failNextProjectWritersRead = false;
+        process.stdout.write(`${JSON.stringify({ type: "project-writers-read-failed", path: url.pathname, status: 503 })}\n`);
+        return Response.json({ error: "fixture_failure" }, { status: 503 });
       }
       if (request.method === "GET" && /^\/api\/projects\/[^/]+\/tasks$/.test(url.pathname)) {
         projectReadCount++;
@@ -426,7 +482,7 @@ try {
 }
 
 for await (const line of createInterface({ input: process.stdin })) {
-  let command: { action?: string; taskId?: string; requestId?: number };
+  let command: { action?: string; taskId?: string; requestId?: number; title?: string };
   try { command = JSON.parse(line) as { action?: string; taskId?: string; requestId?: number }; }
   catch {
     process.stderr.write("fixture received malformed control data\n");
@@ -438,6 +494,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (response.status !== 200) throw new Error("fixture grant revocation failed");
     }
     process.stdout.write(`${JSON.stringify({ type: "project-revoked" })}\n`);
+  } else if (command.action === "owner-edit-task" && command.taskId && command.title) {
+    const current = await checkedJson<{ editHash: string; task: { description: string; estimateMinutes: number | null; assigneeId: string | null } }>(
+      await request(`/api/tasks/${command.taskId}`, "GET", undefined, ownerCookie), 200);
+    const response = await request(`/api/tasks/${command.taskId}`, "PATCH", {
+      baseHash: current.editHash,
+      title: command.title,
+      description: current.task.description,
+      estimateMinutes: current.task.estimateMinutes,
+      assigneeId: current.task.assigneeId,
+    }, ownerCookie);
+    process.stdout.write(`${JSON.stringify({ type: "owner-edit-result", status: response.status })}\n`);
   } else if (command.action === "comment-owner-parent") {
     const comment = await checkedJson<{ id: string }>(
       await request(`/api/tasks/${ownerTaskId}/comments`, "POST", { body: "Owner realtime comment" }, ownerCookie), 201);
@@ -545,6 +612,33 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (command.action === "hold-next-comment-write") {
     holdNextCommentWrite = true;
     process.stdout.write(`${JSON.stringify({ type: "armed-comment-write" })}\n`);
+  } else if (command.action === "hold-next-task-patch") {
+    holdNextTaskPatch = true;
+    process.stdout.write(`${JSON.stringify({ type: "armed-task-patch" })}\n`);
+  } else if (command.action === "corrupt-next-task-patch-response") {
+    corruptNextTaskPatchResponse = true;
+    process.stdout.write(`${JSON.stringify({ type: "task-patch-response-corruption-armed" })}\n`);
+  } else if (command.action === "omit-next-task-edit-hash-after-next-patch") {
+    omitNextTaskEditHashAfterPatch = true;
+    process.stdout.write(`${JSON.stringify({ type: "task-edit-hash-after-patch-armed" })}\n`);
+  } else if (command.action === "restore-task-edit-hash") {
+    omitTaskEditHashesUntilRestored = false;
+    process.stdout.write(`${JSON.stringify({ type: "task-edit-hash-restored" })}\n`);
+  } else if (command.action === "fail-next-task-detail-read-and-hold-retry") {
+    failNextTaskDetailRead = true;
+    holdTaskDetailReadsAfterFailure = true;
+    process.stdout.write(`${JSON.stringify({ type: "task-detail-read-failure-armed" })}\n`);
+  } else if (command.action === "omit-next-task-edit-hash" || command.action === "malform-next-task-edit-hash" ||
+      command.action === "wrong-type-next-task-edit-hash") {
+    nextTaskEditHashMode = command.action === "omit-next-task-edit-hash" ? "omit" :
+      command.action === "wrong-type-next-task-edit-hash" ? "wrong-type" : "malformed";
+    process.stdout.write(`${JSON.stringify({ type: "task-edit-hash-modification-armed", mode: nextTaskEditHashMode })}\n`);
+  } else if (command.action === "fail-next-project-writers-read") {
+    failNextProjectWritersRead = true;
+    process.stdout.write(`${JSON.stringify({ type: "project-writers-read-failure-armed" })}\n`);
+  } else if (command.action === "release-task-patch") {
+    releaseHeld(releaseHeldTaskPatch);
+    releaseHeldTaskPatch = null;
   } else if (command.action === "unauthorized-next-comment-write") {
     unauthorizedNextCommentWrite = true;
     process.stdout.write(`${JSON.stringify({ type: "unauthorized-comment-write-armed" })}\n`);

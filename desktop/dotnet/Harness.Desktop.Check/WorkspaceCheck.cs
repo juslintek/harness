@@ -96,6 +96,544 @@ static class WorkspaceCheck
             FindListContaining(window, "Native control task").SelectedItem = uiTask;
             Wait(() => Inspector(window).Text?.Contains("Native control task", StringComparison.Ordinal) == true,
                 "the created task could not be selected in the native board");
+            newTitle.Text = "Native editor task";
+            Click(window, "Create task");
+            WaitForAction(window, "Task created.", "Create task");
+            Wait(() => FindTask(window, "Native editor task") is not null,
+                "the isolated task editor task did not appear on the board");
+            var editorTask = FindTask(window, "Native editor task")!;
+            FindListContaining(window, "Native editor task").SelectedItem = editorTask;
+            Wait(() => Inspector(window).Text?.Contains("Native editor task", StringComparison.Ordinal) == true,
+                "the isolated task editor task could not be selected");
+
+            var editorTitle = Find<TextBox>(window, "Edit task title");
+            var editorDescription = Find<TextBox>(window, "Edit task description");
+            var editorEstimate = Find<TextBox>(window, "Edit task estimate minutes");
+            var editorAssignee = Find<ComboBox>(window, "Edit task assignee");
+            var editorSave = Find<Button>(window, "Save task fields");
+            var editorStatus = Find<TextBlock>(window, "Task editor status");
+            var detailReadsBeforeEditor = fixture.Snapshot().TaskDetailReads;
+            Wait(() => editorAssignee.Items.Count > 1, "the native editor did not load writable assignees");
+            var writers = Task.Run(() => api.ListProjectWritersAsync(ownerProject.Id)).GetAwaiter().GetResult();
+            Expect(writers.Length > 0, "the real project-writer endpoint returned no writable assignees");
+            editorTitle.Text = string.Concat(Enumerable.Repeat("😀", 200));
+            editorDescription.Text = string.Concat(Enumerable.Repeat("😀", 20_000));
+            editorEstimate.Text = "1.5";
+            Expect(!editorSave.IsEnabled, "the task editor allowed fractional minutes");
+            editorEstimate.Text = "-1";
+            Expect(!editorSave.IsEnabled, "the task editor allowed negative minutes");
+            editorEstimate.Text = "525601";
+            Expect(!editorSave.IsEnabled, "the task editor allowed minutes above the server limit");
+            editorEstimate.Text = "525600";
+            editorAssignee.SelectedIndex = 1;
+            Expect(editorAssignee.SelectedItem is not null &&
+                (editorAssignee.SelectedItem.ToString() ?? "").Contains(writers[0].DisplayName, StringComparison.Ordinal),
+                $"the native assignee picker did not select its first writer: {editorAssignee.SelectedItem}");
+            Click(window, "Save task fields");
+            var boundaryPatch = fixture.WaitForPumping("task-patch-responded",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            Expect(boundaryPatch.GetProperty("status").GetInt32() == 200,
+                $"the backend refused valid task edit fields with HTTP {boundaryPatch.GetProperty("status").GetInt32()}");
+            var boundaryDetail = Task.Run(() => api.GetTaskDetailAsync(editorTask.Id)).GetAwaiter().GetResult();
+            Expect(boundaryDetail.Task.Title.EnumerateRunes().Count() == 200 &&
+                boundaryDetail.Task.Description.EnumerateRunes().Count() == 20_000 &&
+                boundaryDetail.Task.EstimateMinutes == 525600 && boundaryDetail.Task.AssigneeId == writers[0].Id,
+                "the native editor did not persist its codepoint boundary, estimate, and assignee values");
+            Expect(ReferenceEquals(editorTitle, Find<TextBox>(window, "Edit task title")) &&
+                editorTitle.Text == boundaryDetail.Task.Title && editorDescription.Text == boundaryDetail.Task.Description &&
+                editorEstimate.Text == "525600",
+                $"the editor controls changed identity or contents before acknowledging the confirmed server version: same={ReferenceEquals(editorTitle, Find<TextBox>(window, "Edit task title"))}, title={editorTitle.Text == boundaryDetail.Task.Title}, description={editorDescription.Text == boundaryDetail.Task.Description}, estimate={editorEstimate.Text}, assignee={editorAssignee.SelectedItem}");
+            Wait(() => Find<TextBlock>(window, "Task action status").Text == "Task fields saved.",
+                "the successful field PATCH had not completed before the receipt refresh began");
+            Click(window, "Refresh tasks");
+            Wait(() => FindOrNull<TextBox>(window, "Edit task title") is not null,
+                "the fresh detail refresh removed the selected task editor");
+            var refreshedEditorTitle = Find<TextBox>(window, "Edit task title");
+            Wait(() => editorStatus.Text is "Task fields saved." or "Task fields loaded from the server.",
+                $"the native field editor did not confirm the fresh server version: {editorStatus.Text}; same={ReferenceEquals(editorTitle, refreshedEditorTitle)}; enabled={editorSave.IsEnabled}; selected={typeof(BoardView).GetField("selectedTaskId", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(window.GetVisualDescendants().OfType<BoardView>().Single())}; detailReadsBefore={detailReadsBeforeEditor}; action={Find<TextBlock>(window, "Task action status").Text}; board={Find<TextBlock>(window, "Board status").Text}; snapshot={fixture.Snapshot()}");
+            var liveEditor = window.GetVisualDescendants().Single(control => control.GetType().Name == "TaskEditor");
+            var draftAssigneeId = liveEditor.GetType().GetField("draftAssigneeId", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(liveEditor);
+            Wait(() => (editorAssignee.SelectedItem?.ToString() ?? "").Contains(writers[0].DisplayName, StringComparison.Ordinal),
+                $"the fresh detail did not keep the task's selected assignee in the editor: selected={editorAssignee.SelectedItem}, draftId={draftAssigneeId}, expected={writers[0].Id}, items={editorAssignee.Items.Count}");
+
+            editorEstimate.Text = "1.";
+            Click(window, "Refresh tasks");
+            Wait(() => editorEstimate.Text == "1.", "a task refresh erased the incomplete estimate input");
+            Expect(!editorSave.IsEnabled, "the incomplete estimate unexpectedly enabled Save");
+            editorEstimate.Text = "525600";
+
+            FindListContaining(window, "Native control task").SelectedItem = uiTask;
+            Wait(() => Inspector(window).Text?.Contains("Native control task", StringComparison.Ordinal) == true,
+                "the board did not leave the editor task before retrying assignees");
+            fixture.Send("fail-next-project-writers-read");
+            fixture.WaitFor("project-writers-read-failure-armed");
+            var editorTaskRow = FindTaskById(window, editorTask.Id)!;
+            FindListContainingTaskId(window, editorTask.Id).SelectedItem = editorTaskRow;
+            Wait(() => Inspector(window).Text?.Contains(editorTaskRow.Title, StringComparison.Ordinal) == true,
+                "the editor task did not reopen after leaving it");
+            editorTitle = Find<TextBox>(window, "Edit task title");
+            editorDescription = Find<TextBox>(window, "Edit task description");
+            editorEstimate = Find<TextBox>(window, "Edit task estimate minutes");
+            editorAssignee = Find<ComboBox>(window, "Edit task assignee");
+            editorSave = Find<Button>(window, "Save task fields");
+            editorStatus = Find<TextBlock>(window, "Task editor status");
+            Wait(() => editorStatus.Text?.StartsWith("Could not load assignees:", StringComparison.Ordinal) == true,
+                "the editor did not report its failed writer-list request");
+            Expect((editorAssignee.SelectedItem?.ToString() ?? "").Contains("Current assignee", StringComparison.Ordinal),
+                "a writer-list failure dropped the current assignment from the editor");
+            Click(window, "Retry assignee list");
+            Wait(() => editorAssignee.Items.Count > 1 && editorStatus.Text == "Assignee list loaded.",
+                "retrying the writer list did not restore the assignee choices");
+            Expect((editorAssignee.SelectedItem?.ToString() ?? "").Contains(writers[0].DisplayName, StringComparison.Ordinal),
+                "retrying the writer list changed the current task assignment");
+
+            editorTitle.Text = "Draft without an edit hash";
+            fixture.Send("omit-next-task-edit-hash");
+            fixture.WaitFor("task-edit-hash-modification-armed");
+            Click(window, "Refresh tasks");
+            fixture.WaitForPumping("task-edit-hash-modified");
+            Wait(() => editorStatus.Text?.Contains("does not provide a task edit hash", StringComparison.Ordinal) == true,
+                "a missing edit hash did not show the backend compatibility message");
+            Expect(!editorSave.IsEnabled, "the editor allowed Save without an edit hash");
+
+            editorTitle.Text = "Draft with a malformed edit hash";
+            fixture.Send("malform-next-task-edit-hash");
+            fixture.WaitFor("task-edit-hash-modification-armed");
+            Click(window, "Refresh tasks");
+            fixture.WaitForPumping("task-edit-hash-modified");
+            Wait(() => editorStatus.Text?.Contains("does not provide a task edit hash", StringComparison.Ordinal) == true,
+                "a malformed edit hash did not show the backend compatibility message");
+            Expect(!editorSave.IsEnabled, "the editor allowed Save with a malformed edit hash");
+            Click(window, "Refresh tasks");
+            Wait(() => editorStatus.Text == "Task edit hash loaded. Your draft is still here.",
+                "a valid server edit hash did not restore the editor after compatibility checks");
+            Expect(editorTitle.Text == "Draft with a malformed edit hash" && editorSave.IsEnabled,
+                "restoring valid edit capability discarded the draft or kept Save disabled");
+
+            editorTitle.Text = "Draft with a wrong-type edit hash";
+            fixture.Send("wrong-type-next-task-edit-hash");
+            fixture.WaitFor("task-edit-hash-modification-armed");
+            Click(window, "Refresh tasks");
+            fixture.WaitForPumping("task-edit-hash-modified");
+            Wait(() => editorStatus.Text?.Contains("does not provide a task edit hash", StringComparison.Ordinal) == true,
+                "a non-string edit hash did not preserve the task detail and show the compatibility message");
+            Expect(editorTitle.Text == "Draft with a wrong-type edit hash" && !editorSave.IsEnabled,
+                "a non-string edit hash discarded the draft or left Save enabled");
+            Click(window, "Refresh tasks");
+            Wait(() => editorStatus.Text == "Task edit hash loaded. Your draft is still here.",
+                "a valid server edit hash did not restore the editor after a wrong-type compatibility response");
+            Expect(editorTitle.Text == "Draft with a wrong-type edit hash" && editorSave.IsEnabled,
+                "valid capability restored after a non-string hash but the original dirty draft/base was lost");
+
+            editorTitle.Text = "Saved without edit hash";
+            fixture.Send("omit-next-task-edit-hash-after-next-patch");
+            fixture.WaitFor("task-edit-hash-after-patch-armed");
+            Wait(() => editorSave.IsEnabled, "the compatibility receipt draft did not enable Save");
+            Click(window, "Save task fields");
+            var hashlessReceiptPatch = fixture.WaitForPumping("task-patch-responded",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}" &&
+                    message.GetProperty("title").GetString() == "Saved without edit hash");
+            Expect(hashlessReceiptPatch.GetProperty("status").GetInt32() == 200,
+                "the compatibility receipt scenario did not commit its real PATCH");
+            fixture.WaitForPumping("task-edit-hash-modified",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            var hashlessReceiptBoard = window.GetVisualDescendants().OfType<BoardView>().Single();
+            Wait(() => editorStatus.Text?.Contains("does not provide a task edit hash", StringComparison.Ordinal) == true &&
+                !editorSave.IsEnabled && !OperationStateFlag(hashlessReceiptBoard, "IsConfirmedPending", ownerProject.Id, editorTask.Id),
+                $"a successful hashless receipt replaced the backend compatibility message or left Save enabled: status={editorStatus.Text}; title={editorTitle.Text}; enabled={editorSave.IsEnabled}; pending={OperationStateFlag(hashlessReceiptBoard, "IsConfirmedPending", ownerProject.Id, editorTask.Id)}; action={Find<TextBlock>(window, "Task action status").Text}; snapshot={fixture.Snapshot()}");
+            Expect(editorTitle.Text == "Saved without edit hash",
+                "the hashless receipt did not show the committed task version");
+            fixture.Send("omit-next-task-edit-hash");
+            fixture.WaitFor("task-edit-hash-modification-armed");
+            Click(window, "Refresh tasks");
+            fixture.WaitForPumping("task-edit-hash-modified",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            Wait(() => editorStatus.Text?.Contains("does not provide a task edit hash", StringComparison.Ordinal) == true &&
+                !editorSave.IsEnabled,
+                "an ordinary refresh replaced the backend compatibility message or enabled Save");
+            editorTitle.Text = "Draft while edit hash is unavailable";
+            Expect(!editorSave.IsEnabled,
+                "the editor allowed Save for a draft entered while the edit hash was unavailable");
+            fixture.Send("restore-task-edit-hash");
+            fixture.WaitFor("task-edit-hash-restored");
+            Click(window, "Refresh tasks");
+            Wait(() => editorStatus.Text?.Contains("explicitly reapply your draft", StringComparison.Ordinal) == true &&
+                Find<TextBlock>(window, "Task edit conflict server version").Text?.Contains("Saved without edit hash", StringComparison.Ordinal) == true &&
+                Find<Button>(window, "Reapply my draft").IsEnabled && !editorSave.IsEnabled,
+                "restoring a valid edit hash did not stage the current server version for explicit draft review");
+            var returnedHashReviewEditor = window.GetVisualDescendants().Single(control => control.GetType().Name == "TaskEditor");
+            Expect(editorTitle.Text == "Draft while edit hash is unavailable" &&
+                Find<Button>(window, "Reload server version").IsEnabled &&
+                returnedHashReviewEditor.GetType().GetField("baseHash", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(returnedHashReviewEditor)?.ToString() == "",
+                "restoring a valid edit hash advanced the draft base or omitted its explicit reload action");
+            Click(window, "Reapply my draft");
+            Expect(editorTitle.Text == "Draft while edit hash is unavailable" && editorSave.IsEnabled,
+                "explicitly reviewing the current version did not preserve the draft and enable Save");
+            Expect(returnedHashReviewEditor.GetType().GetField("baseHash", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(returnedHashReviewEditor)?.ToString() is { Length: 64 },
+                "explicitly reviewing the current version did not adopt its valid base hash");
+            var writesBeforeReturnedHashDraft = fixture.Snapshot().WriteRequests;
+            Click(window, "Save task fields");
+            var returnedHashDraftPatch = fixture.WaitForPumping("task-patch-responded",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}" &&
+                    message.GetProperty("title").GetString() == "Draft while edit hash is unavailable");
+            Expect(returnedHashDraftPatch.GetProperty("status").GetInt32() == 200,
+                "the explicitly reviewed draft did not save against the restored edit hash");
+            var returnedHashDraftBoard = window.GetVisualDescendants().OfType<BoardView>().Single();
+            Wait(() => (editorStatus.Text is "Task fields saved." or "Task fields loaded from the server.") && !editorSave.IsEnabled &&
+                !OperationStateFlag(returnedHashDraftBoard, "IsConfirmedPending", ownerProject.Id, editorTask.Id),
+                $"the restored-hash draft save did not finish its separate server refresh: status={editorStatus.Text}; enabled={editorSave.IsEnabled}; pending={OperationStateFlag(returnedHashDraftBoard, "IsConfirmedPending", ownerProject.Id, editorTask.Id)}; action={Find<TextBlock>(window, "Task action status").Text}; snapshot={fixture.Snapshot()}");
+            Expect(Task.Run(() => api.GetTaskDetailAsync(editorTask.Id)).GetAwaiter().GetResult().Task.Title ==
+                "Draft while edit hash is unavailable" && fixture.Snapshot().WriteRequests == writesBeforeReturnedHashDraft + 1,
+                "the explicitly reviewed draft was not persisted in a single write and verified by a separate GET");
+
+            editorTitle.Text = "Draft for hashless conflict reload";
+            fixture.Send("owner-edit-task", editorTask.Id, "Peer winner before hashless reload");
+            Expect(fixture.WaitFor("owner-edit-result").GetProperty("status").GetInt32() == 200,
+                "the peer could not prepare the hashless reload conflict");
+            fixture.Send("omit-next-task-edit-hash-after-next-patch");
+            fixture.WaitFor("task-edit-hash-after-patch-armed");
+            Click(window, "Save task fields");
+            var hashlessConflictPatch = fixture.WaitForPumping("task-patch-responded",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}" &&
+                    message.GetProperty("title").GetString() == "Draft for hashless conflict reload");
+            Expect(hashlessConflictPatch.GetProperty("status").GetInt32() == 409,
+                "the hashless reload scenario did not exercise a real stale edit");
+            fixture.WaitForPumping("task-edit-hash-modified",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            Wait(() => Find<Button>(window, "Reload server version").IsEnabled && !editorSave.IsEnabled &&
+                editorStatus.Text?.Contains("backend does not provide a valid task edit hash", StringComparison.Ordinal) == true &&
+                Find<TextBlock>(window, "Task edit conflict server version").Text?.Contains("Peer winner before hashless reload", StringComparison.Ordinal) == true,
+                "the hashless conflict version was not ready for explicit reload");
+            Expect(editorTitle.Text == "Draft for hashless conflict reload" &&
+                Find<Button>(window, "Reapply my draft").IsVisible && !Find<Button>(window, "Reapply my draft").IsEnabled,
+                "the hashless conflict did not explain disabled reapply while retaining the draft and current version");
+            editorTitle.Text = "Typing while hashless conflict is unresolved";
+            Expect(editorStatus.Text?.Contains("backend does not provide a valid task edit hash", StringComparison.Ordinal) == true &&
+                Find<Button>(window, "Reload server version").IsEnabled && !editorSave.IsEnabled &&
+                Find<Button>(window, "Reapply my draft").IsVisible && !Find<Button>(window, "Reapply my draft").IsEnabled,
+                "typing into the unresolved hashless conflict replaced its compatibility explanation or enabled a blocked action");
+            editorTitle.Text = "Draft for hashless conflict reload";
+            Click(window, "Reload server version");
+            Wait(() => editorTitle.Text == "Peer winner before hashless reload" &&
+                editorStatus.Text?.Contains("does not provide a task edit hash", StringComparison.Ordinal) == true &&
+                !editorSave.IsEnabled,
+                "explicit reload replaced the backend compatibility message or enabled Save");
+            fixture.Send("omit-next-task-edit-hash");
+            fixture.WaitFor("task-edit-hash-modification-armed");
+            Click(window, "Refresh tasks");
+            fixture.WaitForPumping("task-edit-hash-modified",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            Wait(() => editorStatus.Text?.Contains("does not provide a task edit hash", StringComparison.Ordinal) == true &&
+                !editorSave.IsEnabled,
+                "a later refresh replaced the hashless reload compatibility message or enabled Save");
+            fixture.Send("restore-task-edit-hash");
+            fixture.WaitFor("task-edit-hash-restored");
+            Click(window, "Refresh tasks");
+            Wait(() => editorStatus.Text == "Task fields loaded from the server." && !editorSave.IsEnabled,
+                "restoring valid capability after explicit reload unexpectedly re-enabled a clean draft");
+
+            fixture.Send("fail-next-task-detail-read-and-hold-retry");
+            fixture.WaitFor("task-detail-read-failure-armed");
+            var writesBeforeFailedEditorRead = fixture.Snapshot().WriteRequests;
+            editorTitle.Text = "Confirmed editor write";
+            Wait(() => editorSave.IsEnabled, "the valid editor draft did not enable Save after compatibility checks");
+            Click(window, "Save task fields");
+            var failedEditorRead = fixture.WaitForPumping("task-detail-read-failed",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            Expect(failedEditorRead.GetProperty("status").GetInt32() == 503,
+                "the editor task-detail retry fixture did not fail its read");
+            Click(window, "Refresh tasks");
+            var heldEditorRetry = fixture.WaitForPumping("held-task-detail-read",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            Expect(heldEditorRetry.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}",
+                "the editor's failed receipt did not retry through a task detail GET");
+            var failedReceiptBoard = window.GetVisualDescendants().OfType<BoardView>().Single();
+            Expect(OperationStateFlag(failedReceiptBoard, "IsConfirmedPending", ownerProject.Id, editorTask.Id) &&
+                fixture.Snapshot().WriteRequests == writesBeforeFailedEditorRead + 1,
+                "the confirmed editor write was released before its held GET receipt or was written twice");
+            fixture.Send("release-task-detail-reads");
+            fixture.WaitForPumping("released-task-detail-read");
+            Wait(() => editorStatus.Text is "Task fields saved." or "Task fields loaded from the server." &&
+                !OperationStateFlag(failedReceiptBoard, "IsConfirmedPending", ownerProject.Id, editorTask.Id),
+                "the GET-only retry did not confirm the editor write");
+            Expect(Task.Run(() => api.GetTaskDetailAsync(editorTask.Id)).GetAwaiter().GetResult().Task.Title == "Confirmed editor write" &&
+                fixture.Snapshot().WriteRequests == writesBeforeFailedEditorRead + 1,
+                "the failed editor detail read lost its committed write or retried its PATCH");
+            Expect(fixture.Snapshot().WriteRequests == writesBeforeFailedEditorRead + 1,
+                "the editor's confirmed-read retry issued another PATCH");
+
+            var beforeAmbiguousEditor = fixture.Snapshot();
+            fixture.Send("hold-task-detail-reads");
+            fixture.WaitFor("armed-task-detail-reads");
+            fixture.Send("corrupt-next-task-patch-response");
+            fixture.WaitFor("task-patch-response-corruption-armed");
+            editorTitle.Text = "Committed editor patch response lost";
+            Wait(() => editorSave.IsEnabled, "the editor did not enable the ambiguous response check");
+            Click(window, "Save task fields");
+            var corruptedEditorPatch = fixture.WaitForPumping("task-patch-response-corrupted");
+            Expect(corruptedEditorPatch.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}",
+                "the ambiguous editor PATCH targeted a different task");
+            fixture.WaitForPumping("held-task-detail-read",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            var editorBoard = window.GetVisualDescendants().OfType<BoardView>().Single();
+            Expect(OperationStateFlag(editorBoard, "IsUncertain", ownerProject.Id, editorTask.Id),
+                "the ambiguous editor write never became uncertain while its recovery inspection was held");
+            Expect(fixture.Snapshot().WriteRequests == beforeAmbiguousEditor.WriteRequests + 1,
+                "the uncertain editor write started another PATCH before its held inspection was released");
+            fixture.Send("release-task-detail-reads");
+            fixture.WaitForPumping("released-task-detail-read");
+            Wait(() => !OperationStateFlag(editorBoard, "IsUncertain", ownerProject.Id, editorTask.Id),
+                "a malformed editor response did not recover through a fresh task inspection");
+            Expect(fixture.Snapshot().WriteRequests == beforeAmbiguousEditor.WriteRequests + 1 &&
+                Task.Run(() => api.GetTaskDetailAsync(editorTask.Id)).GetAwaiter().GetResult().Task.Title == "Committed editor patch response lost",
+                "the malformed PATCH response duplicated or lost the committed editor write");
+            FindListContaining(window, "Native control task").SelectedItem = uiTask;
+            Wait(() => Inspector(window).Text?.Contains("Native control task", StringComparison.Ordinal) == true,
+                "the board did not leave the editor after recovering an ambiguous PATCH");
+            var recoveredEditorTask = FindTaskById(window, editorTask.Id)!;
+            FindListContainingTaskId(window, editorTask.Id).SelectedItem = recoveredEditorTask;
+            Wait(() => Inspector(window).Text?.Contains(recoveredEditorTask.Title, StringComparison.Ordinal) == true,
+                "the editor did not reload the committed version after switching back");
+            editorTitle = Find<TextBox>(window, "Edit task title");
+            editorDescription = Find<TextBox>(window, "Edit task description");
+            editorEstimate = Find<TextBox>(window, "Edit task estimate minutes");
+            editorAssignee = Find<ComboBox>(window, "Edit task assignee");
+            editorSave = Find<Button>(window, "Save task fields");
+            editorStatus = Find<TextBlock>(window, "Task editor status");
+
+            editorTitle.Text = "Native edit clear values";
+            editorDescription.Text = "Description after explicit clear";
+            editorEstimate.Text = "";
+            editorAssignee.SelectedIndex = 0;
+            Click(window, "Save task fields");
+            Wait(() => editorStatus.Text is "Task fields saved." or "Task fields loaded from the server.",
+                "the native field editor did not save explicit nullable clears");
+            var clearedDetail = Task.Run(() => api.GetTaskDetailAsync(editorTask.Id)).GetAwaiter().GetResult();
+            Expect(clearedDetail.Task.EstimateMinutes is null && clearedDetail.Task.AssigneeId is null &&
+                clearedDetail.Task.Title == "Native edit clear values" && clearedDetail.Task.Description == "Description after explicit clear",
+                "the native edit API did not send explicit nulls to clear estimate and assignee");
+
+            editorTitle.Text = "Draft kept after peer update";
+            editorDescription.Text = "My unsent description";
+            editorTitle.Focus();
+            editorTitle.CaretIndex = editorTitle.Text!.Length;
+            var focusEditor = editorTitle;
+            Click(window, "Refresh tasks");
+            Wait(() => Find<TextBox>(window, "Edit task title").Text == "Draft kept after peer update",
+                "a queued task refresh overwrote the dirty task draft");
+            Expect(ReferenceEquals(focusEditor, Find<TextBox>(window, "Edit task title")) && focusEditor.IsFocused,
+                "refresh replaced the native editor or removed focus from its active field");
+            fixture.Send("hold-next-task-detail-response");
+            Click(window, "Refresh tasks");
+            var oldBoardDetail = fixture.WaitForPumping("held-task-detail-response",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            fixture.Send("owner-edit-task", editorTask.Id, "Peer winner");
+            Expect(fixture.WaitFor("owner-edit-result").GetProperty("status").GetInt32() == 200,
+                "the second real TS session could not perform its competing task edit");
+            var activeTaskEditor = window.GetVisualDescendants().Single(control => control.GetType().Name == "TaskEditor");
+            var activeSave = Find<Button>(window, "Save task fields");
+            var currentSelection = typeof(BoardView).GetField("selectedTaskId", BindingFlags.Instance | BindingFlags.NonPublic)?
+                .GetValue(window.GetVisualDescendants().OfType<BoardView>().Single());
+            var currentEditorCallback = activeTaskEditor.GetType().GetField("isCurrent", BindingFlags.Instance | BindingFlags.NonPublic)?
+                .GetValue(activeTaskEditor) as Delegate;
+            var callbackAcceptsEditor = currentEditorCallback?.DynamicInvoke(activeTaskEditor) as bool?;
+            var boardOperationState = typeof(BoardView).GetField("operationState", BindingFlags.Instance | BindingFlags.NonPublic)?
+                .GetValue(window.GetVisualDescendants().OfType<BoardView>().Single());
+            var operationToken = (CancellationToken)(boardOperationState?.GetType().GetProperty("OperationToken")?.GetValue(boardOperationState)
+                ?? CancellationToken.None);
+            var operationAlive = boardOperationState?.GetType().GetProperty("IsAlive")?.GetValue(boardOperationState);
+            Expect(ReferenceEquals(activeSave, editorSave) && Equals(currentSelection, editorTask.Id) && callbackAcceptsEditor == true,
+                $"the task editor callback lost current selection after refresh: sameSave={ReferenceEquals(activeSave, editorSave)}; selection={currentSelection}; accepted={callbackAcceptsEditor}");
+            Expect(!operationToken.IsCancellationRequested && Equals(operationAlive, true),
+                $"the board write state was invalid before stale save: canceled={operationToken.IsCancellationRequested}; alive={operationAlive}");
+            var writesBeforeStaleSave = fixture.Snapshot().WriteRequests;
+            Wait(() => editorSave.IsEnabled,
+                $"the native stale-save button stayed disabled: {editorStatus.Text}; action={Find<TextBlock>(window, "Task action status").Text}");
+            fixture.Send("fail-next-task-detail-read-and-hold-retry");
+            fixture.WaitFor("task-detail-read-failure-armed");
+            Click(window, "Save task fields");
+            Wait(() => Find<TextBlock>(window, "Task action status").Text != "Saving task action…",
+                $"the native stale save stayed in progress: enabled={editorSave.IsEnabled}; status={editorStatus.Text}; board={Find<TextBlock>(window, "Board status").Text}; snapshot={fixture.Snapshot()}");
+            var staleWriteStarted = fixture.Snapshot();
+            Expect(staleWriteStarted.WriteRequests == writesBeforeStaleSave + 1,
+                $"the native stale save did not reach the backend: enabled={editorSave.IsEnabled}; status={editorStatus.Text}; action={Find<TextBlock>(window, "Task action status").Text}; before={writesBeforeStaleSave}; after={staleWriteStarted.WriteRequests}");
+            var stalePatch = fixture.WaitForPumping("task-patch-responded",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}" &&
+                    message.GetProperty("title").GetString() == "Draft kept after peer update");
+            Expect(stalePatch.GetProperty("status").GetInt32() == 409,
+                $"the backend did not reject the competing edit with HTTP {stalePatch.GetProperty("status").GetInt32()}");
+            var failedConflictRead = fixture.WaitForPumping("task-detail-read-failed",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            Expect(failedConflictRead.GetProperty("status").GetInt32() == 503,
+                "the conflict-detail fixture did not fail its GET");
+            var heldConflictRetry = fixture.WaitForPumping("held-task-detail-read",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            Expect(heldConflictRetry.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}",
+                "the stale conflict retry did not issue a fresh detail GET");
+            Wait(() => editorStatus.Text?.Contains("current version could not be loaded", StringComparison.Ordinal) == true &&
+                !editorSave.IsEnabled && !Find<Button>(window, "Reapply my draft").IsVisible,
+                "the failed conflict GET did not keep Save and Reapply disabled while the post-conflict retry was held");
+            fixture.Send("release-task-detail-response", oldBoardDetail.GetProperty("requestId").GetInt32());
+            fixture.WaitForPumping("released-task-detail-response",
+                message => message.GetProperty("requestId").GetInt32() == oldBoardDetail.GetProperty("requestId").GetInt32());
+            Expect(editorTitle.Text == "Draft kept after peer update" && !editorSave.IsEnabled &&
+                !Find<Button>(window, "Reapply my draft").IsVisible &&
+                fixture.Snapshot().WriteRequests == writesBeforeStaleSave + 1,
+                "the pre-conflict board response became a winner, discarded the draft, enabled Save, or repeated PATCH");
+            fixture.Send("release-task-detail-reads");
+            fixture.WaitForPumping("released-task-detail-read");
+            Wait(() => editorStatus.Text?.Contains("reapply your draft", StringComparison.OrdinalIgnoreCase) == true,
+                $"the native editor did not surface a conditional stale-edit conflict: {editorStatus.Text}; action={Find<TextBlock>(window, "Task action status").Text}; board={Find<TextBlock>(window, "Board status").Text}; currentEditor={window.GetVisualDescendants().FirstOrDefault(control => control.GetType().Name == "TaskEditor") is { } currentTaskEditor && ReferenceEquals(currentTaskEditor, activeTaskEditor)}; currentSelection={typeof(BoardView).GetField("selectedTaskId", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(window.GetVisualDescendants().OfType<BoardView>().Single())}; snapshot={fixture.Snapshot()}");
+            Console.WriteLine("WORKSPACE stale edit surfaced");
+            Expect(editorTitle.Text == "Draft kept after peer update", "the stale conflict did not retain the user draft");
+            var conflictLabel = Find<TextBlock>(window, "Task edit conflict server version");
+            Expect(conflictLabel.Text?.Contains("Peer winner", StringComparison.Ordinal) == true,
+                "the stale conflict did not show the competing server version");
+            Console.WriteLine("WORKSPACE conflict fields reviewed");
+            Expect(fixture.Snapshot().WriteRequests == writesBeforeStaleSave + 1,
+                "a stale edit caused an automatic second PATCH");
+            fixture.Send("owner-edit-task", editorTask.Id, "Peer winner two");
+            Expect(fixture.WaitFor("owner-edit-result").GetProperty("status").GetInt32() == 200,
+                "the second competing edit could not change the server after explicit reapply");
+            var writesBeforeSecondStaleSave = fixture.Snapshot().WriteRequests;
+            try { Click(window, "Reapply my draft"); }
+            catch (Exception error) { throw new Exception(error.ToString(), error); }
+            Console.WriteLine("WORKSPACE draft reapply clicked");
+            Expect(editorTitle.Text == "Draft kept after peer update", "explicit reapply discarded the task draft");
+            Click(window, "Save task fields");
+            var repeatedStalePatch = fixture.WaitForPumping("task-patch-responded",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}" &&
+                    message.GetProperty("title").GetString() == "Draft kept after peer update");
+            Expect(repeatedStalePatch.GetProperty("status").GetInt32() == 409,
+                "a second competing edit was not rejected after explicit reapply");
+            Wait(() => editorStatus.Text?.Contains("reapply your draft", StringComparison.OrdinalIgnoreCase) == true,
+                "the second stale-edit race did not offer another explicit review");
+            Expect(fixture.Snapshot().WriteRequests == writesBeforeSecondStaleSave + 1 &&
+                Find<TextBlock>(window, "Task edit conflict server version").Text?.Contains("Peer winner two", StringComparison.Ordinal) == true,
+                $"the second peer winner was not shown or the stale PATCH was automatically retried: writes={fixture.Snapshot().WriteRequests}, before={writesBeforeSecondStaleSave}, conflict={Find<TextBlock>(window, "Task edit conflict server version").Text}");
+            Click(window, "Reload server version");
+            Expect(editorTitle.Text == "Peer winner two" && !editorSave.IsEnabled,
+                "explicit reload did not discard the old draft and retain the second peer version");
+            Expect(Task.Run(() => api.GetTaskDetailAsync(editorTask.Id)).GetAwaiter().GetResult().Task.Title == "Peer winner two",
+                "the explicit reload did not match a fresh server GET");
+            editorTitle.Text = "Draft kept after peer update";
+            Wait(() => editorSave.IsEnabled, "the explicitly reviewed editor draft did not enable Save");
+            Click(window, "Save task fields");
+            var reviewedPatch = fixture.WaitForPumping("task-patch-responded",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}" &&
+                    message.GetProperty("title").GetString() == "Draft kept after peer update");
+            Expect(reviewedPatch.GetProperty("status").GetInt32() == 200,
+                $"the explicitly reviewed draft did not use the refreshed hash: HTTP {reviewedPatch.GetProperty("status").GetInt32()}");
+            var reviewedBoard = window.GetVisualDescendants().OfType<BoardView>().Single();
+            Wait(() => (editorStatus.Text is "Task fields saved." or "Task fields loaded from the server.") &&
+                !OperationStateFlag(reviewedBoard, "IsConfirmedPending", ownerProject.Id, editorTask.Id),
+                $"the explicit reapply did not allow a deliberate second save: {editorStatus.Text}; action={Find<TextBlock>(window, "Task action status").Text}; board={Find<TextBlock>(window, "Board status").Text}; snapshot={fixture.Snapshot()}");
+            Console.WriteLine("WORKSPACE draft reapply saved");
+            Expect(Task.Run(() => api.GetTaskDetailAsync(editorTask.Id)).GetAwaiter().GetResult().Task.Title == "Draft kept after peer update",
+                "the explicit reapply did not persist the reviewed draft");
+            Console.WriteLine("WORKSPACE reapply GET verified");
+            Wait(() => ReferenceEquals(editorTitle, FindOrNull<TextBox>(window, "Edit task title")),
+                "the successful same-task reapply refresh replaced the native editor instance");
+            Console.WriteLine("WORKSPACE editor instance retained");
+
+            editorTitle.Text = "Reapplied draft succeeds";
+            fixture.Send("owner-edit-task", editorTask.Id, "Peer winner three");
+            Expect(fixture.WaitFor("owner-edit-result").GetProperty("status").GetInt32() == 200,
+                "the competing session could not create the reapply success conflict");
+            Wait(() => !OperationStateFlag(reviewedBoard, "IsConfirmedPending", ownerProject.Id, editorTask.Id) &&
+                editorSave.IsEnabled && ReferenceEquals(editorSave, Find<Button>(window, "Save task fields")),
+                "the fresh editor receipt did not settle before the competing-save scenario");
+            Click(window, "Save task fields");
+            var reapplyConflict = fixture.WaitForPumping("task-patch-responded",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}" &&
+                    message.GetProperty("title").GetString() == "Reapplied draft succeeds");
+            Expect(reapplyConflict.GetProperty("status").GetInt32() == 409,
+                "the reapply success scenario did not first surface a real stale edit");
+            Wait(() => editorStatus.Text?.Contains("reapply your draft", StringComparison.OrdinalIgnoreCase) == true &&
+                Find<TextBlock>(window, "Task edit conflict server version").Text?.Contains("Peer winner three", StringComparison.Ordinal) == true,
+                "the latest peer detail was not ready for explicit reapply");
+            var writesBeforeSuccessfulReapply = fixture.Snapshot().WriteRequests;
+            Click(window, "Reapply my draft");
+            Expect(editorTitle.Text == "Reapplied draft succeeds" && editorSave.IsEnabled,
+                "explicit reapply changed the retained draft or did not enable Save");
+            Click(window, "Save task fields");
+            var successfulReapplyPatch = fixture.WaitForPumping("task-patch-responded",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}" &&
+                    message.GetProperty("title").GetString() == "Reapplied draft succeeds");
+            Expect(successfulReapplyPatch.GetProperty("status").GetInt32() == 200,
+                "the explicitly reapplied draft did not save without another peer race");
+            var successfulReapplyBoard = window.GetVisualDescendants().OfType<BoardView>().Single();
+            Wait(() => (editorStatus.Text is "Task fields saved." or "Task fields loaded from the server.") && !editorSave.IsEnabled &&
+                !OperationStateFlag(successfulReapplyBoard, "IsConfirmedPending", ownerProject.Id, editorTask.Id),
+                "the successful reapply receipt did not settle the unchanged editor draft");
+            Expect(Task.Run(() => api.GetTaskDetailAsync(editorTask.Id)).GetAwaiter().GetResult().Task.Title == "Reapplied draft succeeds" &&
+                fixture.Snapshot().WriteRequests == writesBeforeSuccessfulReapply + 1,
+                "the successful reapply was not persisted exactly once and verified by a separate GET");
+
+            var titleBeforeHeldSave = editorTitle.Text;
+            var descriptionBeforeHeldSave = editorDescription.Text;
+            var heldSaveEditor = window.GetVisualDescendants().Single(control => control.GetType().Name == "TaskEditor");
+            var baseHashBeforeHeldSave = heldSaveEditor.GetType().GetField("baseHash", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(heldSaveEditor)?.ToString();
+            editorTitle.Text = "Submitted while typing";
+            fixture.Send("hold-next-task-patch");
+            fixture.WaitFor("armed-task-patch");
+            Console.WriteLine("WORKSPACE patch hold armed");
+            Wait(() => editorSave.IsEnabled, "the task editor did not become available for the held save");
+            Console.WriteLine("WORKSPACE held save enabled");
+            Expect(ReferenceEquals(editorSave, FindOrNull<Button>(window, "Save task fields")),
+                "the task editor was detached before its held save");
+            try { editorSave.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
+            catch (Exception error) { throw new Exception(error.ToString(), error); }
+            var heldEdit = fixture.WaitForPumping("held-task-patch");
+            Expect(heldEdit.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}", "the field editor PATCH targeted a different task");
+            editorTitle.Text = titleBeforeHeldSave;
+            fixture.Send("hold-task-detail-reads");
+            fixture.WaitFor("armed-task-detail-reads");
+            fixture.Send("release-task-patch");
+            fixture.WaitForPumping("released-task-patch");
+            fixture.WaitForPumping("held-task-detail-read",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            fixture.Send("release-task-detail-reads");
+            fixture.WaitForPumping("released-task-detail-read");
+            var heldSaveBoard = window.GetVisualDescendants().OfType<BoardView>().Single();
+            Wait(() => editorStatus.Text == "Save confirmed. Your newer draft is still here." &&
+                !OperationStateFlag(heldSaveBoard, "IsConfirmedPending", ownerProject.Id, editorTask.Id),
+                "the held save receipt did not finish its confirmed GET");
+            var activeHeldSaveEditor = window.GetVisualDescendants().Single(control => control.GetType().Name == "TaskEditor");
+            var appliedReadBeforeRefresh = (long)activeHeldSaveEditor.GetType().GetField("appliedReadSequence", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(activeHeldSaveEditor)!;
+            var readsBeforeFollowupRefresh = fixture.Snapshot().TaskDetailReads;
+            Click(window, "Refresh tasks");
+            Wait(() => fixture.Snapshot().TaskDetailReads > readsBeforeFollowupRefresh,
+                "the ordinary post-receipt refresh did not start a task detail GET");
+            Wait(() => (long)window.GetVisualDescendants().Single(control => control.GetType().Name == "TaskEditor")
+                    .GetType().GetField("appliedReadSequence", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(
+                        window.GetVisualDescendants().Single(control => control.GetType().Name == "TaskEditor"))! > appliedReadBeforeRefresh &&
+                ReferenceEquals(editorTitle, Find<TextBox>(window, "Edit task title")) &&
+                editorTitle.Text == titleBeforeHeldSave && editorDescription.Text == descriptionBeforeHeldSave &&
+                editorStatus.Text == "Save confirmed. Your newer draft is still here." && editorSave.IsEnabled &&
+                !OperationStateFlag(heldSaveBoard, "IsConfirmedPending", ownerProject.Id, editorTask.Id),
+                "the subsequent ordinary refresh lost the title-only A-to-B-to-A draft or its original save base");
+            var heldSaveReceipt = Task.Run(() => api.GetTaskDetailAsync(editorTask.Id)).GetAwaiter().GetResult();
+            var latestHeldSaveEditor = window.GetVisualDescendants().Single(control => control.GetType().Name == "TaskEditor");
+            var latestEditorHash = latestHeldSaveEditor.GetType().GetField("baseHash", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(latestHeldSaveEditor)?.ToString();
+            Expect(ReferenceEquals(heldSaveEditor, latestHeldSaveEditor) &&
+                heldSaveReceipt.Task.Title == "Submitted while typing" && heldSaveReceipt.Task.Description == descriptionBeforeHeldSave &&
+                latestEditorHash == baseHashBeforeHeldSave,
+                "the pending PATCH did not save the submitted field snapshot");
+
+            var detachedEditorSave = editorSave;
+            FindListContaining(window, "Native control task").SelectedItem = uiTask;
+            Wait(() => Inspector(window).Text?.Contains("Native control task", StringComparison.Ordinal) == true,
+                "the board did not switch away from the edited task");
+            Wait(() => Find<ComboBox>(window, "Edit task assignee").Items.Count > 1,
+                "the new task editor did not finish loading its assignees");
+            Expect(!ReferenceEquals(detachedEditorSave, Find<Button>(window, "Save task fields")),
+                "switching tasks retained the former editor Save control");
+            var beforeDetachedEditorSave = fixture.Snapshot();
+            detachedEditorSave.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Expect(fixture.Snapshot() == beforeDetachedEditorSave,
+                $"a detached editor Save issued a request after switching tasks: before={beforeDetachedEditorSave}; after={fixture.Snapshot()}");
 
             newTitle.Text = "Native control subtask";
             Click(window, "Create subtask");
@@ -392,6 +930,36 @@ static class WorkspaceCheck
 
             Wait(() => Find<Button>(window, "Add comment").IsEnabled,
                 "the project and org write inspection did not settle before the create-read race");
+            var orgDetachedTitle = Find<TextBox>(window, "Edit task title");
+            orgDetachedTitle.Text = "Draft before org switch";
+            Wait(() => Find<Button>(window, "Save task fields").IsEnabled,
+                "the editor draft was not available before switching organisations");
+            var orgDetachedSave = Find<Button>(window, "Save task fields");
+            SelectOrg(organisations, fixture.Ready.SecondarySlug);
+            Wait(() => ProjectItems(projects).Any(project => project.Id == ownerProject.Id),
+                "the second grantee organisation did not retain the shared project");
+            SelectProject(projects, ownerProject.Id);
+            Wait(() => FindTaskById(window, uiTask.Id) is not null && projects.IsEnabled,
+                "the shared project did not reopen after switching organisations");
+            FindListContainingTaskId(window, uiTask.Id).SelectedItem = FindTaskById(window, uiTask.Id);
+            Wait(() => Inspector(window).Text?.Contains("Native control task", StringComparison.Ordinal) == true,
+                "the task did not reopen after switching organisations");
+            Wait(() => Find<ComboBox>(window, "Edit task assignee").Items.Count > 1,
+                "the replacement editor did not finish loading its writers");
+            var beforeOrgDetachedSave = fixture.Snapshot();
+            orgDetachedSave.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Expect(fixture.Snapshot() == beforeOrgDetachedSave && Find<TextBox>(window, "Edit task title").Text == "Native control task",
+                "the old organisation's editor saved its draft or changed the replacement editor");
+            SelectOrg(organisations, fixture.Ready.GranteeSlug);
+            Wait(() => ProjectItems(projects).Any(project => project.Id == ownerProject.Id),
+                "the original grantee organisation did not regain the shared project");
+            SelectProject(projects, ownerProject.Id);
+            Wait(() => FindTaskById(window, uiTask.Id) is not null && projects.IsEnabled,
+                "the shared project did not return after switching organisations");
+            FindListContainingTaskId(window, uiTask.Id).SelectedItem = FindTaskById(window, uiTask.Id);
+            Wait(() => Inspector(window).Text?.Contains("Native control task", StringComparison.Ordinal) == true,
+                "the task did not return after switching organisations");
             fixture.Send("hold-next-task-list-response");
             fixture.WaitFor("armed-task-list-response");
             Click(window, "Refresh tasks");
@@ -1137,6 +1705,16 @@ static class WorkspaceCheck
 
             SelectProject(projects, granteeProject.Id);
             Wait(() => FindTask(window, "Grantee task") is not null, "the grantee-owned project did not remain accessible");
+            FindListContaining(window, "Grantee task").SelectedItem = FindTask(window, "Grantee task");
+            Wait(() => Inspector(window).Text?.Contains("Grantee task", StringComparison.Ordinal) == true,
+                "the grantee task did not open its editor before session replacement");
+            Wait(() => Find<ComboBox>(window, "Edit task assignee").Items.Count > 1,
+                "the grantee editor did not finish loading its writers before session replacement");
+            var clientDetachedTitle = Find<TextBox>(window, "Edit task title");
+            clientDetachedTitle.Text = "Draft before client switch";
+            Wait(() => Find<Button>(window, "Save task fields").IsEnabled,
+                "the editor draft was not available before replacing the client");
+            var clientDetachedSave = Find<Button>(window, "Save task fields");
             fixture.Send("hold-next-task-read");
             fixture.WaitFor("armed-task-read");
             projects.SelectedItem = null;
@@ -1167,12 +1745,19 @@ static class WorkspaceCheck
                 "owner project did not appear after switching accounts");
             SelectProject(ownerProjects, fixture.Ready.OwnerProjectId);
             Wait(() => FindTask(window, fixture.Ready.OwnerTaskTitle) is not null, "owner account could not reopen its task");
+            FindListContaining(window, fixture.Ready.OwnerTaskTitle).SelectedItem = FindTask(window, fixture.Ready.OwnerTaskTitle);
+            Wait(() => Inspector(window).Text?.StartsWith($"#{fixture.Ready.OwnerTaskNumber} {fixture.Ready.OwnerTaskTitle}", StringComparison.Ordinal) == true,
+                "the new client's owner task did not open");
+            Wait(() => Find<ComboBox>(window, "Edit task assignee").Items.Count > 1,
+                "the new client's editor did not finish loading its writers");
+            var beforeClientDetachedSave = fixture.Snapshot();
+            clientDetachedSave.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Expect(fixture.Snapshot() == beforeClientDetachedSave && Find<TextBox>(window, "Edit task title").Text == fixture.Ready.OwnerTaskTitle,
+                "the previous client's editor saved its draft or changed the new client's editor");
 
             var staleWriteGeneration = Session(window).Generation;
             var staleWriteClient = Session(window).Client;
-            FindListContaining(window, fixture.Ready.OwnerTaskTitle).SelectedItem = FindTask(window, fixture.Ready.OwnerTaskTitle);
-            Wait(() => Inspector(window).Text?.StartsWith($"#{fixture.Ready.OwnerTaskNumber} {fixture.Ready.OwnerTaskTitle}", StringComparison.Ordinal) == true,
-                "the old project task was not selected before the stale 401 check");
             Wait(() => ProjectItems(ownerProjects).Any(project => project.Id == fixture.Ready.OwnerAlternateProjectId),
                 "the owner alternate project did not appear before the stale 401 check");
             Find<TextBox>(window, "Task comment draft").Text = "Held write after its board closes";
@@ -1259,8 +1844,12 @@ static class WorkspaceCheck
     static ProjectView[] ProjectItems(ComboBox combo) => combo.Items.OfType<ProjectView>().ToArray();
     static TaskView? FindTask(Window window, string title) => window.GetVisualDescendants().OfType<ListBox>()
         .SelectMany(list => list.Items.OfType<TaskView>()).FirstOrDefault(task => task.Title == title);
+    static TaskView? FindTaskById(Window window, string taskId) => window.GetVisualDescendants().OfType<ListBox>()
+        .SelectMany(list => list.Items.OfType<TaskView>()).FirstOrDefault(task => task.Id == taskId);
     static ListBox FindListContaining(Window window, string title) => window.GetVisualDescendants().OfType<ListBox>()
         .Single(list => list.Items.OfType<TaskView>().Any(task => task.Title == title));
+    static ListBox FindListContainingTaskId(Window window, string taskId) => window.GetVisualDescendants().OfType<ListBox>()
+        .Single(list => list.Items.OfType<TaskView>().Any(task => task.Id == taskId));
     static TextBlock Inspector(Window window) => Find<TextBlock>(window, "Task inspector");
     static bool ContainsText(Window window, string text) => window.GetVisualDescendants().OfType<TextBlock>()
         .Any(block => block.Text?.Contains(text, StringComparison.Ordinal) == true);
@@ -1421,6 +2010,12 @@ sealed class WorkspaceFixture : IDisposable
     public void Send(string action, string taskId)
     {
         process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action, taskId }));
+        process.StandardInput.Flush();
+    }
+
+    public void Send(string action, string taskId, string title)
+    {
+        process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action, taskId, title }));
         process.StandardInput.Flush();
     }
 

@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Controls.Templates;
 using System.Globalization;
+using System.Text;
 using Harness.Core;
 
 namespace Harness.Desktop;
@@ -20,6 +21,7 @@ public sealed class BoardView : UserControl, IDisposable
     readonly StackPanel root = new() { Spacing = 10 };
     readonly StackPanel columns = new() { Orientation = Orientation.Horizontal, Spacing = 10 };
     readonly StackPanel inspector = new() { Spacing = 6, Margin = new Avalonia.Thickness(0, 8, 0, 0) };
+    readonly StackPanel editorHost = new() { Spacing = 6, Margin = new Avalonia.Thickness(0, 8, 0, 0) };
     readonly TextBlock boardStatus = Named(new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap }, "Board status");
     readonly TextBlock taskStatus = Named(new TextBlock { Text = "Select a task to inspect it.", TextWrapping = Avalonia.Media.TextWrapping.Wrap }, "Task inspector");
     readonly TextBlock actionStatus = Named(new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap }, "Task action status");
@@ -42,6 +44,7 @@ public sealed class BoardView : UserControl, IDisposable
     long detailVersion;
     string? selectedTaskId;
     TaskView? selectedTask;
+    TaskEditor? taskEditor;
     long selectionVersion;
     long commentDraftVersion;
     long scopeVersion;
@@ -90,6 +93,7 @@ public sealed class BoardView : UserControl, IDisposable
         root.Children.Add(new ScrollViewer { Content = columns, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
         inspector.Children.Add(new TextBlock { Text = "Task details", FontSize = 18, FontWeight = Avalonia.Media.FontWeight.SemiBold });
         inspector.Children.Add(taskStatus);
+        inspector.Children.Add(editorHost);
         var creation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         creation.Children.Add(newTitle);
         createTaskButton = Button("Create task", CreateTask);
@@ -197,6 +201,7 @@ public sealed class BoardView : UserControl, IDisposable
         selectionVersion++;
         refreshVersion++;
         detailVersion++;
+        ClearTaskEditor();
         lifetime.Cancel();
         lifetime.Dispose();
         foreach (var list in lists.Values) list.SelectionChanged -= TaskSelected;
@@ -266,6 +271,7 @@ public sealed class BoardView : UserControl, IDisposable
         {
             if (selectedTaskId is not null)
             {
+                ClearTaskEditor();
                 selectedTaskId = null;
                 selectedTask = null;
                 detailVersion++;
@@ -278,6 +284,7 @@ public sealed class BoardView : UserControl, IDisposable
             }
             return;
         }
+        if (selectedTaskId != task.Id) ClearTaskEditor();
         restoringSelection = true;
         foreach (var other in lists.Values)
             if (!ReferenceEquals(other, list) && other.SelectedItem is not null) other.SelectedItem = null;
@@ -300,13 +307,14 @@ public sealed class BoardView : UserControl, IDisposable
         var capturedSelection = selectionVersion;
         var capturedProject = projectId;
         var capturedTask = taskId;
+        var editorRead = taskEditor is { } editor && editor.TaskId == taskId ? editor.BeginServerRead() : 0;
         taskStatus.Text = "Loading task details…";
         try
         {
             var detail = await client.GetTaskDetailAsync(capturedTask, lifetime.Token);
             if (!CurrentDetail(version, capturedProject, capturedTask) || capturedSelection != selectionVersion) return false;
             detailAccessRecheck = false;
-            RenderDetail(detail);
+            RenderDetail(detail, editorRead);
             if (uncertaintyAtStart is { } uncertainRevision &&
                 operationState.UncertainFor(projectId).TryGetValue(capturedTask, out var latestRevision) && latestRevision == uncertainRevision)
             {
@@ -366,7 +374,7 @@ public sealed class BoardView : UserControl, IDisposable
         RefreshMoveChoices(preserveDestination: true);
     }
 
-    void RenderDetail(TaskDetail detail)
+    void RenderDetail(TaskDetail detail, long editorRead)
     {
         var task = detail.Task;
         selectedTask = task;
@@ -384,10 +392,22 @@ public sealed class BoardView : UserControl, IDisposable
             $"Comments: {(detail.Comments.Length == 0 ? "none" : string.Join("\n", detail.Comments.Select(comment => $"{Person(comment.Author)}: {comment.Body}")))}"
         };
         taskStatus.Text = string.Join("\n\n", lines);
+        if (taskEditor is { } currentEditor && currentEditor.TaskId == task.Id)
+            currentEditor.UpdateFromServer(detail, editorRead);
+        else
+        {
+            ClearTaskEditor();
+            var editor = new TaskEditor(detail, editorRead, client, IsCurrentEditor, ExpireEditorSession);
+            taskEditor = editor;
+            editor.SaveRequested += SaveTaskFields;
+            editorHost.Children.Add(editor);
+        }
+        UpdateActionControls();
     }
 
     void ShowNoSelection()
     {
+        ClearTaskEditor();
         selectedTaskId = null;
         selectedTask = null;
         detailVersion++;
@@ -402,7 +422,7 @@ public sealed class BoardView : UserControl, IDisposable
     void CreateTask()
     {
         var title = newTitle.Text?.Trim() ?? "";
-        if (title.Length is < 1 or > 200)
+        if (CodePointCount(title) is < 1 or > 200)
         {
             actionStatus.Text = "Task title must contain 1–200 characters.";
             return;
@@ -413,7 +433,7 @@ public sealed class BoardView : UserControl, IDisposable
     void CreateSubtask()
     {
         var title = newTitle.Text?.Trim() ?? "";
-        if (title.Length is < 1 or > 200)
+        if (CodePointCount(title) is < 1 or > 200)
         {
             actionStatus.Text = "Task title must contain 1–200 characters.";
             return;
@@ -447,7 +467,7 @@ public sealed class BoardView : UserControl, IDisposable
         }
         var originalDraft = commentDraft.Text ?? "";
         var body = originalDraft.Trim();
-        if (body.Length is < 1 or > 8000)
+        if (CodePointCount(body) is < 1 or > 8000)
         {
             actionStatus.Text = "Comment must contain 1–8,000 characters.";
             return;
@@ -496,8 +516,44 @@ public sealed class BoardView : UserControl, IDisposable
         });
     }
 
+    void ClearTaskEditor()
+    {
+        if (taskEditor is { } editor) editor.SaveRequested -= SaveTaskFields;
+        taskEditor = null;
+        editorHost.Children.Clear();
+    }
+
+    bool IsCurrentEditor(TaskEditor editor) => CanStart() && ReferenceEquals(taskEditor, editor) &&
+        selectedTaskId == editor.TaskId && editor.TaskId.Length > 0;
+
+    void ExpireEditorSession(Exception error)
+    {
+        if (error is ApiException { Kind: ApiErrorKind.Unauthorized }) session.ExpireIfCurrent(generation, client);
+    }
+
+    void SaveTaskFields(TaskEditor editor)
+    {
+        if (!IsCurrentEditor(editor) || !editor.TryGetSubmission(out var submission)) return;
+        editor.SetSaving(true);
+        _ = RunWriteAsync("Task fields saved.", submission.TaskId,
+            async (_, token) => { await client.UpdateTaskAsync(submission.TaskId, submission.BaseHash,
+                submission.Title, submission.Description, submission.EstimateMinutes, submission.AssigneeId, token); },
+            onSuccess: () => editor.WriteConfirmed(submission),
+            onStaleEdit: async error =>
+            {
+                if (IsCurrentEditor(editor)) await editor.LoadConflictAsync();
+            },
+            onFailure: error =>
+            {
+                if (IsCurrentEditor(editor)) editor.SetSaveFailure(WriteError(error));
+            },
+            editor: editor);
+    }
+
     async Task RunWriteAsync(string success, string? operationTaskId, Func<WriteSnapshot, CancellationToken, Task> write,
-        bool clearComment = false, string? submittedComment = null, long submittedCommentVersion = 0)
+        bool clearComment = false, string? submittedComment = null, long submittedCommentVersion = 0,
+        Action? onSuccess = null, Func<ApiException, Task>? onStaleEdit = null, Action<Exception>? onFailure = null,
+        TaskEditor? editor = null)
     {
         if (!CanStart() || accessRecheckPending) return;
         var snapshot = new WriteSnapshot(client, generation, orgId, projectId, selectedTaskId, scopeVersion, selectionVersion);
@@ -520,6 +576,7 @@ public sealed class BoardView : UserControl, IDisposable
             await write(snapshot, operationState.OperationToken);
             if (IsSameSession(snapshot) && operationState.IsAlive)
             {
+                if (CurrentWrite(snapshot)) onSuccess?.Invoke();
                 operationState.MarkConfirmed(snapshot.ProjectId, target);
                 if (CurrentWrite(snapshot))
                 {
@@ -538,16 +595,24 @@ public sealed class BoardView : UserControl, IDisposable
                 operationState.QuarantineAccess(snapshot.ProjectId);
             if (IsSameSession(snapshot) && IsAmbiguousWriteError(error)) operationState.MarkUncertain(snapshot.ProjectId, target);
             if (!CurrentProjectScope(snapshot)) return;
+            if (CurrentWrite(snapshot) && error is ApiException { Status: 409, Code: "stale_edit" } staleEdit && onStaleEdit is not null)
+            {
+                editor?.ConflictDetected();
+                await onStaleEdit(staleEdit);
+            }
             if (error is ApiException { Status: 404 })
             {
                 BeginAccessRecheck();
             }
             if (CurrentWrite(snapshot)) actionStatus.Text = WriteError(error);
+            if (CurrentWrite(snapshot) && error is not ApiException { Status: 409, Code: "stale_edit" })
+                onFailure?.Invoke(error);
             if (!unauthorized) RefreshRequested?.Invoke(this);
         }
         finally
         {
             operationState.FinishWrite(snapshot.ProjectId, target, writeId);
+            editor?.SetSaving(false);
             UpdateActionControls();
         }
     }
@@ -592,6 +657,9 @@ public sealed class BoardView : UserControl, IDisposable
         releaseButton.IsEnabled = canWrite && selected && !taskBusy && !targetUncertain;
         addDependencyButton.IsEnabled = canWrite && selected && !taskBusy && !targetUncertain;
         removeDependencyButton.IsEnabled = canWrite && selected && !taskBusy && !targetUncertain;
+        taskEditor?.SetWriteBlocked(!canWrite || selectedTaskId is not { } editorTask ||
+            operationState.IsBusy(projectId, editorTask) || operationState.IsUncertain(projectId, editorTask) ||
+            operationState.IsConfirmedPending(projectId, editorTask));
     }
 
     void RefreshMoveChoices(bool preserveDestination = false)
@@ -758,6 +826,7 @@ public sealed class BoardView : UserControl, IDisposable
     }
 
     static TaskView[] Sort(IEnumerable<TaskView> items) => items.OrderBy(task => task.Rank).ThenBy(task => task.Number).ToArray();
+    static int CodePointCount(string value) => value.EnumerateRunes().Count();
     static string Rows(IEnumerable<TaskView> items)
     {
         var rows = items.Select(task => $"#{task.Number} {task.Title}").ToArray();

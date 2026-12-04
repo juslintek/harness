@@ -9,6 +9,7 @@ public sealed record WorkspaceMember(string Id, string OrgId, string UserId, str
 public sealed record ProjectView(string Id, string OrgId, string? TeamId, string Key, string Name, string? Repo);
 public sealed record OrgWorkspace(OrgView Org, WorkspaceMember Me, ProjectView[] Projects);
 public sealed record PersonRef(string Handle, string DisplayName, string Kind);
+public sealed record ProjectMemberView(string Id, string Handle, string DisplayName, string Kind, string OrgName);
 public sealed record TaskView(
     string Id,
     string OrgId,
@@ -29,7 +30,8 @@ public sealed record TaskView(
     long CreatedAt,
     long UpdatedAt);
 public sealed record CommentView(string Id, string TaskId, string? AuthorId, PersonRef? Author, string Body, long CreatedAt);
-public sealed record TaskDetail(TaskView Task, TaskView[] Deps, TaskView[] Subtasks, CommentView[] Comments);
+public sealed record TaskDetail(TaskView Task, TaskView[] Deps, TaskView[] Subtasks, CommentView[] Comments,
+    string? EditHash = null);
 
 public sealed partial class ApiClient
 {
@@ -81,7 +83,43 @@ public sealed partial class ApiClient
             RequireNullableString(RequireProperty(comment, "authorId"), "comment author id");
             RequirePersonOrNull(RequireProperty(comment, "author"));
         }
-        return Deserialize<TaskDetail>(document.RootElement);
+        var editHash = root.TryGetProperty("editHash", out var hash) && hash.ValueKind == JsonValueKind.String
+            ? hash.GetString()
+            : null;
+        return new TaskDetail(Deserialize<TaskView>(RequireProperty(root, "task")),
+            RequireArray(RequireProperty(root, "deps"), "task dependencies").EnumerateArray().Select(Deserialize<TaskView>).ToArray(),
+            RequireArray(RequireProperty(root, "subtasks"), "subtasks").EnumerateArray().Select(Deserialize<TaskView>).ToArray(),
+            RequireArray(RequireProperty(root, "comments"), "task comments").EnumerateArray().Select(Deserialize<CommentView>).ToArray(),
+            editHash);
+    }
+
+    public async Task<ProjectMemberView[]> ListProjectWritersAsync(string projectId, CancellationToken ct = default)
+    {
+        using var document = Parse(await SendAsync(HttpMethod.Get,
+            $"/api/projects/{Segment(projectId)}/members", null, ct));
+        var members = RequireArray(document.RootElement, "project writers");
+        foreach (var member in members.EnumerateArray())
+            RequireProperties(member, "project writer", ("id", JsonValueKind.String), ("handle", JsonValueKind.String),
+                ("displayName", JsonValueKind.String), ("kind", JsonValueKind.String), ("orgName", JsonValueKind.String));
+        return Deserialize<ProjectMemberView[]>(members);
+    }
+
+    public async Task<TaskView> UpdateTaskAsync(string taskId, string baseHash, string title, string description,
+        int? estimateMinutes, string? assigneeId, CancellationToken ct = default)
+    {
+        if (baseHash.Length != 64 || baseHash.Any(character => character is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
+            throw new ArgumentException("The edit hash must be 64 lowercase hexadecimal characters.", nameof(baseHash));
+        var body = new Dictionary<string, object?>
+        {
+            ["baseHash"] = baseHash,
+            ["title"] = title,
+            ["description"] = description,
+            ["estimateMinutes"] = estimateMinutes,
+            ["assigneeId"] = assigneeId,
+        };
+        using var document = Parse(await SendAsync(HttpMethod.Patch, $"/api/tasks/{Segment(taskId)}", body, ct));
+        RequireTask(document.RootElement);
+        return Deserialize<TaskView>(document.RootElement);
     }
 
     public async Task<TaskView> CreateTaskAsync(string projectId, string title, string? parentId = null,
