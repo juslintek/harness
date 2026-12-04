@@ -26,15 +26,17 @@ task details expose an edit hash, and PATCH accepts an optional base hash, reche
 and applying the hash comparison and update inside one immediate SQLite transaction. The matching
 lease timing test fix is `2983dfba` (`test: wait for elapsed time before renewing a lease`). Focused
 board/realtime and lease tests passed. At base `a991e8fe`, general CI run `47379836703` and native
-packages run `47379836771` both had all seven jobs successful.
+packages run `47379836771` both had all seven jobs successful. The current remote feature head
+`5f1fe58e` also had successful general CI `47392845564` and native packages CI `47392845514`
+(all seven jobs each); both predate this native Task 2 commit.
 
 The latest backend full gate used a temporary observational preload during the test phase: 2,362
 tests passed, none failed, all 8,996 expectations passed across 323 files; lint, typecheck, knip,
 dependency, duplicate, and size checks also passed. This run observed but did not change MCP
 authorization. A preceding normal uninstrumented full gate had one unexplained MCP 401 in
-`tools-lessons.ts`; the cause remains open. See `/tmp/native-task-edit-contract-logs/auth-observed-valid-001/`
+`mcp/tools-lessons.test.ts`; the cause remains open. See `/tmp/native-task-edit-contract-logs/auth-observed-valid-001/`
 and `/tmp/native-task-edit-contract-logs/native-task-edit-auth-observed-diagnostic.tar.gz`.
-The normal uninstrumented pre-push hooks for these commits are still required.
+The primary branch still needs its normal pre-push hooks for the pending push.
 
 ## Other active checkpoints
 
@@ -50,12 +52,15 @@ The normal uninstrumented pre-push hooks for these commits are still required.
   passed 108 assertions on each Git version, including publication visibility, exact-OID import/CAS,
   conflict/delete recovery, and dirty-index/untracked retention. Logs and temporary driver are in
   `/tmp/harness-private-git-proof-9okJ7r/`; this is prototype evidence, not product/runtime proof.
-- Native workspace UI remains limited to read-only org/project/task work; its backend API now also
-  includes the task-edit contract. Native editor controls are not
-  implemented and Task 3 UI remains open. Continue from
-  `docs/superpowers/plans/2026-12-04-native-workspace.md`. Native board action controls have four
-  fresh review findings and remain uncommitted and unapproved. The existing macOS Swift suite
-  passed 21/21; Avalonia checks ran headless on macOS, so Windows/Linux window behavior remains open.
+- Native workspace Task 2 is integrated in `48469c84` (`feat: add native task actions and live updates`):
+  create/subtask/move/comment/checkout-release/dependency controls, one-shot realtime updates,
+  coalesced refresh, and access/uncertain-write guards. Desktop Release and Desktop.Check Release
+  builds passed with 0 warnings/errors; Core.Check passed 8/8 against the existing Zig binary; the
+  full Desktop.Check passed against the primary TypeScript fixture; strict standalone fixture TSC
+  passed. Logs are in `/tmp/native-task2-delivery-20261204-214132/`. These are headless macOS checks,
+  not Windows/Linux window or installed-package proof. Continue from
+  `docs/superpowers/plans/2026-12-04-native-workspace.md`. Native Task 3 editor UI, passkey/OIDC,
+  browser sign-in, chat, and admin remain open.
 - Android signer compatibility for V3.0 output is verified by native packages run `47366464193`,
   all 7 jobs successful, including Android helper job `145157521388`. CI used temporary keys and an
   unsigned artifact; trusted signing remains unverified. Earlier signer failures on runs
@@ -64,8 +69,8 @@ The normal uninstrumented pre-push hooks for these commits are still required.
 ## Remaining work
 
 - Zig's 195-route contract parity, sandbox, MCP/WebSocket, and full shared conformance remain open.
-- Native board action controls are unapproved and incomplete. Task 3 native editor UI, Windows/Linux
-  app-window behavior, browser sign-in, chat, admin, and target-OS package checks remain open.
+- Task 3 native editor UI, Windows/Linux app-window behavior, browser sign-in, chat, admin, and
+  target-OS package checks remain open.
 - Private Git checkout/runtime integration, live publication and recovery, SRT regression, and
   quiescent legacy worktree adoption remain open.
 - Installed-package task/sandbox proof and trusted signing remain open. Apple and Windows signing
@@ -75,7 +80,7 @@ The normal uninstrumented pre-push hooks for these commits are still required.
 
 ## Next steps
 
-1. Finish normal pre-push hooks for this integration and capture their exit status and log.
+1. Run the normal pre-push hooks for this integration and capture their exit status and log.
 2. Push the feature branch without force, verify the remote SHA and PR #12 head, and record new CI
    runs without merging.
 3. Continue only approved platform scope; record local, CI, package, and live evidence separately.
