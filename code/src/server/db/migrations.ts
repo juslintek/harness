@@ -43,6 +43,7 @@ import agentAccounts from "./migrations/039_agent_accounts.sql" with { type: "te
 import mobileDevices from "./migrations/040_mobile_devices.sql" with { type: "text" };
 import wakeNotBefore from "./migrations/041_wake_not_before.sql" with { type: "text" };
 import routeDecisions from "./migrations/042_route_decisions.sql" with { type: "text" };
+import privateGitStorage from "./migrations/043_private_git_storage.sql" with { type: "text" };
 
 export const migrations: readonly Migration[] = [
   { version: 1, sql: instance },
@@ -87,4 +88,5 @@ export const migrations: readonly Migration[] = [
   { version: 40, sql: mobileDevices },
   { version: 41, sql: wakeNotBefore },
   { version: 42, sql: routeDecisions },
+  { version: 43, sql: privateGitStorage },
 ];
