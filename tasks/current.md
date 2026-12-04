@@ -36,7 +36,12 @@ dependency, duplicate, and size checks also passed. This run observed but did no
 authorization. A preceding normal uninstrumented full gate had one unexplained MCP 401 in
 `mcp/tools-lessons.test.ts`; the cause remains open. See `/tmp/native-task-edit-contract-logs/auth-observed-valid-001/`
 and `/tmp/native-task-edit-contract-logs/native-task-edit-auth-observed-diagnostic.tar.gz`.
-The primary branch still needs its normal pre-push hooks for the pending push.
+The delivery push completed at `4ee56d3d`; local and remote feature heads matched, and PR #12
+remains a draft. The normal pre-push hook passed its selected Android, iOS, and protected-branch
+checks. `deps`, `dup`, `knip`, `size`, `test`, and `typecheck` were skipped because the push had no
+matching files, so they are not backend gate evidence. Fresh CI runs `47412168186` (general) and
+`47412167926` (native packages) were queued for this head. Local .NET integration proof is recorded
+above and remains separate from those workflows.
 
 ## Other active checkpoints
 
@@ -80,7 +85,5 @@ The primary branch still needs its normal pre-push hooks for the pending push.
 
 ## Next steps
 
-1. Run the normal pre-push hooks for this integration and capture their exit status and log.
-2. Push the feature branch without force, verify the remote SHA and PR #12 head, and record new CI
-   runs without merging.
-3. Continue only approved platform scope; record local, CI, package, and live evidence separately.
+1. Track CI runs `47412168186` and `47412167926` against head `4ee56d3d`; keep PR #12 in draft.
+2. Continue only approved platform scope; record local, CI, package, and live evidence separately.
