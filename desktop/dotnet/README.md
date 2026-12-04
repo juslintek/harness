@@ -26,8 +26,11 @@ Sign out clears the app's local account state even if the server is unavailable;
 server revocation is shown as an error. Closing the window cancels pending requests and disposes
 the current API client. The app never starts or stops a remote backend.
 
-This checkpoint implements connection, email-code sign-in, account/session display, sign out and
-server switching. Native board, chat, runs, approvals, memory, administration, passkey/OIDC handoff,
+The read-only workspace lets a signed-in user choose an organisation and one of its available
+projects, including projects granted from another organisation. The board shows seven task columns
+and opens a task inspector. Selection changes cancel stale requests; losing project access clears
+the protected project and task state, while loading and request errors remain visible. Mutations,
+realtime updates, chat, runs, approvals, memory, administration, browser passkey/OIDC handoff,
 platform packaging, Windows/Linux runtime verification and signing remain unfinished. The app is
 currently unsigned.
 
@@ -35,8 +38,10 @@ currently unsigned.
 
 The assert-based check starts temporary local backends and exercises email sign-in, account state,
 logout, cookie isolation, cancellation after the verification cookie is set, pending connection
-switches, disposal and incomplete health replies. It enrolls disposable accounts in ephemeral
-server homes; it never uses an existing server or real account.
+switches, disposal and incomplete health replies. Its read-only workspace scenarios use a private
+TypeScript server fixture to check organisation and granted-project selection, task inspection,
+stale-response handling and revoked-project clearing. The fixture runs with Bun. It enrolls
+disposable accounts in ephemeral server homes; it never uses an existing server or real account.
 
 ```sh
 dotnet build Harness.Desktop.Check/Harness.Desktop.Check.csproj
@@ -45,8 +50,8 @@ dotnet run --project Harness.Desktop.Check/Harness.Desktop.Check.csproj
 
 The check looks for `zig/zig-out/bin/harness` in this checkout or a parent directory. To use a
 previously built backend binary, set `HARNESS_BIN` to its path. It runs the session against a real
-backend and a native-control regression under Avalonia Headless. This does not prove Windows or
-Linux runtime UI behavior.
+backend and native-control checks under Avalonia Headless. This does not prove Windows or Linux
+runtime UI behavior.
 
 ## Shared .NET core
 

@@ -11,11 +11,18 @@ trusted signing identities are unavailable. Keep incomplete gates open.
 ## Integration checkout
 
 `/Users/linasjusys/harness`, branch `feat/platform-completion-20261204`. The storage implementation
-is `f8b624e` (`feat(runtimes): add generation-safe checkout publication store`); native release preparation is integrated locally as `5661d45` and awaits push. The last verified remote SHA is
-`b0ce33e73ca63515d1bf54e4dfdd67e2a6a0922e`. The macOS checkpoint is committed as `ddc6795`
-(`feat(desktop): add macOS runs and approvals`), and the .NET checkpoint as `d1d9789`
-(`feat(desktop): add native Windows and Linux client`). Memory shutdown/Git and real-HOME guard
-fixes remain in the branch; their hooks passed 2,333 backend tests plus type/dependency/duplicate/size checks.
+is `f8b624e` (`feat(runtimes): add generation-safe checkout publication store`). The latest source
+integration push is `cdc1ab3eabf8ff6c6260dac515b97be3a8777704`; it includes the Android diagnostic
+change (`2c02d365`), memory batching (`16019c0d`), database-owned runtime shutdown (`bc853999`),
+and the reviewed native workspace checkpoint (`cdc1ab3e`). The macOS checkpoint is committed as
+`ddc6795` (`feat(desktop): add macOS runs and approvals`), and the .NET checkpoint as `d1d9789`
+(`feat(desktop): add native Windows and Linux client`).
+
+The final backend `bun run check` passed 2,357 tests across 322 files in 202.81s; log
+`/tmp/harness-backend-final-check-20261204.log` (exit 0). Lint reported two existing warnings and
+11 infos; typecheck, Knip, dependency, duplicate (0 clones) and size checks passed. The normal
+pre-push hook after integration repeated all backend checks successfully; its log is
+`/tmp/harness-platform-final-source-push-20261204.log` (exit 0, tests 2,357/0 across 322 files).
 
 The macOS integration passed `swift test` 21/21; log `/tmp/harness-macos-integrated-swift.log`.
 The reviewed Windows/Linux .NET changes from `b3d16295`, `72b1d1e`, `96d7b7f`, `0ea78ce`,
@@ -25,14 +32,20 @@ Core.Check passed with zero warnings or errors. Desktop.Check passed 10/10 and C
 `/tmp/harness-desktop-check-primary.log` and `/tmp/harness-core-check-primary.log`. Avalonia UI
 coverage was Headless on macOS, not a Windows/Linux app-window run. The three reviewed
 `docs/superpowers/` planning files are committed in `ac2bd58`.
-The normal pre-push hook ran `android-test`, `ios-test`, and `protected-branches` successfully;
+An earlier pre-push on the native-release-only push ran `android-test`, `ios-test`, and
+`protected-branches` successfully;
 `deps`, `dup`, `knip`, `size`, `test`, and `typecheck` reported no matching push files. The GitHub
 connector found no push workflow runs or combined statuses for `fab58981`; CI is configured for
 pull requests or main pushes. Draft PR #12 (`https://github.com/juslintek/harness/pull/12`) is
-open. Its six reported CI jobs passed; the earlier TypeScript run `47317292709` failed in the
-memory access shutdown hook at 2,352/1, and its fix remains in the separate
-`fix/memory-drain-shutdown` worktree. A new push starts fresh CI; cancellation of superseded runs
-is not a failure.
+open. At source SHA `cdc1ab3eabf8ff6c6260dac515b97be3a8777704`, CI run `47341169156` is in progress
+and native packages run `47341169154` is queued. Earlier evidence remains: TypeScript run
+`47317292709` failed in the memory access shutdown hook at 2,352/1; native packages run
+`47325873145` failed on the older `8b01f291` head; and diagnostic run `47338769610` on `2c02d365`
+failed job `145060891330` because the signer output had an empty parsed certificate digest
+(expected 64 hex characters, found 0), with apksigner 0.9, OpenSSL 3.5.5 and JDK 21.0.13.1. The
+local real-APK self-check passed its version-output filtering and signer-mismatch regression, but
+that is diagnostic evidence, not a fix for the CI signer-format failure. Superseded or cancelled
+runs remain separate evidence.
 
 ## Active worktrees
 
@@ -50,14 +63,17 @@ is not a failure.
   `bun run check` reported 2,353 tests passing across 321 files plus Knip, dependency, duplicate,
   and size gates. No durable full-gate log path was retained. This is storage only, not a real Git
   reservation, clone, live publisher, runtime integration, or legacy conversion.
-- Native workspace is being implemented in `/Users/linasjusys/.codex/worktrees/native-workspace/harness`,
-  branch `feat/native-workspace`, based on `fab58981`. Desktop.Check builds with zero warnings and
-  errors; `zig build -Doptimize=ReleaseSafe` produced the test backend. The new real TS fixture
-  creates separate passkey users, owner/grantee/secondary orgs, two projects, a cross-org grant,
-  and a task with blocker, subtask, and comment. Headless UI has shown the grantee login, both
-  projects, and task inspector. The complete workspace regression has not passed: current
-  debugging is on held request races, account reactivation, revocation and cleanup. Do not claim
-  checkpoint 1 complete from the partial run.
+- Native workspace checkpoint 1 is integrated as `cdc1ab3e` from reviewed source commit
+  `96910c3a`. The read-only org/project/task workspace passed on the primary checkout: .NET 10.0.403
+  Release builds of Desktop and Desktop.Check had 0 warnings/errors; fixture typecheck passed;
+  Core.Check passed 8 scenarios and Desktop.Check passed 11, including the real TypeScript fixture's
+  owner/grantee project selection, task inspection, A-B-A response race, held project-list response,
+  and revoked-project clearing. Logs: `/tmp/harness-desktop-check-release-20261204.log`,
+  `/tmp/harness-core-check-primary-integration-20261204.log`,
+  `/tmp/harness-desktop-check-primary-integration-20261204.log`, and
+  `/tmp/harness-workspace-fixture-typecheck-20261204.log`. The check ran under Avalonia Headless on
+  macOS; Windows/Linux app-window behavior remains unverified. Mutations, realtime, chat, admin,
+  browser passkey/OIDC, target-OS testing and signing remain open.
 - Native release preparation is integrated from `/Users/linasjusys/.codex/worktrees/native-release-preparation/harness`
   as `5661d45`, limited to six approved files. Evidence includes Android release APK signing,
   concurrent key creation/signing, checksum recovery and refusal checks; .NET 10.0.403 Release
@@ -66,7 +82,11 @@ is not a failure.
   developer key was not read or changed. Signed runner access controls and Apple/Windows identities
   remain unconfigured external gates. This is release preparation, not signed-release or end-user
   installation proof. The six-file commit did not change the existing tag release workflow. The
-  new push's CI is pending.
+  Android real-APK diagnostic self-check passed locally; log `/tmp/harness-android-signer-diagnostic-proof-20261204.log`
+  and exit file `/tmp/harness-android-signer-diagnostic-proof-20261204.rc`. The new native package
+  CI on `2c02d365` exposed a v3.1 signer digest format not recognized by the current parser; see
+  the failure recorded above. No certificate comparison was relaxed and no signing identity was
+  probed.
 - Desktop Core base: `/Users/linasjusys/.codex/worktrees/desktop-remote-core`, branch
   `feat/desktop-remote-core`, `72b1d1e` on `b3d16295`. This base is included in the native UI branch.
   It adds validated origins, blocks redirects, constrains paths and emits ASCII IDN Origin.
@@ -98,11 +118,11 @@ must be rehearsed while quiescent, preserving index, dirty/untracked files and o
 
 ## Next steps
 
-1. Push the integrated platform branch and track fresh PR #12 CI. Do not merge.
-2. Finish native workspace checkpoint 1 from
-   `docs/superpowers/plans/2026-12-04-native-workspace.md`. Add access-loss clearing and distinct
-   auth/unsupported/transport states, finish held-request and account reactivation regressions,
-   then obtain fresh review and integrate only after tests pass.
+1. Track PR #12 CI for the pushed source SHA; do not merge. Resolve the Android v3.1 signer output
+   format from the failing CI evidence without weakening certificate verification.
+2. Continue the native workspace plan in `docs/superpowers/plans/2026-12-04-native-workspace.md`.
+   Remaining work includes mutations, realtime, chat, admin, authentication handoff and target-OS
+   verification; checkpoint 1 is the read-only org/project/task workspace only.
 3. Continue wiring the proven storage/publisher contract into TypeScript and native runtimes; keep legacy and
    verify/self-update side-effect boundaries intact. Shared contracts/migrations precede consumers.
 4. Continue remaining native UI feature tasks, browser authentication, Zig parity, packaging,
