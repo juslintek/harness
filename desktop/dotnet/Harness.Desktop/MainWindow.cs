@@ -43,6 +43,7 @@ public sealed class MainWindow : Window
         Background = new SolidColorBrush(Color.Parse("#f6f7f8"));
         Content = new ScrollViewer { Content = page };
         session.PropertyChanged += SessionChanged;
+        Activated += (_, _) => workspaceView?.WindowActivated();
         Closing += (_, _) =>
         {
             InvalidateAction();
