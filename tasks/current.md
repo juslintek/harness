@@ -13,7 +13,7 @@ The primary checkout is `/Users/linasjusys/harness` on `feat/platform-completion
 bounded Zig board-read slice is integrated in commit `e2b56e19` (`feat: add Zig board read routes`):
 `GET /api/projects/:id/tasks`, `/members`, `/deps`, and `GET /api/tasks/:id`. Project scope is
 resolved before querying SQLite. The shared HTTP scenario passed all 7 tests and 57 expectations
-against both TypeScript and Zig; the focused Zig board repository filter passed 27 tests. This is
+against both TypeScript and Zig. The focused name filter reached the new board scope/wide-number test; its matching server run had 27 tests versus 26 with a nonmatching filter. This is
 only the read slice, not full Zig parity.
 
 At base `be339be3`, the backend check passed 2,357 tests across 322 files, and the normal source
@@ -40,9 +40,10 @@ hooks and CI are separate evidence.
   action controls have four fresh review findings and remain uncommitted and unapproved. The
   existing macOS Swift suite passed 21/21; Avalonia checks ran headless on macOS, so Windows/Linux
   window behavior remains open.
-- Android signer compatibility includes V3.0 output and passed the local real-APK self-check.
-  Hosted verification is pending; prior hosted native-package runs `47350604723` and `47354627619`
-  failed on earlier signer formats/heads. No signing identity was probed.
+- Android signer compatibility for V3.0 output is verified by native packages run `47366464193`,
+  all 7 jobs successful, including Android helper job `145157521388`. CI used temporary keys and an
+  unsigned artifact; trusted signing remains unverified. Earlier signer failures on runs
+  `47350604723` and `47354627619` are resolved. No private signing identity was accessed.
 
 ## Remaining work
 

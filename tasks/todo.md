@@ -7,7 +7,8 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 - Integrated Zig board-read slice: commit `e2b56e19` adds `GET /api/projects/:id/tasks`,
   `/members`, `/deps`, and `GET /api/tasks/:id`, resolving project scope before SQLite queries.
   The shared HTTP scenario passed 7/7 tests and 57/57 expectations against TypeScript and Zig;
-  the filtered Zig repository tests passed 27/27. Full Zig parity remains open.
+  the focused name filter reached the new board scope/wide-number test; its matching server run had
+  27 tests versus 26 with a nonmatching filter. Full Zig parity remains open.
 - Baseline at primary base `be339be3`: backend `bun run check` passed 2,357 tests across 322 files;
   the normal pre-push check also passed. Latest recorded CI on that base had successful general CI
   run `47366464220` and native packages run `47366464193`. These predate the board-read commit.
@@ -67,7 +68,9 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 - [x] Native release preparation checkpoint: add the unsigned package workflow, manual main-only signed preflight, Android signing/recovery helper and check, macOS bundle runtime check, and signing prerequisites. Source review passed; normal commit hooks passed. Android APK signing/recovery/concurrency and .NET 10.0.403 Release publishes for win-x64/linux-x64/linux-arm64 have local evidence; universal macOS Swift/Zig/UI build and fresh-HOME health/shutdown check passed. Android testing used disposable keys; no production signing key was accessed.
 - [ ] Signed CI remains blocked on a restricted `harness-signing` runner group and protected `native-signing` environment, plus Apple Developer ID/notarization and Apple Distribution identities/provisioning profile, and a trusted Windows Authenticode identity. Owner: repository owner; next action: configure these external prerequisites, then run signed mode from `main` and verify the resulting signatures. No credentials or identities are configured in this checkpoint.
-- [ ] Await fresh PR #12 CI after push. Prior six reported jobs passed; TypeScript run `47317292709` failed in the memory access shutdown hook at 2,352/1, with its fix pending in `fix/memory-drain-shutdown`. New CI is separate from the superseded run.
+- [ ] Await fresh PR #12 CI after the latest push. Successful baseline runs `47366464220` and
+  `47366464193` predate the board-read slice. The earlier TypeScript shutdown failure in
+  `47317292709` is historical; its fix is included in the baseline checkout.
 - [ ] Android: build native package; document private local signing-key generation and verify signature without exposing key material.
 - [ ] iOS: prepare native package workflow and document required Apple identity/enrollment; trusted signature remains blocked until supplied.
 - [ ] macOS: prepare native release workflow and verify trusted signature/notarization when Apple identity is available.
