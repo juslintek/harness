@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { Buffer } from "node:buffer";
 import {
   existsSync,
   lstatSync,
@@ -10,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { redact } from "../logs/api";
+import { readCatFileBatch } from "./git-batch";
 import { assertSafeVaultRepo, vaultGitArgs, vaultGitEnv } from "./git-safety";
 import { diskToLocated } from "./paths";
 import { vaultDir } from "./vault";
@@ -30,31 +32,45 @@ const IDENT = [
 // The vault is writable by anyone who can write a note, so its git metadata is checked again
 // before each command, not only at start: a config key or attributes file added later would
 // otherwise make the next `git add` run an attacker's filter.
-async function git(cwd: string, args: string[]): Promise<{ code: number; out: string }> {
+async function git(
+  cwd: string,
+  args: string[],
+  input?: Uint8Array,
+): Promise<{ code: number; stdout: Uint8Array; stderr: string }> {
   assertVaultDir(cwd);
   const proc = Bun.spawn(["git", ...vaultGitArgs(cwd), ...IDENT, ...args], {
     cwd,
     // "nothing to commit" is matched below, so the message must not be translated.
     env: { ...vaultGitEnv(), LC_ALL: "C" },
+    stdin: input === undefined ? "ignore" : "pipe",
     stdout: "pipe",
     stderr: "pipe",
     timeout: GIT_TIMEOUT_MS,
     killSignal: "SIGKILL",
   });
+  if (input !== undefined) {
+    const stdin = proc.stdin;
+    if (stdin === undefined) throw new Error("git stdin pipe was not created");
+    await stdin.write(input);
+    stdin.end();
+  }
   const [code, stdout, stderr] = await Promise.all([
     proc.exited,
-    Bun.readableStreamToText(proc.stdout),
+    Bun.readableStreamToArrayBuffer(proc.stdout),
     Bun.readableStreamToText(proc.stderr),
   ]);
-  return { code, out: stdout + stderr };
+  return { code, stdout: new Uint8Array(stdout), stderr };
 }
 
 // Staging and cleanup commands go through here: a reset that failed leaves whatever was staged
 // by hand in the index, so the attempt is abandoned (and retried) instead of reaching `git commit`.
 async function must(dir: string, args: string[]): Promise<string> {
   const res = await git(dir, args);
-  if (res.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.out}`);
-  return res.out;
+  if (res.code !== 0)
+    throw new Error(
+      `git ${args.join(" ")} failed: ${Buffer.from(res.stdout).toString()}${res.stderr}`,
+    );
+  return Buffer.from(res.stdout).toString();
 }
 
 // Everything but folders and notes is ignored, so a stray credentials file in the vault is never
@@ -108,7 +124,8 @@ async function initRepo(home: string): Promise<void> {
   writeIgnore(dir);
   if (existsSync(join(dir, ".git"))) return;
   const res = await git(dir, ["init", "-q"]);
-  if (res.code !== 0) throw new Error(`git init failed: ${res.out}`);
+  if (res.code !== 0)
+    throw new Error(`git init failed: ${Buffer.from(res.stdout).toString()}${res.stderr}`);
 }
 
 // Memoized so the startup init and the first debounced commit cannot run `git init` twice.
@@ -164,17 +181,63 @@ async function stageNotes(dir: string, notes: string[]): Promise<void> {
   }
 }
 
-// Last line of defence: whatever got staged is checked as the blob git will store, and a note that
-// redaction would still change is unstaged, so a failed rewrite can never reach history.
-async function unstageSecrets(dir: string): Promise<void> {
-  const staged = await must(dir, ["diff", "--cached", "--name-only", "-z", "--diff-filter=d"]);
-  for (const path of staged.split("\0")) {
-    if (!path.endsWith(".md")) continue;
-    const blob = await must(dir, ["show", `:${path}`]);
+interface StagedNote {
+  oid: string;
+  path: string;
+}
+
+async function stagedNotes(dir: string): Promise<StagedNote[]> {
+  const raw = await must(dir, [
+    "diff",
+    "--cached",
+    "--raw",
+    "--no-abbrev",
+    "--no-renames",
+    "-z",
+    "--diff-filter=d",
+  ]);
+  const staged: StagedNote[] = [];
+  const parts = raw.split("\0");
+  if (parts.at(-1) !== "" || parts.length % 2 !== 1)
+    throw new Error("git diff returned malformed staged blob records");
+  for (let i = 0; i + 1 < parts.length - 1; i += 2) {
+    const header = parts[i] as string;
+    const path = parts[i + 1] as string;
+    const match =
+      /^:\d{6} (100644|100755) (?:[0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) [A-Z]$/.exec(
+        header,
+      );
+    if (match === null) throw new Error("git diff returned malformed staged blob metadata");
+    if (path.endsWith(".md") && diskToLocated(path) !== null)
+      staged.push({ oid: match[2] as string, path });
+  }
+  return staged;
+}
+
+async function unstageSecretBatch(dir: string, chunk: StagedNote[]): Promise<void> {
+  const input = Buffer.from(`${chunk.map(({ oid }) => oid).join("\n")}\n`);
+  const res = await git(dir, ["cat-file", "--batch"], input);
+  if (res.code !== 0)
+    throw new Error(`git cat-file --batch failed: ${res.stderr.trim() || `exit code ${res.code}`}`);
+  const contents = readCatFileBatch(
+    chunk.map(({ oid }) => oid),
+    res.stdout,
+  );
+  for (let i = 0; i < chunk.length; i++) {
+    const { path } = chunk[i] as StagedNote;
+    const blob = contents[i] as string;
     if (redact(blob) === blob) continue;
     await must(dir, ["--literal-pathspecs", "reset", "-q", "--", path]);
     console.error(`memory: not committing ${path}: it still holds a secret`);
   }
+}
+
+// Last line of defence: whatever got staged is checked as the blob git will store, and a note that
+// redaction would still change is unstaged, so a failed rewrite can never reach history.
+async function unstageSecrets(dir: string): Promise<void> {
+  const notes = await stagedNotes(dir);
+  for (let i = 0; i < notes.length; i += STAGE_CHUNK)
+    await unstageSecretBatch(dir, notes.slice(i, i + STAGE_CHUNK));
 }
 
 // Anything staged by hand before we got here (git add -f ignores the ignore rules) would ride along
@@ -221,8 +284,8 @@ export async function commitAll(
     await unstageNonFiles(dir);
     await unstageSecrets(dir);
     const commit = await git(dir, ["commit", "-q", "-m", message]);
-    if (commit.code !== 0 && !/nothing (added )?to commit/.test(commit.out))
-      throw new Error(commit.out);
+    const output = `${Buffer.from(commit.stdout).toString()}${commit.stderr}`;
+    if (commit.code !== 0 && !/nothing (added )?to commit/.test(output)) throw new Error(output);
     return true;
   } catch (e) {
     // History is a convenience; a failed commit must not break the write that queued it. A scrub
