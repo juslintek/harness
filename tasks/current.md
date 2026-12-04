@@ -17,9 +17,10 @@ Keep unverified acceptance items open.
   board-write/effects conformance passed 15/15 tests and 140/140 expectations on TypeScript.
 - The Zig heartbeat cap-log OOM boundary fix and restored per-member rolling-hour assertion remain
   uncommitted in the Zig worktree pending fresh review. The native test build reports 765/765 tests
-  passed in its main test artifact; the standalone build passed 8/8 steps. Zig C2 conformance and
-  full contract parity remain open. Native Task 3 editor work is unmerged, with three new review
-  fixes still underway.
+  passed in its main test artifact; the standalone build passed 8/8 steps. The same two C2
+  board-write/effects scenarios passed 15/15 tests and 140/140 expectations against the final Zig
+  binary. Full contract parity remains open. Native Task 3 editor work is unmerged, with three new
+  review fixes still underway.
 
 The primary checkout is `/Users/linasjusys/harness` on `feat/platform-completion-20261204`. The
 bounded Zig board-read slice is integrated in commit `e2b56e19` (`feat: add Zig board read routes`):
