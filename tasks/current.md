@@ -10,8 +10,8 @@ trusted signing identities are unavailable. Keep incomplete gates open.
 
 ## Integration checkout
 
-`/Users/linasjusys/harness`, branch `feat/platform-completion-20261204`. Remote is still at
-`446ec5f50547d552e22be1413a5db41f73807209`. The macOS checkpoint is committed as `ddc6795`
+`/Users/linasjusys/harness`, branch `feat/platform-completion-20261204`. At checkpoint push
+verification, origin matched local SHA `ac2bd58e8d5ab21b2bd05fa72193ef1af4d3835a`. The macOS checkpoint is committed as `ddc6795`
 (`feat(desktop): add macOS runs and approvals`), and the .NET checkpoint as `d1d9789`
 (`feat(desktop): add native Windows and Linux client`). Memory shutdown/Git and real-HOME guard
 fixes remain in the branch; their hooks passed 2,333 backend tests plus type/dependency/duplicate/size checks.
@@ -24,6 +24,9 @@ Core.Check passed with zero warnings or errors. Desktop.Check passed 10/10 and C
 `/tmp/harness-desktop-check-primary.log` and `/tmp/harness-core-check-primary.log`. Avalonia UI
 coverage was Headless on macOS, not a Windows/Linux app-window run. `docs/superpowers/` contains
 three reviewed planning files for the docs commit.
+The normal pre-push hook ran `android-test`, `ios-test`, and `protected-branches` successfully;
+`deps`, `dup`, `knip`, `size`, `test`, and `typecheck` reported no matching push files. No remote
+CI result was observed.
 
 ## Active worktrees
 
@@ -64,11 +67,9 @@ must be rehearsed while quiescent, preserving index, dirty/untracked files and o
 
 ## Next steps
 
-1. Commit the reviewed plans and checkpoint update; push all verified commits without force and
-   record the remote SHA.
-2. Continue wiring the proven storage/publisher contract into TypeScript and native runtimes; keep legacy and
+1. Continue wiring the proven storage/publisher contract into TypeScript and native runtimes; keep legacy and
    verify/self-update side-effect boundaries intact. Shared contracts/migrations precede consumers.
-3. Continue native UI feature tasks and browser authentication from the approved native desktop plan.
+2. Continue native UI feature tasks and browser authentication from the approved native desktop plan.
 
 Heavy models plan/review/integrate; delegate implementation to lightweight workers. Use fresh
 contexts below the user's 50% ceiling. Never skip tests, relax assertions, hide exit failures,
