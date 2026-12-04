@@ -4,14 +4,20 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 ## Current evidence (2026-12-04)
 
-- Latest backend gate after memory batching and per-database shutdown ownership: `bun run check` passed 2,357 tests across 322 files in 202.81s, exit 0. Log: `/tmp/harness-backend-final-check-20261204.log`. Lint reported two warnings and 11 infos; typecheck, Knip, dependency checks, duplicate-code scan (0 clones) and size gate passed. The primary pre-push hook after integration repeated the backend checks successfully; `/tmp/harness-platform-final-source-push-20261204.log` records 2,357/0 across 322 files and all hook commands passing. Earlier focused real-Git checks passed 21/21, including the unchanged `<400 ms` assertion at 251.50 ms and regressions that failed before the rename fix. Guard tests passed 18/18 in 1.10s with an isolated temporary HOME.
-- Before memory integration, source TypeScript real-agent smoke passed Claude and Codex scratch commits plus guard denials (`real-agent-smoke.log`), TypeScript conformance passed 91/91 (`ts-conformance.log`), and the UI check passed 32 tests and build. Installed-package focused checks passed 14/14; these are source checks and do not prove an installed-product task/sandbox run. Packaging, installed health/UI/SRT/adapters passed; installed real task/sandbox gate remains unchecked.
-- Native workspace checkpoint 1 is integrated from reviewed source commit `96910c3a` as `cdc1ab3e`. On primary with .NET SDK 10.0.403, Desktop and Desktop.Check Release builds passed with 0 warnings/errors, the scoped `workspace-fixture.ts` TypeScript check passed, Core.Check passed 8/8, and Desktop.Check passed 11 scenarios. Its private real TypeScript fixture exercised owner/grantee org and project selection, task inspection, A-B-A stale-response ordering, a held project-list response and clearing a revoked project. Logs: `/tmp/harness-desktop-check-release-20261204.log`, `/tmp/harness-core-check-primary-integration-20261204.log`, `/tmp/harness-desktop-check-primary-integration-20261204.log`, `/tmp/harness-workspace-fixture-typecheck-20261204.log`. The check ran under Avalonia Headless on macOS. Target Windows/Linux window behavior, native board controls and realtime UI consumer, chat, admin and browser passkey/OIDC remain open.
-- PR #12 Android signer-format history: real-APK checks passed on macOS and Linux. Native packages run `47350604723` on `ec5cc917` still failed `Check Android release signing helper` after the release APK built: the parsed digest was empty and no certificate rows matched the diagnostic prefix. Its follow-up added capped shell-escaped verifier output and filtered known JAVA option notices; a later run exposed the V3.0 prefix, which the current fix handles. Preserve earlier failures: `47317292709` failed the memory access shutdown hook at 2,352/1; `47325873145` failed native packages on the older `8b01f291` head; and `47338769610` on `2c02d365` failed job `145060891330` because the v3.1 certificate digest was parsed as empty (expected 64 hex characters, found 0; apksigner 0.9, OpenSSL 3.5.5, JDK 21.0.13.1). Logs: `/tmp/harness-android-signer-formats-final-mac-20261204T135528Z-88327.log` and `/tmp/harness-android-signer-formats-final-linux-20261204T135608Z-89873.log`.
-- macOS integration passed 21/21 Swift tests; 9 organization API checks passed, including the shared-project filtering regression. A temporary app showed sign-in, SMTP guidance, send-code, and reset UI; native runs/approvals and Windows/Linux runtime UI behavior remain unverified. Zig candidate `c510908e` remains unintegrated after review found ownership/path/pattern issues and Linux canary/CI gaps. Apple and Windows trusted signing identities are unavailable; release preparation is authorized, purchases and publication are not.
-- Native workspace API foundation only: integrated in primary from approved source commit `95adabf99c650113c3fcab251fa8fb726961fee2`. Typed task writes and the authenticated one-shot realtime API passed the private real TypeScript fixture. Native board action controls remain in progress and are not claimed complete. Primary Desktop build, Core.Check Debug/Release, Desktop.Check and strict fixture typecheck passed; Avalonia Headless ran on macOS, so Windows/Linux window behavior remains open.
-- Android v3.0 signer-format failure: native packages run `47354627619` on older primary `0ed703e` passed `assembleRelease`, then job `145115798629` failed the Android signing helper on hosted `V3.0 Signer:` output. Do not record the fingerprint. Approved source fix `3d2688c` is integrated with the current API head; full local checker passed against the existing unsigned APK at `/tmp/android-v3-signer-final-20261204-r4/checker.log` (exit 0). Its V3.0 output is a synthetic format fixture delegated through real signing, not a native hosted-tool reproduction. Hosted verification is pending. Separate run `47354627679` hit Maven Central HTTP 429 fetching `kotlin-reflect:2.0.21` and JetBrains annotations `13.0` in Android unit/build; its workflow UI was cancelled and the other jobs passed.
-- These results do not complete Wave 0 or the full platform goal. Keep remaining checklist items open until their own evidence is recorded.
+- Integrated Zig board-read slice: commit `e2b56e19` adds `GET /api/projects/:id/tasks`,
+  `/members`, `/deps`, and `GET /api/tasks/:id`, resolving project scope before SQLite queries.
+  The shared HTTP scenario passed 7/7 tests and 57/57 expectations against TypeScript and Zig;
+  the filtered Zig repository tests passed 27/27. Full Zig parity remains open.
+- Baseline at primary base `be339be3`: backend `bun run check` passed 2,357 tests across 322 files;
+  the normal pre-push check also passed. Latest recorded CI on that base had successful general CI
+  run `47366464220` and native packages run `47366464193`. These predate the board-read commit.
+- Native workspace checkpoint 1 remains read-only org/project/task UI and API foundation. Avalonia
+  checks ran headless on macOS; Windows/Linux window behavior, native board action controls,
+  realtime UI, chat, admin, and browser passkey/OIDC remain open. Prior native and macOS evidence is
+  recorded below; it does not prove target-OS behavior.
+- Installed-package task/sandbox proof, full Zig conformance, private checkout/runtime integration,
+  live publication/recovery, SRT regression, and quiescent legacy worktree adoption remain open.
+  Signing infrastructure and trusted Apple/Windows identities also remain unavailable.
 
 ## Private Git storage checkpoint
 
@@ -36,6 +42,7 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 ## Wave 2: Zig foundations and desktop UI foundation
 
+- [x] Bounded Zig board-read slice: project tasks, members and dependencies plus task detail; fresh project-scope check, repository tests, and shared HTTP scenario pass for TypeScript and Zig. Full Zig parity remains open.
 - [ ] Zig owner: implement sandbox parity and tests without loosening guard policy.
 - [ ] Zig owner: implement board/chat foundation and MCP/WebSocket semantics required by the contract.
 - [ ] Zig owner: add shared conformance scenarios and prove TS passes while Zig's initial failure is meaningful.
