@@ -20,6 +20,7 @@ const mcp = @import("../mcp/server.zig");
 const logs_api = @import("../logs/api.zig");
 const usage_routes = @import("../usage/routes.zig");
 const runtime_routes = @import("../runtimes/routes.zig");
+const board = @import("../board/routes.zig");
 const runtimes = @import("../runtimes/manager.zig");
 const ws = @import("ws.zig");
 const Hub = @import("../realtime/hub.zig").Hub;
@@ -183,11 +184,11 @@ pub const table = [_]Route{
     .{ .method = .POST, .path = "/api/orgs/:org/teams/:id/members", .handler = orgs.addTeamMember, .policy = .{ .session = true, .origin = true } },
     row(.GET, "/api/orgs/:org/wakeups", .{ .session = true }),
     row(.PUT, "/api/policies/harness", .{ .session = true, .admin = true, .step_up = true, .origin = true }),
-    row(.GET, "/api/projects/:id/deps", .{ .session = true }),
+    .{ .method = .GET, .path = "/api/projects/:id/deps", .handler = board.listDeps, .policy = .{ .session = true } },
     .{ .method = .DELETE, .path = "/api/projects/:id/grants", .handler = orgs.revoke, .policy = .{ .session = true, .step_up = true, .origin = true } },
     .{ .method = .POST, .path = "/api/projects/:id/grants", .handler = orgs.grant, .policy = .{ .session = true, .step_up = true, .origin = true } },
-    row(.GET, "/api/projects/:id/members", .{ .session = true }),
-    row(.GET, "/api/projects/:id/tasks", .{ .session = true }),
+    .{ .method = .GET, .path = "/api/projects/:id/members", .handler = board.listMembers, .policy = .{ .session = true } },
+    .{ .method = .GET, .path = "/api/projects/:id/tasks", .handler = board.listTasks, .policy = .{ .session = true } },
     row(.POST, "/api/projects/:id/tasks", .{ .session = true, .origin = true }),
     .{ .method = .GET, .path = "/api/quota", .handler = usage_routes.getQuota, .policy = .{ .session = true, .admin = true } },
     .{ .method = .POST, .path = "/api/quota", .handler = usage_routes.postQuota, .policy = .{ .session = true, .admin = true, .origin = true } },
@@ -199,7 +200,7 @@ pub const table = [_]Route{
     .{ .method = .GET, .path = "/api/runs/:id", .handler = runtime_routes.detail, .policy = .{ .session = true, .admin = true } },
     .{ .method = .POST, .path = "/api/runs/:id/kill", .handler = runtime_routes.kill, .policy = .{ .session = true, .admin = true, .step_up = true, .origin = true } },
     .{ .method = .GET, .path = "/api/search", .handler = logs_api.search, .policy = .{ .session = true, .admin = true } },
-    row(.GET, "/api/tasks/:id", .{ .session = true }),
+    .{ .method = .GET, .path = "/api/tasks/:id", .handler = board.taskDetail, .policy = .{ .session = true } },
     row(.PATCH, "/api/tasks/:id", .{ .session = true, .origin = true }),
     row(.POST, "/api/tasks/:id/checkout", .{ .session = true, .origin = true }),
     row(.POST, "/api/tasks/:id/comments", .{ .session = true, .origin = true }),
