@@ -9,6 +9,18 @@ Keep unverified acceptance items open.
 
 ## Current integration
 
+## Latest delivery (2026-12-05)
+
+- TypeScript task effects are integrated in `c466c974` across the six approved board/heartbeat
+  files. The final `bun run check` passed 2,365 tests with 0 failures and 9,011 expectations across
+  324 files; both SQLite fault paths were reproduced and their retry behavior is covered. Focused C2
+  board-write/effects conformance passed 15/15 tests and 140/140 expectations on TypeScript.
+- The Zig heartbeat cap-log OOM boundary fix and restored per-member rolling-hour assertion remain
+  uncommitted in the Zig worktree pending fresh review. The native test build reports 765/765 tests
+  passed in its main test artifact; the standalone build passed 8/8 steps. Zig C2 conformance and
+  full contract parity remain open. Native Task 3 editor work is unmerged, with three new review
+  fixes still underway.
+
 The primary checkout is `/Users/linasjusys/harness` on `feat/platform-completion-20261204`. The
 bounded Zig board-read slice is integrated in commit `e2b56e19` (`feat: add Zig board read routes`):
 `GET /api/projects/:id/tasks`, `/members`, `/deps`, and `GET /api/tasks/:id`. Project scope is
