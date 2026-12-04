@@ -27,6 +27,8 @@ Capture current branch/SHA, worktree state, contract row count, open PR/worktree
 
 **Pass:** baseline is recorded; no existing work is overwritten; guarded files and external prerequisites are identified; current TypeScript and Zig gates are run and their failures recorded without being mistaken for regressions or passes.
 
+**Evidence recorded (2026-12-04):** the UI `bun run check` passed lint, typecheck, 32 tests, and build. The backend `bun run check` is still running; reported memory hook timeouts are unresolved in `/tmp/harness-completion-checks.7gLyWj/backend.log`. Packaging reports 14/14 focused checks and a fresh-prefix install proof; the installed-product real-agent run is pending. Commit `6771c9cf` was pushed and its remote SHA verified. These reports do not complete Wave 0 or the packaging workstream; reconcile them against artifacts and finish the remaining baseline evidence.
+
 ### Wave 1: packaging and macOS slice
 
 Run packaging/install and actual-agent validation in parallel with a focused review and selective integration of the macOS slice. Keep macOS changes scoped to the feature contract and inspect every reused file. Do not pull unrelated historical branch commits.
@@ -55,7 +57,7 @@ Prepare native Android/iOS/macOS/Windows release automation, signing verificatio
 
 Run the complete repository gates on a clean integrated checkout, the per-platform package and runtime checks, Zig formatting/tests/static scans, shared TS/Zig conformance, release workflow validation, and fresh independent review. Resolve findings and rerun affected gates. Record precise versions, commands, results, environment, artifact hashes, CI state, deployment state, and observed behavior. Keep unpublished release artifacts unpublished. Version all agreed non-ignored project files, inspect staged paths and diff, commit, push the requested branch without force, and verify remote SHA.
 
-**Pass:** every acceptance item is either evidenced complete or explicitly blocked by an external prerequisite; there are no hidden failures presented as passes; the pushed branch contains the documented plan, checklist, and all authorized versioned project files; no merge to main, tag, public release, or production deploy occurs without a separate request.
+**Delivery checkpoint:** record every acceptance item as evidenced complete or blocked with its external prerequisite and next action; no hidden failures may be presented as passes. Confirm the pushed branch contains the documented plan, checklist, and all authorized versioned project files, and that no merge to main, tag, public release, or production deploy occurred without a separate request. This checkpoint does not mean the overall goal is complete while any acceptance item remains blocked or unfinished. Keep the goal active while work continues; use `blocked` only when the system's blocked-status criteria are met.
 
 ## Evidence record format
 

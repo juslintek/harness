@@ -4,6 +4,7 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 ## Wave 0: baseline and ownership
 
+- Baseline evidence so far (2026-12-04): UI `bun run check` passed lint/typecheck/32 tests/build; backend check is running with unresolved memory hook timeouts at `/tmp/harness-completion-checks.7gLyWj/backend.log`; packaging reports 14/14 focused checks plus fresh-prefix install proof, with real installed-product runs pending; plan commit `6771c9cf` remote SHA verified. These reports do not complete Wave 0 or packaging.
 - [ ] Record baseline branch/SHA, clean/dirty and ignored state, contract count, open PRs/worktrees, toolchains, hosts, CI and available test infrastructure.
 - [ ] Reconcile the current TS/Zig conformance results and package state; retain failures as baseline evidence.
 - [ ] Assign owners, disjoint files, guarded-file approvals, dependencies, and reviewer for every workstream.
@@ -46,7 +47,7 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 - [ ] Windows: prepare native release workflow and verify trusted signature when Windows signing identity is available.
 - [ ] Verify development unsigned packages are labeled as unsigned and are not represented as release-complete.
 - [ ] Phone: complete push notification and passkey step-up approval end to end on a real device/account.
-- [ ] Distribution: verify pairing, two-way sync, cross-instance sharing, approved deploy, blue/green update and rollback on test infrastructure.
+- [ ] Distribution: verify pairing, two-way sync, cross-instance sharing, approved deploy, and existing self-update/rollback behavior on test infrastructure.
 - [ ] Record every unavailable identity, hardware, live account, or remote service with exact owner and next action.
 - [ ] Review Wave 4 independently; rerun affected checks after findings.
 
