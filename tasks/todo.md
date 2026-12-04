@@ -2,9 +2,16 @@
 
 Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must end with evidence or an explicit blocker, owner, and next action. Do not call an item complete from a source diff alone.
 
+## Current evidence (2026-12-04)
+
+- Current integrated source checks: backend passed 2333 tests across 318 files; focused real-Git checks passed 21/21, including the unchanged `<400 ms` assertion at 251.50 ms and regressions that failed before the rename fix. Lint, typecheck, dependency checks, duplicate-code scan (0 clones), and size gate passed; Knip exited 0 with one existing configuration hint. Guard tests passed 18/18 in 1.10s with an isolated temporary HOME.
+- Before memory integration, source TypeScript real-agent smoke passed Claude and Codex scratch commits plus guard denials (`real-agent-smoke.log`), TypeScript conformance passed 91/91 (`ts-conformance.log`), and the UI check passed 32 tests and build. Installed-package focused checks passed 14/14; these are source checks and do not prove an installed-product task/sandbox run. Packaging, installed health/UI/SRT/adapters passed; installed real task/sandbox gate remains unchecked.
+- macOS candidate `671a1d5e` passed 21 Swift and 9 organizer tests, including the shared-project filtering regression. A temporary app showed sign-in, SMTP guidance, send-code, and reset UI; signed-in board validation is incomplete. Zig candidate `c510908e` remains unintegrated after review found ownership/path/pattern issues and Linux canary/CI gaps. Apple and Windows trusted signing identities are unavailable; release preparation is authorized, purchases and publication are not.
+- These results do not complete Wave 0 or the full platform goal. Keep remaining checklist items open until their own evidence is recorded.
+
 ## Wave 0: baseline and ownership
 
-- Baseline evidence so far (2026-12-04): UI `bun run check` passed lint/typecheck/32 tests/build; backend check is running with unresolved memory hook timeouts at `/tmp/harness-completion-checks.7gLyWj/backend.log`; packaging reports 14/14 focused checks plus fresh-prefix install proof, with real installed-product runs pending; plan commit `6771c9cf` remote SHA verified. These reports do not complete Wave 0 or packaging.
+- Historical pre-integration baseline: UI passed 32 tests/build; backend had memory hook failures and installed task/sandbox proof was pending. The current evidence above supersedes that snapshot.
 - [ ] Record baseline branch/SHA, clean/dirty and ignored state, contract count, open PRs/worktrees, toolchains, hosts, CI and available test infrastructure.
 - [ ] Reconcile the current TS/Zig conformance results and package state; retain failures as baseline evidence.
 - [ ] Assign owners, disjoint files, guarded-file approvals, dependencies, and reviewer for every workstream.
