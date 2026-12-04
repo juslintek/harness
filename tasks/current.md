@@ -50,9 +50,14 @@ requiring exact certificate SHA-256 digests and rejecting malformed, mixed, and 
 The real-APK self-check passed on macOS and Linux with legacy and SDK-scoped signer output,
 including repeated SDK ranges, certificate mismatch and refusal cases. Logs:
 `/tmp/harness-android-signer-formats-final-mac-20261204T135528Z-88327.log` and
-`/tmp/harness-android-signer-formats-final-linux-20261204T135608Z-89873.log`. Hosted CI for this
-fix is pending; the earlier failure remains evidence and is not considered resolved until the new
-run reaches a terminal result.
+`/tmp/harness-android-signer-formats-final-linux-20261204T135608Z-89873.log`. Hosted native
+packages run `47350604723` on `ec5cc917` built the release APK but failed the signing-helper check
+with an empty parsed certificate digest. The failure log contained no certificate rows matching
+the parser's diagnostic prefix, so the exact verifier stdout shape remains unknown. A follow-up
+adds a bounded, shell-escaped verifier-output diagnostic and a privacy assertion; the real-APK
+self-check passed locally, including filtering a synthetic JAVA option notice. CI for that
+diagnostic follow-up is pending. The prior failure remains unresolved until the actual hosted
+stdout shape is observed and the resulting fix passes CI.
 
 ## Active worktrees
 
@@ -125,8 +130,8 @@ must be rehearsed while quiescent, preserving index, dirty/untracked files and o
 
 ## Next steps
 
-1. Track PR #12 CI for `44beb64c`; do not merge. Verify the Android v3.1 signer output fix in the
-   new hosted native-package job without weakening certificate verification.
+1. Track PR #12 CI for the bounded Android signer diagnostic; do not merge. Inspect the captured
+   verifier output and fix only the confirmed output-format mismatch without weakening verification.
 2. Continue the native workspace plan in `docs/superpowers/plans/2026-12-04-native-workspace.md`.
    Remaining work includes mutations, realtime, chat, admin, authentication handoff and target-OS
    verification; checkpoint 1 is the read-only org/project/task workspace only.

@@ -237,6 +237,9 @@ if [[ "$#" -eq 1 && "$1" == --version ]]; then
   printf '%s\n' 'PRIVATE_VERSION_STDERR_SENTINEL' >&2
   exit 0
 fi
+if [[ "$1" == verify ]]; then
+  printf '%s\n' 'Picked up JAVA_TOOL_OPTIONS: SAFE_ANDROID_DIAGNOSTIC_MARKER'
+fi
 exec "$REAL_APKSIGNER" "$@"
 SH
 cat > "$scratch/version-tools/openssl" <<'SH'
@@ -265,7 +268,7 @@ grep -q 'APK signer certificate does not match the configured Android release ke
 grep -q 'apksigner=9.8; OpenSSL=3.3.6; JDK=21.0.8' "$scratch/mismatched-recovery.log"
 grep -Eq '^Signer (#1|\(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\)) certificate DN: CN=Harness Android Release$' "$scratch/mismatched-recovery.log"
 if grep -Eq 'SAFE_ANDROID_DIAGNOSTIC_MARKER|PRIVATE_VERSION_STDERR_SENTINEL' "$scratch/mismatched-recovery.log"; then
-  printf 'Android signing diagnostics included unfiltered version command output.\n' >&2
+  printf 'Android signing diagnostics included filtered tool output.\n' >&2
   exit 1
 fi
 [[ ! -e "$scratch/signing/mismatched.apk.sha256" && "$mismatched_digest" == "$(digest "$scratch/signing/mismatched.apk")" ]]
