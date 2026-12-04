@@ -4,6 +4,10 @@ public enum APIError: Error, LocalizedError, Equatable, Sendable {
     case unauthorized
     case forbidden
     case notImplemented
+    /// The route needs a passkey check in the last 5 minutes. An email-code session can never have one.
+    case stepUpRequired
+    /// A network or secret approval, which only an instance admin may decide. Carries the server's reason.
+    case instanceAdminRequired(String)
     case server(status: Int, code: String)
     case transport(String)
     case decoding(String)
@@ -13,6 +17,8 @@ public enum APIError: Error, LocalizedError, Equatable, Sendable {
         case .unauthorized: "Not signed in, or the credentials were rejected."
         case .forbidden: "This account is not allowed to do that."
         case .notImplemented: "Not available on this backend"
+        case .stepUpRequired: "This needs a fresh passkey check. The app cannot do one, so use the browser."
+        case .instanceAdminRequired(let reason): "Only an instance admin can decide this one. The server answered: \(reason)"
         case .server(let status, let code): "Server error \(status): \(code)"
         case .transport(let message): "Could not reach the backend: \(message)"
         case .decoding(let message): "Unexpected response from the backend: \(message)"
@@ -165,6 +171,72 @@ public struct SessionInfo: Codable, Sendable, Equatable, Identifiable {
     public var lastSeen: Date { Date(timeIntervalSince1970: Double(lastSeenAt) / 1000) }
 }
 
+/// `state` stays a string: the server's set of states can grow, and a new word must not break the list.
+public struct Run: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let memberId: String?
+    public let agentId: String
+    public let model: String?
+    public let repo: String
+    public let branch: String?
+    public let prompt: String
+    public let state: String
+    public let reason: String?
+    public let createdAt: Int
+    public let startedAt: Int?
+    public let endedAt: Int?
+    public let inputTokens: Int
+    public let outputTokens: Int
+
+    public var isLive: Bool { ["queued", "starting", "running"].contains(state) }
+    public var started: Date { Date(timeIntervalSince1970: Double(startedAt ?? createdAt) / 1000) }
+    /// Time spent running; open-ended runs count up to `now`.
+    public func duration(now: Date = Date()) -> TimeInterval? {
+        guard let startedAt else { return nil }
+        let end = endedAt.map { Double($0) / 1000 } ?? now.timeIntervalSince1970
+        return max(0, end - Double(startedAt) / 1000)
+    }
+}
+
+/// `kind` is an open string (message, approval, guard, error, ...); unknown kinds must still show.
+public struct RunEvent: Codable, Sendable, Equatable, Identifiable {
+    public let rowid: Int
+    public let ts: Int?
+    public let kind: String
+    public let toolName: String?
+    public let command: String?
+    public let exitCode: Int?
+    public let guardLayer: String?
+    public let guardVerdict: String?
+    public let guardRule: String?
+    public let body: String?
+
+    public var id: Int { rowid }
+    public var time: Date? { ts.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
+}
+
+public struct RunDetail: Codable, Sendable, Equatable {
+    public let run: Run
+    public let events: [RunEvent]
+}
+
+public struct Approval: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let runId: String
+    public let command: String
+    public let reason: String?
+    public let status: String
+    public let decidedBy: String?
+    public let createdAt: Int
+    public let expiresAt: Int
+    public let decidedAt: Int?
+
+    public var expires: Date { Date(timeIntervalSince1970: Double(expiresAt) / 1000) }
+    public var decided: Date? { decidedAt.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
+    /// A pending row past its deadline is shown as expired even before the server's sweep marks it.
+    public func isWaiting(now: Date = Date()) -> Bool { status == "pending" && expires > now }
+}
+
 public struct Health: Codable, Sendable, Equatable {
     public let ok: Bool
     public let instanceId: String
@@ -296,6 +368,46 @@ public final class APIClient: Sendable {
         _ = try await send("POST", "/api/channels/\(seg(channelId))/read")
     }
 
+    /// Instance admins only. The server returns the latest 50, newest first.
+    public func runs() async throws -> [Run] {
+        try decode(await send("GET", "/api/runs"))
+    }
+
+    /// Events with a rowid above `after`; pass the last rowid already held to fetch only the new ones.
+    public func run(id: String, after: Int = 0) async throws -> RunDetail {
+        try decode(await send("GET", "/api/runs/\(seg(id))?after=\(after)"))
+    }
+
+    /// Needs a fresh step-up, so an email-code session gets `.stepUpRequired`.
+    public func startRun(agentId: String, repo: String, prompt: String, model: String? = nil, accountId: String? = nil) async throws -> String {
+        struct Body: Encodable {
+            let agentId: String
+            let repo: String
+            let prompt: String
+            let model: String?
+            let accountId: String?
+        }
+        struct Reply: Decodable { let id: String }
+        let body = Body(agentId: agentId, repo: repo, prompt: prompt, model: model, accountId: accountId)
+        let reply: Reply = try decode(await send("POST", "/api/runs", body: body))
+        return reply.id
+    }
+
+    /// Needs a fresh step-up. 404 `no live run` when the run is unknown or already over.
+    public func killRun(id: String) async throws {
+        _ = try await send("POST", "/api/runs/\(seg(id))/kill", body: [String: String]())
+    }
+
+    /// `status` is pending, approved, denied or expired; nil lists all, oldest first.
+    public func approvals(status: String? = nil) async throws -> [Approval] {
+        try decode(await send("GET", "/api/approvals" + (status.map { "?status=\(seg($0))" } ?? "")))
+    }
+
+    /// Needs a fresh step-up; `.instanceAdminRequired` for network and secret actions.
+    public func decideApproval(id: String, approve: Bool) async throws -> Approval {
+        try decode(await send("POST", "/api/approvals/\(seg(id))", body: ["decision": approve ? "approve" : "deny"]))
+    }
+
     /// Keeps a WebSocket on `topic` until the task is cancelled, reconnecting with a delay that doubles
     /// from 1 s to 30 s. `onEvent` gets `nil` each time a connection opens and the frame text for each
     /// frame, so callers refetch on both.
@@ -307,12 +419,17 @@ public final class APIClient: Sendable {
             request.setValue(origin, forHTTPHeaderField: "Origin")
             let socket = session.webSocketTask(with: request)
             socket.resume()
-            if await ping(socket) {
-                delay = 1
-                await onEvent(nil)
-                while let message = try? await socket.receive() {
-                    if case .string(let text) = message { await onEvent(text) }
+            // receive() ignores task cancellation, so the socket itself has to be closed to unblock it.
+            await withTaskCancellationHandler {
+                if await ping(socket) {
+                    delay = 1
+                    await onEvent(nil)
+                    while let message = try? await socket.receive() {
+                        if case .string(let text) = message { await onEvent(text) }
+                    }
                 }
+            } onCancel: {
+                socket.cancel(with: .goingAway, reason: nil)
             }
             socket.cancel(with: .goingAway, reason: nil)
             if (try? await Task.sleep(for: .seconds(delay))) == nil { return }
@@ -357,7 +474,12 @@ public final class APIClient: Sendable {
         switch http.statusCode {
         case 200..<300: return data
         case 401: throw APIError.unauthorized
-        case 403: throw APIError.forbidden
+        case 403:
+            struct Body: Decodable { let error: String?; let reason: String? }
+            let body = try? JSONDecoder().decode(Body.self, from: data)
+            if body?.error == "step_up_required" { throw APIError.stepUpRequired }
+            if body?.error == "instance_admin_required" { throw APIError.instanceAdminRequired(body?.reason ?? "no reason given") }
+            throw APIError.forbidden
         case 501: throw APIError.notImplemented
         default:
             // Board moves refused with 409 carry `reason` (held, deps_open, children_open) instead of `error`.

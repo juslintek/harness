@@ -18,12 +18,16 @@ final class AppModel {
     }
 
     func restartBackend() async {
+        guard backend.stop() else {
+            errorMessage = backend.shutdownWarning ?? "The backend did not stop, so it was not restarted."
+            return
+        }
+        let shutdownWarning = backend.shutdownWarning
         // The old cookie belongs to the old process's database; start clean.
         me = nil
         sessions = []
         client = nil
-        errorMessage = nil
-        backend.stop()
+        errorMessage = shutdownWarning
         await boot()
     }
 

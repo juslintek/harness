@@ -24,7 +24,7 @@ final class HarnessKitTests: XCTestCase {
     private func startBackend() async throws -> (backend: BackendProcess, client: APIClient, binary: URL) {
         let binary = try binary()
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("harness-test-\(UUID().uuidString)")
-        let backend = BackendProcess(home: home, launch: .zig(binary: binary))
+        let backend = BackendProcess(home: home, launch: .zig(binary: binary, developmentConsoleCodes: true))
         addTeardownBlock { @MainActor in
             backend.stop()
             try? FileManager.default.removeItem(at: home)
@@ -90,10 +90,33 @@ final class HarnessKitTests: XCTestCase {
         XCTAssertEqual(backend.health, health)
 
         let pid = try XCTUnwrap(backend.pid)
-        backend.stop()
+        XCTAssertTrue(backend.stop())
         XCTAssertEqual(backend.state, .stopped)
         let gone = try await processIsGone(pid)
         XCTAssertTrue(gone, "child \(pid) still alive after stop()")
+    }
+
+    func testStopWaitsForGracefulBackendShutdown() async throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let serverDir = packageRoot.appendingPathComponent("../../code").standardized
+        let bun = try BackendLaunch.bun(serverDir: serverDir, developmentConsoleCodes: false)
+        let script = packageRoot.appendingPathComponent("Tests/support/graceful-backend.ts")
+        let launch = BackendLaunch(executable: bun.executable, arguments: [script.path], directory: serverDir)
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("harness-stop-test-\(UUID().uuidString)")
+        let backend = BackendProcess(home: home, launch: launch)
+        addTeardownBlock { @MainActor in
+            _ = backend.stop()
+            try? FileManager.default.removeItem(at: home)
+        }
+        await backend.start()
+        guard case .running = backend.state else { throw MissingBinary(description: "delayed backend did not start") }
+        let pid = try XCTUnwrap(backend.pid)
+        let started = Date()
+        XCTAssertTrue(backend.stop())
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 5)
+        let gone = try await processIsGone(pid)
+        XCTAssertTrue(gone)
     }
 
     func testEmailSignInFlow() async throws {
@@ -173,6 +196,7 @@ final class TSServerTests: XCTestCase {
     private struct Seed: Decodable {
         let userId: String
         let cookie: String
+        let repo: String
     }
 
     private func fail(_ message: String) -> Error {
@@ -180,13 +204,13 @@ final class TSServerTests: XCTestCase {
         return MissingBinary(description: message)
     }
 
-    private func startServer() async throws -> (backend: BackendProcess, client: APIClient, seed: Seed) {
+    private func startServer(developmentConsoleCodes: Bool = true) async throws -> (backend: BackendProcess, client: APIClient, seed: Seed) {
         let packageRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let serverDir = packageRoot.appendingPathComponent("../../code").standardized
         let launch: BackendLaunch
         do {
-            launch = try .bun(serverDir: serverDir)
+            launch = try .bun(serverDir: serverDir, developmentConsoleCodes: developmentConsoleCodes)
         } catch {
             // The message says what to provision: bun on PATH, and `bun install` in code/.
             throw fail("TS server not runnable: \(error)")
@@ -205,10 +229,19 @@ final class TSServerTests: XCTestCase {
         guard seeder.terminationStatus == 0, let seed = try? JSONDecoder().decode(Seed.self, from: output) else {
             throw fail("seed.ts failed with status \(seeder.terminationStatus): \(String(decoding: output, as: UTF8.self))")
         }
-        let backend = BackendProcess(home: home, launch: launch)
+        // The fake agents come out of seed.ts; the server only honours them with HARNESS_TEST=1.
+        guard let raw = try? JSONSerialization.jsonObject(with: output) as? [String: Any],
+              let agents = raw["agents"], let agentsData = try? JSONSerialization.data(withJSONObject: agents)
+        else { throw fail("seed.ts printed no agents") }
+        let testLaunch = BackendLaunch(
+            executable: launch.executable, arguments: launch.arguments, directory: launch.directory,
+            environment: launch.environment.merging(["HARNESS_TEST": "1", "HARNESS_TEST_AGENTS": String(decoding: agentsData, as: UTF8.self)]) { _, new in new },
+            emailCodeDeliveryMode: launch.emailCodeDeliveryMode)
+        let backend = BackendProcess(home: home, launch: testLaunch)
         addTeardownBlock { @MainActor in
             backend.stop()
             try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(atPath: seed.repo)
         }
         await backend.start()
         guard case .running(let port) = backend.state else {
@@ -226,6 +259,182 @@ final class TSServerTests: XCTestCase {
         XCTAssertEqual(backend.health, health)
         let me = try await client.me()
         XCTAssertTrue(me.orgs.isEmpty)
+    }
+
+    func testSignInCodeReachesTheBackendLog() async throws {
+        let (backend, client, _) = try await startServer()
+        let email = try await client.me().user.email
+        let stranger = APIClient(port: portOf(backend))
+        try await stranger.requestCode(email: email)
+        let marker = "email code for \(email): "
+        for _ in 0..<100 {
+            if backend.log.contains(where: { $0.contains(marker) }) { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("no '\(marker)' line in backend log: \(backend.log.suffix(10))")
+    }
+
+    func testUnavailableEmailDeliveryIsReportedWithoutExposingTheCode() async throws {
+        let (backend, client, _) = try await startServer(developmentConsoleCodes: false)
+        let email = try await client.me().user.email
+        XCTAssertEqual(backend.emailCodeDeliveryMode, .email)
+        try await client.requestCode(email: email)
+        try await waitFor("SMTP delivery failure") { backend.emailCodeDeliveryFailureCount > 0 }
+        XCTAssertFalse(backend.log.contains { $0.contains("email code for \(email):") })
+        XCTAssertNotNil(backend.emailCodeDeliveryFailureMessage)
+    }
+
+    private func portOf(_ backend: BackendProcess) -> Int {
+        if case .running(let port) = backend.state { return port }
+        return 0
+    }
+
+    private func waitFor(_ what: String, _ condition: () async throws -> Bool) async throws {
+        for _ in 0..<200 {
+            if try await condition() { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw fail("timed out waiting for \(what)")
+    }
+
+    func testFakeRunFinishesWithEventsAndFramesArrive() async throws {
+        let (_, client, seed) = try await startServer()
+        let events = Events()
+        let watcher = Task { await client.watch(topic: "runs") { await events.add($0) } }
+        defer { watcher.cancel() }
+        try await waitFor("the runs socket") { await events.items.count >= 1 }
+
+        let id = try await client.startRun(agentId: "fake", repo: seed.repo, prompt: "say hello", model: "fake-model")
+        try await waitFor("the run to complete") { try await client.runs().first { $0.id == id }?.state == "completed" }
+        let frames = await events.items.compactMap { $0 }
+        XCTAssertFalse(frames.isEmpty, "no frame on the runs topic")
+
+        let listed = try await client.runs()
+        let run = try XCTUnwrap(listed.first { $0.id == id })
+        XCTAssertEqual(run.agentId, "fake")
+        XCTAssertEqual(run.model, "fake-model")
+        XCTAssertEqual(run.prompt, "say hello")
+        XCTAssertFalse(run.isLive)
+
+        let detail = try await client.run(id: id)
+        XCTAssertEqual(detail.run, run)
+        let said = detail.events.filter { $0.kind == "message" }.compactMap(\.body).joined()
+        XCTAssertTrue(said.contains("hello from the fake agent"), said)
+        let last = try XCTUnwrap(detail.events.last?.rowid)
+        let rest = try await client.run(id: id, after: last)
+        XCTAssertTrue(rest.events.isEmpty, "after=<last rowid> should return nothing new")
+        do {
+            _ = try await client.startRun(agentId: "fake", repo: seed.repo, prompt: "bad account", accountId: "")
+            XCTFail("an empty account id was omitted from the request")
+        } catch {
+            XCTAssertEqual(error as? APIError, .server(status: 400, code: "invalid body"))
+        }
+    }
+
+    func testCancellingWatchClosesTheSocket() async throws {
+        let (backend, client, _) = try await startServer()
+        let events = Events()
+        let watcher = Task { await client.watch(topic: "runs") { await events.add($0) } }
+        try await waitFor("the runs socket") { await events.items.count >= 1 }
+        watcher.cancel()
+        let returned = expectation(description: "cancelled watcher returns")
+        Task {
+            await watcher.value
+            returned.fulfill()
+        }
+        await fulfillment(of: [returned], timeout: 5)
+        backend.stop()
+    }
+
+    func testKillRunningFakeRun() async throws {
+        let (_, client, seed) = try await startServer()
+        let id = try await client.startRun(agentId: "hang", repo: seed.repo, prompt: "wait")
+        try await waitFor("the run to be running") { try await client.run(id: id).run.state == "running" }
+        let live = try await client.run(id: id).run.isLive
+        XCTAssertTrue(live)
+
+        try await client.killRun(id: id)
+        try await waitFor("the run to end") { try await client.run(id: id).run.state == "killed" }
+        do {
+            try await client.killRun(id: id)
+            XCTFail("killing an ended run succeeded")
+        } catch {
+            XCTAssertEqual(error as? APIError, .server(status: 404, code: "no live run"))
+        }
+    }
+
+    /// An email-code session is an instance admin here (the seeded user) but never has a passkey check.
+    private func emailSession(_ backend: BackendProcess, email: String) async throws -> APIClient {
+        guard case .running(let port) = backend.state else { throw fail("not running") }
+        let client = APIClient(port: port)
+        try await client.requestCode(email: email)
+        let marker = "email code for \(email): "
+        try await waitFor("the sign-in code") { backend.log.contains { $0.contains(marker) } }
+        let line = try XCTUnwrap(backend.log.last { $0.contains(marker) })
+        let code = String(line[try XCTUnwrap(line.range(of: marker)).upperBound...]).trimmingCharacters(in: .whitespaces)
+        _ = try await client.verify(email: email, code: code)
+        return client
+    }
+
+    func testStepUpRoutesAreRefusedForAnEmailSession() async throws {
+        let (backend, seeded, seed) = try await startServer()
+        let email = try await seeded.me().user.email
+        let client = try await emailSession(backend, email: email)
+        let me = try await client.me()
+        XCTAssertEqual(me.session.method, "email")
+        XCTAssertFalse(me.session.stepUpFresh)
+        _ = try await client.runs()
+
+        for attempt in [
+            { _ = try await client.startRun(agentId: "fake", repo: seed.repo, prompt: "x") },
+            { try await client.killRun(id: "whatever") },
+            { _ = try await client.decideApproval(id: "ap-seeded", approve: true) },
+        ] {
+            do {
+                try await attempt()
+                XCTFail("a step-up route succeeded without a passkey check")
+            } catch {
+                XCTAssertEqual(error as? APIError, .stepUpRequired)
+            }
+        }
+        let still = try await seeded.approvals(status: "pending")
+        XCTAssertEqual(still.map(\.id), ["ap-seeded"], "a refused decision must not change the row")
+    }
+
+    func testApprovalsListAndDecide() async throws {
+        let (_, client, seed) = try await startServer()
+        let pending = try await client.approvals(status: "pending")
+        XCTAssertEqual(pending.count, 1)
+        let approval = try XCTUnwrap(pending.first)
+        XCTAssertEqual(approval.id, "ap-seeded")
+        XCTAssertEqual(approval.runId, "run-seeded")
+        XCTAssertEqual(approval.command, "npm test")
+        XCTAssertEqual(approval.reason, "needs ok")
+        XCTAssertEqual(approval.status, "pending")
+        XCTAssertNil(approval.decidedBy)
+        XCTAssertTrue(approval.isWaiting())
+        let one = try await client.approvals()
+        XCTAssertEqual(one, pending)
+
+        let decided = try await client.decideApproval(id: approval.id, approve: true)
+        XCTAssertEqual(decided.status, "approved")
+        XCTAssertEqual(decided.decidedBy, "user:\(seed.userId)")
+        let after = try await client.approvals(status: "pending")
+        XCTAssertTrue(after.isEmpty)
+        do {
+            _ = try await client.decideApproval(id: approval.id, approve: false)
+            XCTFail("a second decision succeeded")
+        } catch {
+            XCTAssertEqual(error as? APIError, .server(status: 409, code: "not pending"))
+        }
+    }
+
+    func testUnauthenticatedRunsAndApprovalsAreRejected() async throws {
+        let (backend, _, _) = try await startServer()
+        guard case .running(let port) = backend.state else { return XCTFail("not running") }
+        let stranger = APIClient(port: port)
+        do { _ = try await stranger.runs(); XCTFail("runs listed") } catch { XCTAssertEqual(error as? APIError, .unauthorized) }
+        do { _ = try await stranger.approvals(); XCTFail("approvals listed") } catch { XCTAssertEqual(error as? APIError, .unauthorized) }
     }
 
     func testOrgProjectTasksAndMove() async throws {

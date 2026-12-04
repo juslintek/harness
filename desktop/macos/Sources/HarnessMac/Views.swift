@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @State private var confirmRestart = false
 
     var body: some View {
         Group {
@@ -20,7 +21,7 @@ struct RootView: View {
                     Label(reason, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.red)
                         .textSelection(.enabled)
-                    Button("Retry") { Task { await model.restartBackend() } }
+                    Button("Retry") { confirmRestart = true }
                         .keyboardShortcut(.defaultAction)
                     LogView(lines: Array(model.backend.log.suffix(20)))
                 }
@@ -30,6 +31,12 @@ struct RootView: View {
             }
         }
         .task { await model.boot() }
+        .confirmationDialog("Restart backend?", isPresented: $confirmRestart, titleVisibility: .visible) {
+            Button("Restart Backend", role: .destructive) { Task { await model.restartBackend() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Active agent runs will stop while the backend restarts.")
+        }
     }
 }
 
@@ -59,18 +66,31 @@ struct SignInView: View {
     @State private var codeSent = false
     @State private var busy = false
     @State private var error: String?
+    @State private var deliveryFailureCountAtRequest = 0
+    @FocusState private var focus: Field?
+
+    private enum Field { case email, code }
 
     var body: some View {
         Form {
             TextField("Email", text: $email)
                 .disabled(codeSent || busy)
                 .onSubmit(sendCode)
+                .focused($focus, equals: .email)
             if codeSent {
-                TextField("Code from the backend log or email", text: $code)
+                TextField(model.backend.emailCodeDeliveryMode == .developmentConsole ? "Code from email or Backend Log" : "Code from email", text: $code)
                     .onSubmit(verify)
                     .accessibilityLabel("Sign-in code")
+                    .focused($focus, equals: .code)
+            }
+            if model.backend.emailCodeDeliveryMode == .developmentConsole {
+                Text("In development mode, codes without SMTP appear in Backend Log.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Button("Show Backend Log") { openWindow(id: "backend-log") }
                     .buttonStyle(.link)
+            } else {
+                Text("Sign-in codes need working SMTP. For first administrator setup, use harness enroll in Terminal.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let error {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
@@ -92,11 +112,27 @@ struct SignInView: View {
         }
         .frame(width: 360)
         .padding()
+        .task { focus = .email }
+        .onChange(of: codeSent) { focus = codeSent ? .code : .email }
+        .onChange(of: model.backend.emailCodeDeliveryFailureCount) { _, count in
+            guard codeSent, count > deliveryFailureCountAtRequest else { return }
+            codeSent = false
+            code = ""
+            error = model.backend.emailCodeDeliveryFailureMessage
+        }
     }
 
     private func sendCode() {
         guard !busy, !email.isEmpty, let client = model.client else { return }
-        run { try await client.requestCode(email: email); codeSent = true }
+        deliveryFailureCountAtRequest = model.backend.emailCodeDeliveryFailureCount
+        run {
+            try await client.requestCode(email: email)
+            if model.backend.emailCodeDeliveryFailureCount > deliveryFailureCountAtRequest {
+                error = model.backend.emailCodeDeliveryFailureMessage
+            } else {
+                codeSent = true
+            }
+        }
     }
 
     private func verify() {
@@ -121,7 +157,7 @@ struct SignInView: View {
     }
 }
 
-private enum Pane: Hashable { case account, backend, chat, board(String) }
+private enum Pane: Hashable { case account, backend, chat, runs, approvals, board(String) }
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
@@ -129,26 +165,42 @@ struct MainView: View {
     @State private var orgSlug: String?
     @State private var projects: [Project] = []
     @State private var projectsPhase = Phase.loading
+    @State private var projectsOrgSlug: String?
     @State private var showNewOrg = false
     @State private var showNewProject = false
+    @State private var runSelection: String?
+    @State private var approvals: [Approval] = []
+    @State private var approvalsPhase = Phase.loading
+
+    private var isInstanceAdmin: Bool { model.me?.user.instanceAdmin == true }
+    /// The same gate as the server's: an instance admin, or an owner or admin of any org.
+    private var canDecide: Bool { isInstanceAdmin || model.orgs.contains { $0.role == "owner" || $0.role == "admin" } }
+    private var waitingCount: Int { approvals.filter { $0.isWaiting() }.count }
 
     private var org: Org? { model.orgs.first { $0.slug == orgSlug } ?? model.orgs.first }
 
     var body: some View {
         NavigationSplitView {
             List(selection: $pane) {
-                Section {
-                    Label("Chat", systemImage: "bubble.left.and.bubble.right").tag(Pane.chat)
-                }
-                Section("Projects") {
+                Section("Work") {
                     ForEach(projects) { project in
-                        Label("\(project.name) Board", systemImage: "rectangle.3.group").tag(Pane.board(project.id))
+                        Label(project.name, systemImage: "rectangle.3.group").tag(Pane.board(project.id))
+                            .help("Board of \(project.name)")
                     }
+                    Label("Chat", systemImage: "bubble.left.and.bubble.right").tag(Pane.chat)
                     if projectsPhase == .unavailable {
                         Text("Not available on this backend").foregroundStyle(.secondary)
                     } else if case .failed(let message) = projectsPhase {
                         Text(message).foregroundStyle(.red)
                         Button("Retry") { Task { await loadProjects() } }
+                    }
+                }
+                if canDecide || isInstanceAdmin {
+                    Section("Monitor") {
+                        if canDecide {
+                            Label("Approvals", systemImage: "checkmark.shield").badge(waitingCount).tag(Pane.approvals)
+                        }
+                        if isInstanceAdmin { Label("Runs", systemImage: "play.circle").tag(Pane.runs) }
                     }
                 }
                 Section {
@@ -160,7 +212,7 @@ struct MainView: View {
             .safeAreaInset(edge: .top) {
                 if !model.orgs.isEmpty {
                     Picker("Organisation", selection: Binding(get: { org?.slug }, set: { orgSlug = $0 })) {
-                        ForEach(model.orgs) { Text($0.name).tag(Optional($0.slug)) }
+                        ForEach(model.orgs) { org in Text(org.role.map { "\(org.name) · \($0)" } ?? org.name).tag(Optional(org.slug)) }
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
@@ -168,9 +220,14 @@ struct MainView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 HStack {
-                    Button("New Organisation", systemImage: "plus") { showNewOrg = true }
-                    if org != nil { Button("New Project", systemImage: "plus.rectangle") { showNewProject = true } }
+                    Button("Organisation", systemImage: "plus") { showNewOrg = true }
+                        .help("New organisation")
+                    if org != nil {
+                        Button("Project", systemImage: "plus.rectangle") { showNewProject = true }
+                            .help("New project")
+                    }
                 }
+                .lineLimit(1)
                 .buttonStyle(.borderless)
                 .labelStyle(.titleAndIcon)
                 .padding(8)
@@ -179,6 +236,16 @@ struct MainView: View {
             detail
         }
         .task(id: org?.id) { await loadProjects() }
+        .task(id: canDecide) {
+            guard canDecide, let client = model.client else { return }
+            await loadApprovals()
+            if isInstanceAdmin {
+                await client.watch(topic: "approvals") { _ in await loadApprovals() }
+            } else {
+                // Only instance admins may subscribe to the approvals topic, so an org admin polls.
+                while (try? await Task.sleep(for: .seconds(15))) != nil { await loadApprovals() }
+            }
+        }
         .sheet(isPresented: $showNewOrg) {
             TwoFieldSheet(title: "New Organisation", first: "Name", second: "Slug (lowercase letters, digits, - and _)") { name, slug in
                 guard let client = model.client else { return }
@@ -207,6 +274,13 @@ struct MainView: View {
             } else {
                 ContentUnavailableView("Select an organisation", systemImage: "building.2")
             }
+        case .runs:
+            if let client = model.client { RunsView(client: client, selection: $runSelection) }
+        case .approvals:
+            if let client = model.client {
+                ApprovalsView(client: client, approvals: approvals, phase: approvalsPhase, reload: loadApprovals,
+                              openRun: isInstanceAdmin ? { runSelection = $0; pane = .runs } : nil)
+            }
         case .board(let id):
             if let client = model.client, let org, let project = projects.first(where: { $0.id == id }) {
                 BoardView(client: client, org: org, project: project)
@@ -232,19 +306,41 @@ struct MainView: View {
         }
     }
 
+    private func loadApprovals() async {
+        guard let client = model.client else { return }
+        do {
+            approvals = try await client.approvals()
+            approvalsPhase = .ready
+        } catch {
+            if !Task.isCancelled { approvalsPhase = Phase(error) }
+        }
+    }
+
     private func loadProjects() async {
         guard let client = model.client, let org else {
             projects = []
             return
         }
+        let requestedOrgID = org.id
         projectsPhase = .loading
+        // Rows from another org must not stay clickable if this fetch fails.
+        if projectsOrgSlug != org.slug {
+            projects = []
+            if case .board = pane { pane = nil }
+        }
         do {
-            projects = try await client.projects(orgSlug: org.slug)
+            let fetched = try await client.projects(orgSlug: org.slug)
+            guard model.client === client, self.org?.id == requestedOrgID else { return }
+            projects = fetched
+            projectsOrgSlug = org.slug
             projectsPhase = .ready
-            if case .board(let id) = pane, projects.contains(where: { $0.id == id }) { return }
-            pane = projects.first.map { .board($0.id) } ?? (pane == .account || pane == .backend || pane == .chat ? pane : nil)
+            // Only a missing or vanished selection falls back to the first board; Chat, Runs and the rest stay put.
+            if case .board(let id) = pane, !projects.contains(where: { $0.id == id }) { pane = nil }
+            if pane == nil { pane = projects.first.map { .board($0.id) } }
         } catch {
-            if !Task.isCancelled { projects = []; projectsPhase = Phase(error) }
+            // Same-org reload keeps its rows: a failed refresh must not make the sidebar entries vanish.
+            guard !Task.isCancelled, model.client === client, self.org?.id == requestedOrgID else { return }
+            projectsPhase = Phase(error)
         }
     }
 }
@@ -263,10 +359,11 @@ struct AccountView: View {
             }
             Text("Sessions").font(.headline)
             Table(model.sessions) {
-                TableColumn("Device") { Text($0.userAgent ?? "Unknown") }
+                TableColumn("Device") { Text($0.userAgent ?? "Unknown").lineLimit(1).help($0.userAgent ?? "") }
+                    .width(min: 120, ideal: 220)
                 TableColumn("Method") { Text($0.method) }.width(60)
                 TableColumn("Created") { Text($0.created, format: .dateTime.day().month().year().hour().minute()) }
-                TableColumn("Last seen") { Text($0.lastSeen, format: .dateTime.day().month().hour().minute()) }
+                TableColumn("Last seen") { Text($0.lastSeen, format: .dateTime.day().month().year().hour().minute()) }
                 TableColumn("") { session in
                     if session.current {
                         Text("This session").foregroundStyle(.secondary)
@@ -298,6 +395,7 @@ struct AccountView: View {
 
 struct BackendView: View {
     @Environment(AppModel.self) private var model
+    @State private var confirmRestart = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -307,11 +405,34 @@ struct BackendView: View {
                 if case .running(let port) = model.backend.state {
                     LabeledContent("Port", value: String(port))
                 }
-                LabeledContent("State", value: String(describing: model.backend.state))
+                LabeledContent("State", value: Self.describe(model.backend.state))
+            }
+            if let warning = model.backend.shutdownWarning {
+                Notice(title: "Backend shutdown warning", message: warning, isError: true)
             }
             LogView(lines: model.backend.log)
         }
         .padding()
         .navigationTitle("Backend")
+        .toolbar {
+            Button("Restart Backend", systemImage: "arrow.clockwise") { confirmRestart = true }
+                .help("Restarting uses a new port, so you have to sign in again")
+        }
+        .confirmationDialog("Restart backend?", isPresented: $confirmRestart, titleVisibility: .visible) {
+            Button("Restart Backend", role: .destructive) { Task { await model.restartBackend() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Active agent runs will stop while the backend restarts.")
+        }
+    }
+
+    private static func describe(_ state: BackendState) -> String {
+        switch state {
+        case .stopped: "Stopped"
+        case .starting: "Starting"
+        case .running(let port): "Running on port \(port)"
+        case .failed(let reason): "Failed: \(reason)"
+        case .exited(let reason): "Stopped unexpectedly: \(reason)"
+        }
     }
 }

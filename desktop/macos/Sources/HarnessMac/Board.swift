@@ -55,6 +55,8 @@ struct BoardView: View {
             }
             .padding()
         }
+        .opacity(phase == .ready ? 1 : 0)
+        .accessibilityHidden(phase != .ready)
         .overlay {
             if phase != .ready {
                 PhaseView(phase: phase) { Task { await load() } }
@@ -73,6 +75,7 @@ struct BoardView: View {
         .toolbar {
             Button("New Task", systemImage: "plus") { showNewTask = true }
                 .keyboardShortcut("n")
+                .disabled(phase == .unavailable)
             Button("Refresh", systemImage: "arrow.clockwise") { Task { await load() } }
                 .keyboardShortcut("r")
         }

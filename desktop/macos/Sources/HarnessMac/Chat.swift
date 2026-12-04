@@ -37,6 +37,8 @@ struct ChatView: View {
             }
             .frame(minWidth: 320, maxWidth: .infinity)
         }
+        .opacity(phase == .ready ? 1 : 0)
+        .accessibilityHidden(phase != .ready)
         .overlay {
             if phase != .ready {
                 PhaseView(phase: phase) { Task { await loadChannels() } }
@@ -48,6 +50,7 @@ struct ChatView: View {
         .navigationTitle("Chat")
         .toolbar {
             Button("New Channel", systemImage: "plus") { showNewChannel = true }
+                .disabled(phase == .unavailable)
         }
         .sheet(isPresented: $showNewChannel) {
             NameSheet(title: "New Channel", field: "Name") { name in

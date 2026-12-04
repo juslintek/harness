@@ -23,7 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
-        model.backend.stop()
+        _ = model.backend.stop()
+        if let warning = model.backend.shutdownWarning {
+            NSLog("Harness backend shutdown warning: %@", warning)
+        }
     }
 }
 
@@ -52,8 +55,6 @@ struct HarnessMacApp: App {
                     .disabled(model.me == nil)
                 Button("Sign Out") { Task { await model.signOut() } }
                     .disabled(model.me == nil)
-                Divider()
-                Button("Restart Backend") { Task { await model.restartBackend() } }
             }
         }
     }
