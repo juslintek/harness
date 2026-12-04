@@ -54,7 +54,7 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 - [ ] Zig owner: implement board/chat foundation and MCP/WebSocket semantics required by the contract.
 - [ ] Zig owner: add shared conformance scenarios and prove TS passes while Zig's initial failure is meaningful.
 - [x] Desktop owner: document selected cross-platform UI and backend connection contract; keep `Harness.Core` BCL-only (`docs/superpowers/specs/2026-12-04-windows-linux-desktop-design.md`; `Harness.Core.csproj` has no package references).
-- [x] Native Task 2 actions and realtime updates are integrated in `48469c84`; Release builds, Core.Check 8/8, full Desktop.Check against the TypeScript fixture, and strict standalone fixture TSC passed on macOS. Task 3 editor UI remains open.
+- [x] Native Task 2 actions/realtime (`48469c84`) and Task 3 field editing (`4f310c73`) are integrated. Desktop and Desktop.Check Release builds passed with 0 warnings/errors, Core.Check passed 8/8 against the existing Zig binary, full Desktop.Check passed against the TypeScript fixture, and strict standalone fixture TSC exited 0 on macOS. These headless checks do not prove a Windows/Linux GUI install.
 - [ ] Desktop owner: implement Windows/Linux connection and core run/approval flows against HTTPS and loopback HTTP backends.
 - [ ] Review Wave 2 independently; rerun affected checks after findings.
 

@@ -43,18 +43,21 @@ packages run `47379836771` both had all seven jobs successful. The current remot
 `5f1fe58e` also had successful general CI `47392845564` and native packages CI `47392845514`
 (all seven jobs each); both predate this native Task 2 commit.
 
-The latest backend full gate used a temporary observational preload during the test phase: 2,362
-tests passed, none failed, all 8,996 expectations passed across 323 files; lint, typecheck, knip,
-dependency, duplicate, and size checks also passed. This run observed but did not change MCP
-authorization. A preceding normal uninstrumented full gate had one unexplained MCP 401 in
-`mcp/tools-lessons.test.ts`; the cause remains open. See `/tmp/native-task-edit-contract-logs/auth-observed-valid-001/`
-and `/tmp/native-task-edit-contract-logs/native-task-edit-auth-observed-diagnostic.tar.gz`.
+The normal backend gate for the delivered Task 2 state passed 2,365 tests with 0 failures and 9,011
+expectations across 324 files; all quality hooks passed.
 The delivery push completed at `4ee56d3d`; local and remote feature heads matched, and PR #12
 remains a draft. The normal pre-push hook passed its selected Android, iOS, and protected-branch
 checks. `deps`, `dup`, `knip`, `size`, `test`, and `typecheck` were skipped because the push had no
 matching files, so they are not backend gate evidence. Fresh CI runs `47412168186` (general) and
 `47412167926` (native packages) were queued for this head. Local .NET integration proof is recorded
 above and remains separate from those workflows.
+
+At the clean feature base `be81808d`, both GitHub workflows had all seven jobs successful. Native
+Task 3 field editing is integrated in `4f310c73`. On that integrated head, Desktop and
+Desktop.Check Release builds had 0 warnings and 0 errors, Core.Check passed 8/8 against the existing
+Zig binary, the full Desktop.Check passed against the TypeScript fixture, and strict standalone
+fixture TSC exited 0. Logs are in `/tmp/harness-task3-integrated-*.log`. These local results do not
+prove a Windows/Linux GUI install; check PR workflows separately for CI status.
 
 ## Other active checkpoints
 
@@ -70,15 +73,11 @@ above and remains separate from those workflows.
   passed 108 assertions on each Git version, including publication visibility, exact-OID import/CAS,
   conflict/delete recovery, and dirty-index/untracked retention. Logs and temporary driver are in
   `/tmp/harness-private-git-proof-9okJ7r/`; this is prototype evidence, not product/runtime proof.
-- Native workspace Task 2 is integrated in `48469c84` (`feat: add native task actions and live updates`):
-  create/subtask/move/comment/checkout-release/dependency controls, one-shot realtime updates,
-  coalesced refresh, and access/uncertain-write guards. Desktop Release and Desktop.Check Release
-  builds passed with 0 warnings/errors; Core.Check passed 8/8 against the existing Zig binary; the
-  full Desktop.Check passed against the primary TypeScript fixture; strict standalone fixture TSC
-  passed. Logs are in `/tmp/native-task2-delivery-20261204-214132/`. These are headless macOS checks,
-  not Windows/Linux window or installed-package proof. Continue from
-  `docs/superpowers/plans/2026-12-04-native-workspace.md`. Native Task 3 editor UI, passkey/OIDC,
-  browser sign-in, chat, and admin remain open.
+- Native workspace Task 2 actions/realtime (`48469c84`) and Task 3 field editing (`4f310c73`) are
+  integrated. The editor uses conditional saves and keeps stale drafts for explicit review, reapply
+  or reload. Headless checks do not prove Windows/Linux GUI or installed-package behavior. Continue
+  from `docs/superpowers/plans/2026-12-04-native-workspace.md`; passkey/OIDC, browser sign-in, chat
+  and admin remain open.
 - Android signer compatibility for V3.0 output is verified by native packages run `47366464193`,
   all 7 jobs successful, including Android helper job `145157521388`. CI used temporary keys and an
   unsigned artifact; trusted signing remains unverified. Earlier signer failures on runs
@@ -87,8 +86,8 @@ above and remains separate from those workflows.
 ## Remaining work
 
 - Zig's 195-route contract parity, sandbox, MCP/WebSocket, and full shared conformance remain open.
-- Task 3 native editor UI, Windows/Linux app-window behavior, browser sign-in, chat, admin, and
-  target-OS package checks remain open.
+- Windows/Linux app-window behavior, browser sign-in, chat, admin, and target-OS package checks
+  remain open.
 - Private Git checkout/runtime integration, live publication and recovery, SRT regression, and
   quiescent legacy worktree adoption remain open.
 - Installed-package task/sandbox proof and trusted signing remain open. Apple and Windows signing
@@ -98,5 +97,5 @@ above and remains separate from those workflows.
 
 ## Next steps
 
-1. Track CI runs `47412168186` and `47412167926` against head `4ee56d3d`; keep PR #12 in draft.
+1. Check CI for the current feature head and keep PR #12 in draft.
 2. Continue only approved platform scope; record local, CI, package, and live evidence separately.

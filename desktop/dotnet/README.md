@@ -26,11 +26,12 @@ Sign out clears the app's local account state even if the server is unavailable;
 server revocation is shown as an error. Closing the window cancels pending requests and disposes
 the current API client. The app never starts or stops a remote backend.
 
-The read-only workspace lets a signed-in user choose an organisation and one of its available
-projects, including projects granted from another organisation. The board shows seven task columns
-and opens a task inspector. Selection changes cancel stale requests; losing project access clears
-the protected project and task state, while loading and request errors remain visible. Mutations,
-realtime updates, chat, runs, approvals, memory, administration, browser passkey/OIDC handoff,
+The workspace lets a signed-in user choose an organisation and one of its available projects,
+including projects granted from another organisation. The board has seven task columns, task
+creation and actions, and a native editor for title, description, estimate and assignee. Field saves
+use the task's current edit hash; a stale save keeps the draft for explicit review, reapply or
+reload. Selection changes cancel stale requests, and losing project access clears the protected
+project and task state. Chat, runs, approvals, memory, administration, browser passkey/OIDC handoff,
 platform packaging, Windows/Linux runtime verification and signing remain unfinished. The app is
 currently unsigned.
 
@@ -38,10 +39,11 @@ currently unsigned.
 
 The assert-based check starts temporary local backends and exercises email sign-in, account state,
 logout, cookie isolation, cancellation after the verification cookie is set, pending connection
-switches, disposal and incomplete health replies. Its read-only workspace scenarios use a private
-TypeScript server fixture to check organisation and granted-project selection, task inspection,
-stale-response handling and revoked-project clearing. The fixture runs with Bun. It enrolls
-disposable accounts in ephemeral server homes; it never uses an existing server or real account.
+switches, disposal and incomplete health replies. Workspace scenarios use a private TypeScript
+server fixture to check organisation and granted-project selection, task actions and editing,
+stale-save review, realtime refresh, session changes and revoked-project clearing. The fixture runs
+with Bun. It enrolls disposable accounts in ephemeral server homes; it never uses an existing
+server or real account.
 
 ```sh
 dotnet build Harness.Desktop.Check/Harness.Desktop.Check.csproj
