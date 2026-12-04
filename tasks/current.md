@@ -45,7 +45,14 @@ failed job `145060891330` because the signer output had an empty parsed certific
 (expected 64 hex characters, found 0), with apksigner 0.9, OpenSSL 3.5.5 and JDK 21.0.13.1. The
 local real-APK self-check passed its version-output filtering and signer-mismatch regression, but
 that is diagnostic evidence, not a fix for the CI signer-format failure. Superseded or cancelled
-runs remain separate evidence.
+runs remain separate evidence. Commit `6e89e282` accepts the SDK-scoped v3.1 signer format while
+requiring exact certificate SHA-256 digests and rejecting malformed, mixed, and conflicting output.
+The real-APK self-check passed on macOS and Linux with legacy and SDK-scoped signer output,
+including repeated SDK ranges, certificate mismatch and refusal cases. Logs:
+`/tmp/harness-android-signer-formats-final-mac-20261204T135528Z-88327.log` and
+`/tmp/harness-android-signer-formats-final-linux-20261204T135608Z-89873.log`. Hosted CI for this
+fix is pending; the earlier failure remains evidence and is not considered resolved until the new
+run reaches a terminal result.
 
 ## Active worktrees
 
@@ -118,8 +125,8 @@ must be rehearsed while quiescent, preserving index, dirty/untracked files and o
 
 ## Next steps
 
-1. Track PR #12 CI for the pushed source SHA; do not merge. Resolve the Android v3.1 signer output
-   format from the failing CI evidence without weakening certificate verification.
+1. Track PR #12 CI for `6e89e282`; do not merge. Verify the Android v3.1 signer output fix in the
+   new hosted native-package job without weakening certificate verification.
 2. Continue the native workspace plan in `docs/superpowers/plans/2026-12-04-native-workspace.md`.
    Remaining work includes mutations, realtime, chat, admin, authentication handoff and target-OS
    verification; checkpoint 1 is the read-only org/project/task workspace only.

@@ -114,6 +114,121 @@ else
   fi
 fi
 [[ -n "$real_apksigner" && -x "$real_apksigner" ]] || { printf 'Android SDK build-tools are required for verification failure coverage.\n' >&2; exit 1; }
+mkdir -p "$scratch/format-sdk/build-tools/99.0.0"
+cat > "$scratch/format-sdk/build-tools/99.0.0/apksigner" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" != verify ]]; then exec "$REAL_APKSIGNER" "$@"; fi
+verification="$("$REAL_APKSIGNER" "$@")"
+if [[ "${TEST_APKSIGNER_FORMAT:-}" == sdk-dev-repeat ]]; then
+  verification="$(printf '%s\n' "$verification" | awk '
+    {
+      print
+      line = $0
+      if (line ~ /^Signer #[0-9]+ certificate SHA-256 digest: /) {
+        sub(/^Signer #[0-9]+ /, "", line)
+      } else if (line ~ /^Signer \(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\) certificate SHA-256 digest: /) {
+        sub(/^Signer \(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\) /, "", line)
+      } else {
+        next
+      }
+      print "Signer (minSdkVersion=37, maxSdkVersion=100000) " line
+    }
+  ')"
+fi
+printf '%s\n' "$verification" | awk -v format="${TEST_APKSIGNER_FORMAT:-sdk}" '
+  function emit_sdk(detail) {
+    print "Signer (minSdkVersion=28, maxSdkVersion=35) " detail
+  }
+  function emit_legacy(detail) {
+    print "Signer #1 " detail
+  }
+  function emit_digest(certificate_sha256) {
+    if (format == "missing") return
+    if (format == "stamp") {
+      print "Source Stamp Signer certificate SHA-256 digest: " certificate_sha256
+      return
+    }
+    if (format == "malformed") {
+      emit_sdk("certificate SHA-256 digest: NOT-A-DIGEST")
+      return
+    }
+    if (format == "mixed-malformed") {
+      emit_sdk("certificate SHA-256 digest: " certificate_sha256)
+      emit_sdk("certificate SHA-256 digest: " certificate_sha256 " certificate DN: CN=Harness Android Release")
+      return
+    }
+    if (format == "bare") {
+      emit_sdk("SHA-256 digest: " certificate_sha256)
+      return
+    }
+    if (format == "mixed-bare") {
+      emit_sdk("certificate SHA-256 digest: " certificate_sha256)
+      emit_sdk("SHA-256 digest: " certificate_sha256)
+      return
+    }
+    if (format == "bare-legacy") {
+      print "Signer #1 SHA-256 digest: " certificate_sha256
+      return
+    }
+    if (format == "mixed-bare-legacy") {
+      emit_sdk("certificate SHA-256 digest: " certificate_sha256)
+      print "Signer #2 SHA-256 digest: " certificate_sha256
+      return
+    }
+    if (format == "different") {
+      emit_sdk("certificate SHA-256 digest: " certificate_sha256)
+      print "Signer #2 certificate SHA-256 digest: 0000000000000000000000000000000000000000000000000000000000000000"
+      return
+    }
+    if (format == "legacy") emit_legacy("certificate SHA-256 digest: " certificate_sha256)
+    else emit_sdk("certificate SHA-256 digest: " certificate_sha256)
+    if (format == "sdk-dev-repeat") {
+      print "Signer (minSdkVersion=36 (dev release=true), maxSdkVersion=36) certificate SHA-256 digest: " certificate_sha256
+      print "Signer (minSdkVersion=37, maxSdkVersion=100000) certificate SHA-256 digest: " certificate_sha256
+    }
+  }
+  /^Signer #[0-9]+ (certificate |key |public key )/ {
+    detail = $0
+    sub(/^Signer #[0-9]+ /, "", detail)
+  }
+  /^Signer \(minSdkVersion=/ {
+    detail = $0
+    if (detail !~ /^Signer \(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\) /) {
+      print
+      next
+    }
+    sub(/^Signer \(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\) /, "", detail)
+  }
+  /^(Signer #[0-9]+ (certificate |key |public key )|Signer \(minSdkVersion=)/ {
+    if (detail ~ /^certificate SHA-256/) {
+      if (detail !~ /^certificate SHA-256 digest: /) {
+        if (format == "legacy") emit_legacy(detail)
+        else emit_sdk(detail)
+        next
+      }
+      certificate_sha256 = detail
+      sub(/^certificate SHA-256 digest: /, "", certificate_sha256)
+      certificate_key = tolower(certificate_sha256)
+      if (!(certificate_key in seen_certificates)) {
+        seen_certificates[certificate_key] = 1
+        certificates[++certificate_count] = certificate_sha256
+      }
+      next
+    }
+    if (format == "legacy") emit_legacy(detail)
+    else emit_sdk(detail)
+    next
+  }
+  END {
+    for (certificate_index = 1; certificate_index <= certificate_count; certificate_index++) {
+      emit_digest(certificates[certificate_index])
+    }
+  }
+  { print }
+'
+SH
+chmod +x "$scratch/format-sdk/build-tools/99.0.0/apksigner"
 mkdir -p "$scratch/version-tools"
 cat > "$scratch/version-tools/apksigner" <<'SH'
 #!/usr/bin/env bash
@@ -148,7 +263,7 @@ if PATH="$scratch/version-tools:$PATH" ANDROID_HOME="" ANDROID_SDK_ROOT="" REAL_
 fi
 grep -q 'APK signer certificate does not match the configured Android release key' "$scratch/mismatched-recovery.log"
 grep -q 'apksigner=9.8; OpenSSL=3.3.6; JDK=21.0.8' "$scratch/mismatched-recovery.log"
-grep -q 'Signer #1 certificate DN:' "$scratch/mismatched-recovery.log"
+grep -Eq '^Signer (#1|\(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\)) certificate DN: CN=Harness Android Release$' "$scratch/mismatched-recovery.log"
 if grep -Eq 'SAFE_ANDROID_DIAGNOSTIC_MARKER|PRIVATE_VERSION_STDERR_SENTINEL' "$scratch/mismatched-recovery.log"; then
   printf 'Android signing diagnostics included unfiltered version command output.\n' >&2
   exit 1
@@ -177,6 +292,33 @@ ANDROID_HOME="$scratch/fake-sdk" ANDROID_SDK_ROOT="" "$repo/scripts/android-rele
   exit 1
 }
 [[ ! -e "$scratch/failure/invalid.apk" && ! -e "$scratch/failure/invalid.apk.sha256" ]]
+
+export REAL_APKSIGNER="$real_apksigner"
+export TEST_APKSIGNER_FORMAT=sdk
+ANDROID_HOME="$scratch/format-sdk" ANDROID_SDK_ROOT="" "$repo/scripts/android-release.sh" sign "$1" "$scratch/signing/sdk-format.apk" > "$scratch/sdk-format.log"
+grep -q '^Signer (minSdkVersion=28, maxSdkVersion=35) certificate SHA-256 digest: [0-9a-f]\{64\}$' "$scratch/sdk-format.log"
+grep -q '^Signer (minSdkVersion=28, maxSdkVersion=35) key algorithm: RSA$' "$scratch/sdk-format.log"
+grep -q '^Signer (minSdkVersion=28, maxSdkVersion=35) public key SHA-256 digest: [0-9a-f]\{64\}$' "$scratch/sdk-format.log"
+TEST_APKSIGNER_FORMAT=legacy ANDROID_HOME="$scratch/format-sdk" ANDROID_SDK_ROOT="" "$repo/scripts/android-release.sh" sign "$1" "$scratch/signing/legacy-format.apk" > "$scratch/legacy-format.log"
+grep -q '^Signer #1 certificate SHA-256 digest: [0-9a-f]\{64\}$' "$scratch/legacy-format.log"
+grep -q '^Signer #1 key algorithm: RSA$' "$scratch/legacy-format.log"
+TEST_APKSIGNER_FORMAT=sdk-dev-repeat ANDROID_HOME="$scratch/format-sdk" ANDROID_SDK_ROOT="" "$repo/scripts/android-release.sh" sign "$1" "$scratch/signing/sdk-dev-repeat.apk" > "$scratch/sdk-dev-repeat.log"
+grep -q '^Signer (minSdkVersion=36 (dev release=true), maxSdkVersion=36) certificate SHA-256 digest: [0-9a-f]\{64\}$' "$scratch/sdk-dev-repeat.log"
+[[ "$(grep -c 'certificate SHA-256 digest:' "$scratch/sdk-dev-repeat.log")" -eq 3 ]]
+for format in different missing malformed mixed-malformed bare mixed-bare bare-legacy mixed-bare-legacy stamp; do
+  if TEST_APKSIGNER_FORMAT="$format" ANDROID_HOME="$scratch/format-sdk" ANDROID_SDK_ROOT="" "$repo/scripts/android-release.sh" sign "$1" "$scratch/signing/rejected-$format.apk" > "$scratch/rejected-$format.log" 2>&1; then
+    printf 'Android signing unexpectedly accepted %s certificate output.\n' "$format" >&2
+    exit 1
+  fi
+  [[ ! -e "$scratch/signing/rejected-$format.apk" && ! -e "$scratch/signing/rejected-$format.apk.sha256" ]]
+done
+if TEST_APKSIGNER_FORMAT=sdk ANDROID_HOME="$scratch/format-sdk" ANDROID_SDK_ROOT="" "$repo/scripts/android-release.sh" recover-checksum "$scratch/signing/mismatched.apk" > "$scratch/sdk-mismatch-diagnostics.log" 2>&1; then
+  printf 'Checksum recovery unexpectedly accepted an SDK-formatted APK signed by another key.\n' >&2
+  exit 1
+fi
+grep -q '^Signer (minSdkVersion=28, maxSdkVersion=35) certificate DN:' "$scratch/sdk-mismatch-diagnostics.log"
+grep -q '^Signer (minSdkVersion=28, maxSdkVersion=35) certificate SHA-256 digest:' "$scratch/sdk-mismatch-diagnostics.log"
+[[ ! -e "$scratch/signing/mismatched.apk.sha256" ]]
 
 "$repo/scripts/android-release.sh" sign "$1" "$scratch/signing/concurrent.apk" > "$scratch/concurrent-sign-1.log" 2>&1 &
 first_pid=$!

@@ -33,7 +33,53 @@ report_certificate_mismatch() {
   jdk_version="${jdk_version:-unavailable}"
   printf 'APK signer certificate does not match the configured Android release key (expected length=%s value=%q, found length=%s value=%q).\n' "${#expected}" "$expected" "${#actual}" "$actual" >&2
   printf 'Android signing tool versions: apksigner=%s; OpenSSL=%s; JDK=%s\n' "$apksigner_version" "$openssl_version" "$jdk_version" >&2
-  printf '%s\n' "$verification" | awk '/^Signer #[0-9]+ certificate (DN|SHA-256 digest|SHA-1 digest|MD5 digest):/ { print }' >&2
+  printf '%s\n' "$verification" | awk '/^Signer (#[0-9]+|\(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\)) certificate (DN|SHA-256 digest|SHA-1 digest|MD5 digest):/ { print }' >&2
+}
+
+app_signer_sha256() {
+  printf '%s\n' "$1" | awk '
+    function add_digest(value) {
+      if (length(value) != 64 || tolower(value) ~ /[^0-9a-f]/) {
+        invalid = 1
+        return
+      }
+      value = tolower(value)
+      if (seen && value != expected) invalid = 1
+      expected = value
+      seen = 1
+    }
+    /^Signer #[0-9]+ (certificate |key |public key )/ {
+      line = $0
+      sub(/^Signer #[0-9]+ /, "", line)
+    }
+    /^Signer \(minSdkVersion=/ {
+      line = $0
+      if (line !~ /^Signer \(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\) /) {
+        invalid = 1
+        next
+      }
+      sub(/^Signer \(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\) /, "", line)
+    }
+    /^Signer #[0-9]+ SHA-256 digest/ {
+      invalid = 1
+    }
+    /^(Signer #[0-9]+ (certificate |key |public key )|Signer \(minSdkVersion=)/ {
+      if (line ~ /^certificate SHA-256/) {
+        if (line !~ /^certificate SHA-256 digest: /) {
+          invalid = 1
+          next
+        }
+        sub(/^certificate SHA-256 digest: /, "", line)
+        add_digest(line)
+      } else if (line ~ /^SHA-256 digest/) {
+        invalid = 1
+      }
+    }
+    END {
+      if (!seen || invalid) exit 1
+      print expected
+    }
+  '
 }
 
 [[ $# -ge 1 ]] || usage
@@ -112,8 +158,7 @@ case "$1" in
     "$apksigner" sign --ks "$keystore" --ks-key-alias "$alias" --ks-pass "file:$password_file" --out "$scratch/$output_name" "$input"
     verification="$("$apksigner" verify --verbose --print-certs "$scratch/$output_name")"
     expected="$(keytool -exportcert -keystore "$keystore" -storepass:file "$password_file" -alias "$alias" | openssl dgst -sha256 -binary | od -An -vtx1 | tr -d ' \n')"
-    actual="$(printf '%s\n' "$verification" | awk '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }')"
-    if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || ! "$actual" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
+    if ! actual="$(app_signer_sha256 "$verification")" || [[ ! "$expected" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
       report_certificate_mismatch
       exit 1
     fi
@@ -171,8 +216,7 @@ case "$1" in
     [[ -n "$apksigner" && -x "$apksigner" ]] || { printf 'apksigner was not found; install Android SDK build-tools and set ANDROID_HOME.\n' >&2; exit 1; }
     verification="$("$apksigner" verify --verbose --print-certs "$output")"
     expected="$(keytool -exportcert -keystore "$keystore" -storepass:file "$password_file" -alias "$alias" | openssl dgst -sha256 -binary | od -An -vtx1 | tr -d ' \n')"
-    actual="$(printf '%s\n' "$verification" | awk '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }')"
-    if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || ! "$actual" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
+    if ! actual="$(app_signer_sha256 "$verification")" || [[ ! "$expected" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
       report_certificate_mismatch
       exit 1
     fi
