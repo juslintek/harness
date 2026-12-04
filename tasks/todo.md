@@ -9,6 +9,12 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 - macOS integration passed 21/21 Swift tests; 9 organization API checks passed, including the shared-project filtering regression. A temporary app showed sign-in, SMTP guidance, send-code, and reset UI; signed-in board and native runs/approvals UI behavior remain unverified. The Windows/Linux .NET desktop, Desktop.Check, and Core.Check Release builds passed with zero warnings or errors; Desktop.Check passed 10/10 and Core.Check 8/8 using a separately built Zig backend. The desktop check ran Avalonia Headless on macOS, so Windows/Linux window behavior and packaging remain unverified. Zig candidate `c510908e` remains unintegrated after review found ownership/path/pattern issues and Linux canary/CI gaps. Apple and Windows trusted signing identities are unavailable; release preparation is authorized, purchases and publication are not.
 - These results do not complete Wave 0 or the full platform goal. Keep remaining checklist items open until their own evidence is recorded.
 
+## Private Git storage checkpoint
+
+- [x] Storage contract: migration 043, owner attempt mapping, monotonic revisions, publication generations, stale-stage/finish/readiness rejection, and operation-specific SQLite return snapshots are integrated in `f8b624e`.
+- [x] Review and mutation evidence: fresh source review found no remaining storage-scope issue; bypassing the owner revision guard made the delayed-stage ABA regression fail, then the original source hash was restored and 20 focused SQLite tests passed.
+- [ ] TypeScript and Zig runtime integration, real private checkout creation, live source publication/recovery, SRT regression, and quiescent legacy worktree adoption remain open.
+
 ## Wave 0: baseline and ownership
 
 - Historical pre-integration baseline: UI passed 32 tests/build; backend had memory hook failures and installed task/sandbox proof was pending. The current evidence above supersedes that snapshot.

@@ -10,8 +10,9 @@ trusted signing identities are unavailable. Keep incomplete gates open.
 
 ## Integration checkout
 
-`/Users/linasjusys/harness`, branch `feat/platform-completion-20261204`. At checkpoint push
-verification, origin matched local SHA `ac2bd58e8d5ab21b2bd05fa72193ef1af4d3835a`. The macOS checkpoint is committed as `ddc6795`
+`/Users/linasjusys/harness`, branch `feat/platform-completion-20261204`. The latest implementation
+commit is `f8b624e` (`feat(runtimes): add generation-safe checkout publication store`); the last verified push remains
+`fab58981c445777d07039ec97e7b80b58192cfa5` until the current push finishes. The macOS checkpoint is committed as `ddc6795`
 (`feat(desktop): add macOS runs and approvals`), and the .NET checkpoint as `d1d9789`
 (`feat(desktop): add native Windows and Linux client`). Memory shutdown/Git and real-HOME guard
 fixes remain in the branch; their hooks passed 2,333 backend tests plus type/dependency/duplicate/size checks.
@@ -25,18 +26,41 @@ Core.Check passed with zero warnings or errors. Desktop.Check passed 10/10 and C
 coverage was Headless on macOS, not a Windows/Linux app-window run. The three reviewed
 `docs/superpowers/` planning files are committed in `ac2bd58`.
 The normal pre-push hook ran `android-test`, `ios-test`, and `protected-branches` successfully;
-`deps`, `dup`, `knip`, `size`, `test`, and `typecheck` reported no matching push files. No remote
-CI result was observed.
+`deps`, `dup`, `knip`, `size`, `test`, and `typecheck` reported no matching push files. The GitHub
+connector found no push workflow runs or combined statuses for `fab58981`; CI is configured for
+pull requests or main pushes, and this feature branch has no pull request yet.
 
 ## Active worktrees
 
 - Native UI/Core source is integrated in primary through commit `a3a6ef2`; source review findings
   are resolved. Desktop/Core checks now pass 10/10 and 8/8, including an independently enforced
   stalled-child deadline. Target Windows/Linux runtime UI and package checks remain open.
-- Private owner store: `/Users/linasjusys/.codex/worktrees/private-git-owner-store/harness`, branch
-  `feat/private-git-owner-store`, last committed `ac332179`. Worker `private_git_owner_store`
-  is correcting reproduced state/CAS/owner/path-role issues in migration 043 and the repository.
-  Do not integrate the original candidate. The conflict API will take an observed snapshot.
+- Private owner store is integrated in `f8b624e` from `/Users/linasjusys/.codex/worktrees/private-git-owner-store/harness`,
+  branch `feat/private-git-owner-store`, source commit `d357203dea0f508c566ee143f1675a314cc1c009`.
+  Migration 043 contains monotonic owner revisions and distinct publication generations; stage,
+  ready, finish, and conflict updates use the observed owner snapshot, and finish returns its own
+  `UPDATE ... RETURNING` result. Fresh review found no remaining storage-scope issue. A mutation
+  check bypassing the revision guard made the delayed-stage ABA test fail; the exact file was
+  restored byte-for-byte, then the 20 focused SQLite tests passed. Primary integration also passed
+  those 20 tests / 88 assertions in 1.13 s; commit hooks ran Biome and commitlint. The worker's full
+  `bun run check` reported 2,353 tests passing across 321 files plus Knip, dependency, duplicate,
+  and size gates. No durable full-gate log path was retained. This is storage only, not a real Git
+  reservation, clone, live publisher, runtime integration, or legacy conversion.
+- Native workspace is being implemented in `/Users/linasjusys/.codex/worktrees/native-workspace/harness`,
+  branch `feat/native-workspace`, based on `fab58981`. Desktop.Check builds with zero warnings and
+  errors; `zig build -Doptimize=ReleaseSafe` produced the test backend. The new real TS fixture
+  creates separate passkey users, owner/grantee/secondary orgs, two projects, a cross-org grant,
+  and a task with blocker, subtask, and comment. Headless UI has shown the grantee login, both
+  projects, and task inspector. The complete workspace regression has not passed: current
+  debugging is on held request races, account reactivation, revocation and cleanup. Do not claim
+  checkpoint 1 complete from the partial run.
+- Native release preparation is in `/Users/linasjusys/.codex/worktrees/native-release-preparation/harness`,
+  branch `feat/native-release-preparation`, still uncommitted at `fab58981`. Owner has changed
+  `.github/workflows/native-packages.yml`, `docs/native-release.md`, and `scripts/android-release.sh`.
+  Root review found bundle, signing runner, Android key concurrency/checksum, dotnet PR-path/SDK,
+  and iOS plist escaping issues; fixes are in progress. Local Android, Linux x64/arm64 .NET, and
+  universal Swift builds and unsigned DMG checksum passed. Apple/Windows trusted identities remain
+  external prerequisites. No release workflow is approved or integrated yet.
 - Desktop Core base: `/Users/linasjusys/.codex/worktrees/desktop-remote-core`, branch
   `feat/desktop-remote-core`, `72b1d1e` on `b3d16295`. This base is included in the native UI branch.
   It adds validated origins, blocks redirects, constrains paths and emits ASCII IDN Origin.
@@ -61,15 +85,23 @@ not product/runtime or legacy conversion proof.
 
 Implement private per-checkout Git storage with owner-side live publication, retaining public
 `harness/<original-owner-id>` names and ownership across attempts. No agent writes to source refs,
-objects or packed locks. Schema 043 is reserved for ownership/pending state; desktop auth uses 044.
+objects or packed locks. Schema 043 is now committed for ownership/pending publication state;
+desktop auth remains reserved as 044.
 Follow `docs/superpowers/plans/2026-12-04-private-git-storage.md`. Legacy linked worktree adoption
 must be rehearsed while quiescent, preserving index, dirty/untracked files and operation state.
 
 ## Next steps
 
-1. Continue wiring the proven storage/publisher contract into TypeScript and native runtimes; keep legacy and
+1. Push the reviewed store checkpoint, commit the approved native workspace plan, and open a draft
+   PR for review/CI. Do not merge.
+2. Finish native workspace checkpoint 1 from
+   `docs/superpowers/plans/2026-12-04-native-workspace.md`. Add access-loss clearing and distinct
+   auth/unsupported/transport states, finish held-request and account reactivation regressions,
+   then obtain fresh review and integrate only after tests pass.
+3. Continue wiring the proven storage/publisher contract into TypeScript and native runtimes; keep legacy and
    verify/self-update side-effect boundaries intact. Shared contracts/migrations precede consumers.
-2. Continue native UI feature tasks and browser authentication from the approved native desktop plan.
+4. Continue remaining native UI feature tasks, browser authentication, Zig parity, packaging,
+   signing preparation, and phone/distribution work from the approved plan.
 
 Heavy models plan/review/integrate; delegate implementation to lightweight workers. Use fresh
 contexts below the user's 50% ceiling. Never skip tests, relax assertions, hide exit failures,
