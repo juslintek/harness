@@ -21,6 +21,21 @@ pre-push check passed. The latest recorded CI attempt on that base had successfu
 `47366464220` and native packages run `47366464193`. These are pre-slice results; the new push's
 hooks and CI are separate evidence.
 
+Conditional backend task edits are integrated in `392abe18` (`feat: reject stale task edits`):
+task details expose an edit hash, and PATCH accepts an optional base hash, rechecking write scope
+and applying the hash comparison and update inside one immediate SQLite transaction. The matching
+lease timing test fix is `2983dfba` (`test: wait for elapsed time before renewing a lease`). Focused
+board/realtime and lease tests passed. At base `a991e8fe`, general CI run `47379836703` and native
+packages run `47379836771` both had all seven jobs successful.
+
+The latest backend full gate used a temporary observational preload during the test phase: 2,362
+tests passed, none failed, all 8,996 expectations passed across 323 files; lint, typecheck, knip,
+dependency, duplicate, and size checks also passed. This run observed but did not change MCP
+authorization. A preceding normal uninstrumented full gate had one unexplained MCP 401 in
+`tools-lessons.ts`; the cause remains open. See `/tmp/native-task-edit-contract-logs/auth-observed-valid-001/`
+and `/tmp/native-task-edit-contract-logs/native-task-edit-auth-observed-diagnostic.tar.gz`.
+The normal uninstrumented pre-push hooks for these commits are still required.
+
 ## Other active checkpoints
 
 - Private Git storage is integrated in `f8b624e`; migration 043 tracks owner revisions and
@@ -35,11 +50,12 @@ hooks and CI are separate evidence.
   passed 108 assertions on each Git version, including publication visibility, exact-OID import/CAS,
   conflict/delete recovery, and dirty-index/untracked retention. Logs and temporary driver are in
   `/tmp/harness-private-git-proof-9okJ7r/`; this is prototype evidence, not product/runtime proof.
-- Native workspace checkpoint remains limited to read-only org/project/task work and API
-  foundations. Continue from `docs/superpowers/plans/2026-12-04-native-workspace.md`. Native board
-  action controls have four fresh review findings and remain uncommitted and unapproved. The
-  existing macOS Swift suite passed 21/21; Avalonia checks ran headless on macOS, so Windows/Linux
-  window behavior remains open.
+- Native workspace UI remains limited to read-only org/project/task work; its backend API now also
+  includes the task-edit contract. Native editor controls are not
+  implemented and Task 3 UI remains open. Continue from
+  `docs/superpowers/plans/2026-12-04-native-workspace.md`. Native board action controls have four
+  fresh review findings and remain uncommitted and unapproved. The existing macOS Swift suite
+  passed 21/21; Avalonia checks ran headless on macOS, so Windows/Linux window behavior remains open.
 - Android signer compatibility for V3.0 output is verified by native packages run `47366464193`,
   all 7 jobs successful, including Android helper job `145157521388`. CI used temporary keys and an
   unsigned artifact; trusted signing remains unverified. Earlier signer failures on runs
@@ -48,8 +64,8 @@ hooks and CI are separate evidence.
 ## Remaining work
 
 - Zig's 195-route contract parity, sandbox, MCP/WebSocket, and full shared conformance remain open.
-- Native board action controls are unapproved and incomplete. Windows/Linux app-window behavior,
-  native editor, browser sign-in, chat, admin, and target-OS package checks remain open.
+- Native board action controls are unapproved and incomplete. Task 3 native editor UI, Windows/Linux
+  app-window behavior, browser sign-in, chat, admin, and target-OS package checks remain open.
 - Private Git checkout/runtime integration, live publication and recovery, SRT regression, and
   quiescent legacy worktree adoption remain open.
 - Installed-package task/sandbox proof and trusted signing remain open. Apple and Windows signing

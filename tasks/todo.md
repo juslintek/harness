@@ -12,6 +12,12 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 - Baseline at primary base `be339be3`: backend `bun run check` passed 2,357 tests across 322 files;
   the normal pre-push check also passed. Latest recorded CI on that base had successful general CI
   run `47366464220` and native packages run `47366464193`. These predate the board-read commit.
+- At base `a991e8fe`, general CI run `47379836703` and native packages run `47379836771` each had
+  all seven jobs successful. Backend conditional task edits are integrated in `392abe18`; the
+  lease-test timing fix is `2983dfba`. The observational full gate passed 2,362 tests and 8,996
+  expectations across 323 files, but a prior normal full gate had one unexplained MCP 401. The
+  required normal uninstrumented pre-push hooks still need to run; the Task 3 native editor UI is
+  not implemented. Evidence: `/tmp/native-task-edit-contract-logs/auth-observed-valid-001/`.
 - Native workspace checkpoint 1 remains read-only org/project/task UI and API foundation. Avalonia
   checks ran headless on macOS; Windows/Linux window behavior, native board action controls,
   realtime UI, chat, admin, and browser passkey/OIDC remain open. Prior native and macOS evidence is
@@ -48,6 +54,7 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 - [ ] Zig owner: implement board/chat foundation and MCP/WebSocket semantics required by the contract.
 - [ ] Zig owner: add shared conformance scenarios and prove TS passes while Zig's initial failure is meaningful.
 - [x] Desktop owner: document selected cross-platform UI and backend connection contract; keep `Harness.Core` BCL-only (`docs/superpowers/specs/2026-12-04-windows-linux-desktop-design.md`; `Harness.Core.csproj` has no package references).
+- [ ] Task-edit backend contract is integrated in `392abe18`; implement and verify the native Task 3 editor UI against the conditional PATCH contract.
 - [ ] Desktop owner: implement Windows/Linux connection and core run/approval flows against HTTPS and loopback HTTP backends.
 - [ ] Review Wave 2 independently; rerun affected checks after findings.
 
