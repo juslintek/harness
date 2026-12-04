@@ -181,7 +181,12 @@ export interface TaskPatch {
   assigneeId?: string | null;
 }
 
-export function updateTask(db: Database, id: string, patch: TaskPatch, by: string): TaskView {
+export function updateTaskWithChange(
+  db: Database,
+  id: string,
+  patch: TaskPatch,
+  by: string,
+): TaskChange {
   const cur = getTask(db, id);
   if (!cur) throw new BoardError(`unknown task: ${id}`);
   db.query(
@@ -197,8 +202,13 @@ export function updateTask(db: Database, id: string, patch: TaskPatch, by: strin
   );
   const task = getTask(db, id) as TaskView;
   const reassigned = patch.assigneeId !== undefined && patch.assigneeId !== cur.assigneeId;
-  emit({ kind: reassigned ? "assigned" : "updated", task, by });
-  return task;
+  return { kind: reassigned ? "assigned" : "updated", task, by };
+}
+
+export function updateTask(db: Database, id: string, patch: TaskPatch, by: string): TaskView {
+  const change = updateTaskWithChange(db, id, patch, by);
+  emit(change);
+  return change.task;
 }
 
 export function addDependency(db: Database, taskId: string, dependsOn: string): void {

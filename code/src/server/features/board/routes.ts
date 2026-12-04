@@ -27,6 +27,7 @@ import {
   addDependency,
   checkoutTask,
   createTask,
+  emitTaskChange,
   getTask,
   listDeps,
   listTasks,
@@ -36,7 +37,7 @@ import {
   removeDependency,
   taskDetail,
   taskEditHash,
-  updateTask,
+  updateTaskWithChange,
 } from "./api";
 
 interface Scope {
@@ -132,7 +133,7 @@ function taskRoutes(db: Database, app: Hono<AuthEnv>): void {
     const body = await parseBody(c, taskPatchBody);
     if (body instanceof Response) return body;
     const updated = db
-      .transaction((): TaskView | Response => {
+      .transaction((): ReturnType<typeof updateTaskWithChange> | Response => {
         const found = taskScope(db, c, "write");
         if (found instanceof Response) return found;
         // An assignee who lost write access stays assigned unless the patch changes them.
@@ -144,10 +145,12 @@ function taskRoutes(db: Database, app: Hono<AuthEnv>): void {
         if (baseHash !== undefined && baseHash !== taskEditHash(found.task)) {
           return c.json({ error: "stale_edit" }, 409);
         }
-        return updateTask(db, found.task.id, defined(patch), found.member.id);
+        return updateTaskWithChange(db, found.task.id, defined(patch), found.member.id);
       })
       .immediate();
-    return updated instanceof Response ? updated : c.json(updated);
+    if (updated instanceof Response) return updated;
+    emitTaskChange(updated);
+    return c.json(updated.task);
   });
   app.post("/tasks/:id/comments", async (c) => {
     const found = taskScope(db, c, "write");

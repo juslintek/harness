@@ -28,8 +28,8 @@ function logOncePerHour(db: Database, key: string, body: string, now: number): v
   const seen = logged.get(db) ?? new Map<string, number>();
   logged.set(db, seen);
   if (now - (seen.get(key) ?? 0) < HOUR_MS) return;
-  seen.set(key, now);
   appendEvent(db, { kind: "error", source: "heartbeat", body });
+  seen.set(key, now);
 }
 
 const capOf = (db: Database, memberId: string): number =>
