@@ -140,6 +140,9 @@ printf '%s\n' "$verification" | awk -v format="${TEST_APKSIGNER_FORMAT:-sdk}" '
   function emit_sdk(detail) {
     print "Signer (minSdkVersion=28, maxSdkVersion=35) " detail
   }
+  function emit_v3(detail) {
+    print "V3.0 Signer: " detail
+  }
   function emit_legacy(detail) {
     print "Signer #1 " detail
   }
@@ -151,6 +154,14 @@ printf '%s\n' "$verification" | awk -v format="${TEST_APKSIGNER_FORMAT:-sdk}" '
     }
     if (format == "malformed") {
       emit_sdk("certificate SHA-256 digest: NOT-A-DIGEST")
+      return
+    }
+    if (format == "v3-malformed") {
+      emit_v3("certificate SHA-256 digest: NOT-A-DIGEST")
+      return
+    }
+    if (format == "v3-bare") {
+      emit_v3("SHA-256 digest: " certificate_sha256)
       return
     }
     if (format == "mixed-malformed") {
@@ -181,6 +192,30 @@ printf '%s\n' "$verification" | awk -v format="${TEST_APKSIGNER_FORMAT:-sdk}" '
       print "Signer #2 certificate SHA-256 digest: 0000000000000000000000000000000000000000000000000000000000000000"
       return
     }
+    if (format == "v3-different") {
+      emit_v3("certificate SHA-256 digest: " certificate_sha256)
+      emit_sdk("certificate SHA-256 digest: 0000000000000000000000000000000000000000000000000000000000000000")
+      return
+    }
+    if (format == "v3-unknown-only") {
+      print "V3.1 Signer: certificate SHA-256 digest: " certificate_sha256
+      return
+    }
+    if (format == "v3-unknown-mixed") {
+      emit_v3("certificate SHA-256 digest: " certificate_sha256)
+      print "V3.1 Signer: certificate SHA-256 digest: " certificate_sha256
+      return
+    }
+    if (format == "v3-repeat") {
+      emit_v3("certificate SHA-256 digest: " certificate_sha256)
+      emit_sdk("certificate SHA-256 digest: " certificate_sha256)
+      emit_legacy("certificate SHA-256 digest: " certificate_sha256)
+      return
+    }
+    if (format == "v3") {
+      emit_v3("certificate SHA-256 digest: " certificate_sha256)
+      return
+    }
     if (format == "legacy") emit_legacy("certificate SHA-256 digest: " certificate_sha256)
     else emit_sdk("certificate SHA-256 digest: " certificate_sha256)
     if (format == "sdk-dev-repeat") {
@@ -192,6 +227,10 @@ printf '%s\n' "$verification" | awk -v format="${TEST_APKSIGNER_FORMAT:-sdk}" '
     detail = $0
     sub(/^Signer #[0-9]+ /, "", detail)
   }
+  /^V3\.0 Signer: / {
+    detail = $0
+    sub(/^V3\.0 Signer: /, "", detail)
+  }
   /^Signer \(minSdkVersion=/ {
     detail = $0
     if (detail !~ /^Signer \(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\) /) {
@@ -200,10 +239,11 @@ printf '%s\n' "$verification" | awk -v format="${TEST_APKSIGNER_FORMAT:-sdk}" '
     }
     sub(/^Signer \(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\) /, "", detail)
   }
-  /^(Signer #[0-9]+ (certificate |key |public key )|Signer \(minSdkVersion=)/ {
+  /^(Signer #[0-9]+ (certificate |key |public key )|Signer \(minSdkVersion=|V3\.0 Signer: )/ {
     if (detail ~ /^certificate SHA-256/) {
       if (detail !~ /^certificate SHA-256 digest: /) {
         if (format == "legacy") emit_legacy(detail)
+        else if (format == "v3" || format == "v3-repeat" || format == "v3-different" || format == "v3-unknown-mixed") emit_v3(detail)
         else emit_sdk(detail)
         next
       }
@@ -217,6 +257,7 @@ printf '%s\n' "$verification" | awk -v format="${TEST_APKSIGNER_FORMAT:-sdk}" '
       next
     }
     if (format == "legacy") emit_legacy(detail)
+    else if (format == "v3" || format == "v3-repeat" || format == "v3-different" || format == "v3-unknown-mixed") emit_v3(detail)
     else emit_sdk(detail)
     next
   }
@@ -266,7 +307,7 @@ if PATH="$scratch/version-tools:$PATH" ANDROID_HOME="" ANDROID_SDK_ROOT="" REAL_
 fi
 grep -q 'APK signer certificate does not match the configured Android release key' "$scratch/mismatched-recovery.log"
 grep -q 'apksigner=9.8; OpenSSL=3.3.6; JDK=21.0.8' "$scratch/mismatched-recovery.log"
-grep -Eq '^Signer (#1|\(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\)) certificate DN: CN=Harness Android Release$' "$scratch/mismatched-recovery.log"
+grep -Eq '^(Signer (#1|\(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\))|V3\.0 Signer:) certificate DN: CN=Harness Android Release$' "$scratch/mismatched-recovery.log"
 if grep -Eq 'SAFE_ANDROID_DIAGNOSTIC_MARKER|PRIVATE_VERSION_STDERR_SENTINEL' "$scratch/mismatched-recovery.log"; then
   printf 'Android signing diagnostics included filtered tool output.\n' >&2
   exit 1
@@ -308,7 +349,21 @@ grep -q '^Signer #1 key algorithm: RSA$' "$scratch/legacy-format.log"
 TEST_APKSIGNER_FORMAT=sdk-dev-repeat ANDROID_HOME="$scratch/format-sdk" ANDROID_SDK_ROOT="" "$repo/scripts/android-release.sh" sign "$1" "$scratch/signing/sdk-dev-repeat.apk" > "$scratch/sdk-dev-repeat.log"
 grep -q '^Signer (minSdkVersion=36 (dev release=true), maxSdkVersion=36) certificate SHA-256 digest: [0-9a-f]\{64\}$' "$scratch/sdk-dev-repeat.log"
 [[ "$(grep -c 'certificate SHA-256 digest:' "$scratch/sdk-dev-repeat.log")" -eq 3 ]]
-for format in different missing malformed mixed-malformed bare mixed-bare bare-legacy mixed-bare-legacy stamp; do
+TEST_APKSIGNER_FORMAT=v3 ANDROID_HOME="$scratch/format-sdk" ANDROID_SDK_ROOT="" "$repo/scripts/android-release.sh" sign "$1" "$scratch/signing/v3-format.apk" > "$scratch/v3-format.log"
+grep -q '^V3[.]0 Signer: certificate DN: CN=Harness Android Release$' "$scratch/v3-format.log"
+grep -q '^V3[.]0 Signer: certificate SHA-256 digest: [0-9a-f]\{64\}$' "$scratch/v3-format.log"
+grep -q '^V3[.]0 Signer: key algorithm: RSA$' "$scratch/v3-format.log"
+grep -q '^V3[.]0 Signer: public key SHA-256 digest: [0-9a-f]\{64\}$' "$scratch/v3-format.log"
+TEST_APKSIGNER_FORMAT=v3-repeat ANDROID_HOME="$scratch/format-sdk" ANDROID_SDK_ROOT="" "$repo/scripts/android-release.sh" sign "$1" "$scratch/signing/v3-repeat.apk" > "$scratch/v3-repeat.log"
+[[ "$(grep -c 'certificate SHA-256 digest:' "$scratch/v3-repeat.log")" -eq 3 ]]
+grep -q '^V3[.]0 Signer: certificate SHA-256 digest: [0-9a-f]\{64\}$' "$scratch/v3-repeat.log"
+TEST_APKSIGNER_FORMAT=v3 ANDROID_HOME="$scratch/format-sdk" ANDROID_SDK_ROOT="" "$repo/scripts/android-release.sh" recover-checksum "$scratch/signing/mismatched.apk" > "$scratch/v3-mismatch-diagnostics.log" 2>&1 && {
+  printf 'Checksum recovery unexpectedly accepted a V3.0-formatted APK signed by another key.\n' >&2
+  exit 1
+}
+grep -q '^V3[.]0 Signer: certificate DN: CN=Harness Android Release$' "$scratch/v3-mismatch-diagnostics.log"
+grep -q '^V3[.]0 Signer: certificate SHA-256 digest:' "$scratch/v3-mismatch-diagnostics.log"
+for format in different v3-different v3-malformed v3-bare v3-unknown-only v3-unknown-mixed missing malformed mixed-malformed bare mixed-bare bare-legacy mixed-bare-legacy stamp; do
   if TEST_APKSIGNER_FORMAT="$format" ANDROID_HOME="$scratch/format-sdk" ANDROID_SDK_ROOT="" "$repo/scripts/android-release.sh" sign "$1" "$scratch/signing/rejected-$format.apk" > "$scratch/rejected-$format.log" 2>&1; then
     printf 'Android signing unexpectedly accepted %s certificate output.\n' "$format" >&2
     exit 1

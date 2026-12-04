@@ -33,7 +33,7 @@ report_certificate_mismatch() {
   jdk_version="${jdk_version:-unavailable}"
   printf 'APK signer certificate does not match the configured Android release key (expected length=%s value=%q, found length=%s value=%q).\n' "${#expected}" "$expected" "${#actual}" "$actual" >&2
   printf 'Android signing tool versions: apksigner=%s; OpenSSL=%s; JDK=%s\n' "$apksigner_version" "$openssl_version" "$jdk_version" >&2
-  printf '%s\n' "$verification" | awk '/^Signer (#[0-9]+|\(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\)) certificate (DN|SHA-256 digest|SHA-1 digest|MD5 digest):/ { print }' >&2
+  printf '%s\n' "$verification" | awk '/^(Signer (#[0-9]+|\(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\))|V3\.0 Signer:) (certificate (DN|SHA-256 digest|SHA-1 digest|MD5 digest):|key algorithm:|public key SHA-256 digest:)/ { print }' >&2
   diagnostic_public="$(printf '%s\n' "$verification" | awk '!/^(Picked up _JAVA_OPTIONS:|Picked up JAVA_TOOL_OPTIONS:|NOTE: Picked up JDK_JAVA_OPTIONS:)/')"
   diagnostic_preview="${diagnostic_public:0:1024}"
   diagnostic_truncated=0
@@ -58,6 +58,10 @@ app_signer_sha256() {
       line = $0
       sub(/^Signer #[0-9]+ /, "", line)
     }
+    /^V3\.0 Signer: / {
+      line = $0
+      sub(/^V3\.0 Signer: /, "", line)
+    }
     /^Signer \(minSdkVersion=/ {
       line = $0
       if (line !~ /^Signer \(minSdkVersion=[0-9]+( \(dev release=true\))?, maxSdkVersion=[0-9]+\) /) {
@@ -69,7 +73,10 @@ app_signer_sha256() {
     /^Signer #[0-9]+ SHA-256 digest/ {
       invalid = 1
     }
-    /^(Signer #[0-9]+ (certificate |key |public key )|Signer \(minSdkVersion=)/ {
+    /^V[0-9]+(\.[0-9]+)* Signer:/ && $0 !~ /^V3\.0 Signer: / {
+      invalid = 1
+    }
+    /^(Signer #[0-9]+ (certificate |key |public key )|Signer \(minSdkVersion=|V3\.0 Signer: )/ {
       if (line ~ /^certificate SHA-256/) {
         if (line !~ /^certificate SHA-256 digest: /) {
           invalid = 1

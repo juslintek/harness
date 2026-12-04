@@ -52,21 +52,21 @@ including repeated SDK ranges, certificate mismatch and refusal cases. Logs:
 `/tmp/harness-android-signer-formats-final-mac-20261204T135528Z-88327.log` and
 `/tmp/harness-android-signer-formats-final-linux-20261204T135608Z-89873.log`. Hosted native
 packages run `47350604723` on `ec5cc917` built the release APK but failed the signing-helper check
-with an empty parsed certificate digest. The failure log contained no certificate rows matching
-the parser's diagnostic prefix, so the exact verifier stdout shape remains unknown. A follow-up
-adds a bounded, shell-escaped verifier-output diagnostic and a privacy assertion; the real-APK
-self-check passed locally, including filtering a synthetic JAVA option notice. CI for that
-diagnostic follow-up is pending. The prior failure remains unresolved until the actual hosted
-stdout shape is observed and the resulting fix passes CI.
+with an empty parsed certificate digest. The follow-up added bounded, shell-escaped verifier output
+and a privacy assertion, but did not handle the later-observed V3.0 signer prefix. The current
+compatibility fix covers that format; hosted verification is pending.
 
-Native packages run `47354627619` on primary `0ed703e` passed `assembleRelease`, then job
-`145115798629` failed the Android release signing helper. Its escaped public stdout used
-`V3.0 Signer: certificate SHA-256 digest: ...`; the parser reported a digest length of 0, while
-v3.0 verification passed and v3.1 verification was false. The fingerprint is intentionally not
-recorded. The exact v3.0 compatibility fix is in progress and is not yet verified. Separate CI
-run `47354627679` hit Maven Central HTTP 429 while Android unit/build jobs fetched
+Native packages run `47354627619` on the older primary head `0ed703e` passed `assembleRelease`,
+then job `145115798629` failed the Android release signing helper on the hosted `V3.0 Signer:`
+output. The fingerprint is intentionally not recorded. The approved fix is source commit
+`3d2688c` and is integrated with the native workspace API head. The full local checker passed
+against the existing unsigned APK at `/tmp/android-v3-signer-final-20261204-r4/checker.log`
+(exit 0); this uses a synthetic V3.0 output-format fixture delegated through real APK signing,
+not a reproduction of Android's hosted V3.0 tool output. Bash syntax, ShellCheck, workflow YAML
+parsing and `git diff --check` also passed. Hosted verification of this fix is pending. Separate
+CI run `47354627679` hit Maven Central HTTP 429 while Android unit/build jobs fetched
 `kotlin-reflect:2.0.21` and JetBrains annotations `13.0`; its workflow UI was cancelled and the
-other jobs passed. This is separate from the signing-output failure.
+other jobs passed. This remains separate from the signer-format failure.
 
 ## Active worktrees
 
