@@ -307,6 +307,8 @@ async Task NativeFormClearsInputsAndRejectsDetachedActions()
         Expect(FindButtonOrNull(window, "Sign out") is null, "a detached account action changed the new server session");
         Expect(FindTextBlock(window, "Error") is null, "a detached verification action reached the new server");
         window.Close();
+        WorkspaceCheck.Run();
+        Console.WriteLine("PASS native-workspace-selects-granted-projects-and-rejects-stale-actions");
     }
     finally
     {

@@ -4,6 +4,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Harness.Core;
 
 namespace Harness.Desktop;
 
@@ -21,14 +22,23 @@ public sealed class MainWindow : Window
     long viewGeneration;
     long actionGeneration;
     CancellationTokenSource? activeAction;
+    WorkspaceView? workspaceView;
+    TextBlock? errorView;
+    TextBlock? accountUserView;
+    StackPanel? accountSessionsView;
+    ApiClient? workspaceClient;
+    long workspaceSessionGeneration = -1;
+    string? workspaceUserId;
+    bool showWorkspace = true;
+    bool sessionTransition;
 
     public MainWindow()
     {
         Title = "Harness";
-        Width = 520;
-        MinWidth = 420;
-        Height = 620;
-        MinHeight = 520;
+        Width = 1180;
+        MinWidth = 760;
+        Height = 820;
+        MinHeight = 560;
         FontFamily = FontFamily.Default;
         Background = new SolidColorBrush(Color.Parse("#f6f7f8"));
         Content = new ScrollViewer { Content = page };
@@ -36,6 +46,8 @@ public sealed class MainWindow : Window
         Closing += (_, _) =>
         {
             InvalidateAction();
+            workspaceView?.Dispose();
+            workspaceView = null;
             session.Dispose();
         };
         Render();
@@ -43,10 +55,43 @@ public sealed class MainWindow : Window
 
     void SessionChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (args.PropertyName == nameof(DesktopSession.Generation))
+        {
+            sessionTransition = true;
+            DisposeWorkspace();
+            return;
+        }
+        if (args.PropertyName == nameof(DesktopSession.Phase)) sessionTransition = false;
+        if (sessionTransition) return;
+        if (args.PropertyName == nameof(DesktopSession.ErrorMessage))
+        {
+            UpdateError();
+            return;
+        }
+        if (args.PropertyName == nameof(DesktopSession.Sessions))
+        {
+            UpdateAccountSessions();
+            return;
+        }
+        if (args.PropertyName == nameof(DesktopSession.CurrentUser) && session.Phase == DesktopPhase.Authenticated &&
+            workspaceView is not null && session.CurrentUser?.Id == workspaceUserId)
+        {
+            if (accountUserView is not null)
+                accountUserView.Text = $"{session.CurrentUser?.Name} ({session.CurrentUser?.Email})";
+            return;
+        }
         if (args.PropertyName == nameof(DesktopSession.Phase) || args.PropertyName == nameof(DesktopSession.Origin) ||
-            args.PropertyName == nameof(DesktopSession.CurrentUser) || args.PropertyName == nameof(DesktopSession.Sessions) ||
-            args.PropertyName == nameof(DesktopSession.ErrorMessage))
-            Render();
+            args.PropertyName == nameof(DesktopSession.CurrentUser)) Render();
+    }
+
+    void DisposeWorkspace()
+    {
+        workspaceView?.Deactivate();
+        workspaceView?.Dispose();
+        workspaceView = null;
+        workspaceClient = null;
+        workspaceUserId = null;
+        workspaceSessionGeneration = -1;
     }
 
     void Render()
@@ -57,6 +102,9 @@ public sealed class MainWindow : Window
         codeInput = null;
         viewGeneration++;
         page.Children.Clear();
+        errorView = null;
+        accountUserView = null;
+        accountSessionsView = null;
         page.Children.Add(new TextBlock { Text = "Harness", FontSize = 24, FontWeight = FontWeight.SemiBold });
         page.Children.Add(new TextBlock
         {
@@ -67,9 +115,8 @@ public sealed class MainWindow : Window
 
         if (session.ErrorMessage is { Length: > 0 } error)
         {
-            var errorText = new TextBlock { Text = error, Foreground = Brush("#c0362c"), TextWrapping = TextWrapping.Wrap };
-            AutomationProperties.SetName(errorText, "Error");
-            page.Children.Add(errorText);
+            errorView = ErrorText(error);
+            page.Children.Add(errorView);
         }
         if (notice.Length > 0)
             page.Children.Add(new TextBlock { Text = notice, Foreground = Brush("#187543"), TextWrapping = TextWrapping.Wrap });
@@ -77,9 +124,45 @@ public sealed class MainWindow : Window
         if (session.Phase is DesktopPhase.Connecting or DesktopPhase.Disconnected || showConnection)
             RenderConnection();
         else if (session.Phase == DesktopPhase.Authenticated)
-            RenderAccount();
+            RenderAuthenticated();
         else
             RenderSignIn();
+    }
+
+    void RenderAuthenticated()
+    {
+        var navigation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        navigation.Children.Add(Button("Workspace", () => { showWorkspace = true; Render(); }, enabled: true));
+        navigation.Children.Add(Button("Account", () => { showWorkspace = false; Render(); }, enabled: true));
+        page.Children.Add(navigation);
+        if (!showWorkspace)
+        {
+            if (workspaceView is not null) workspaceView.Deactivate();
+            RenderAccount();
+            return;
+        }
+        navigation.Children.Add(Button("Sign out", SignOut, enabled: !IsBusy));
+        navigation.Children.Add(Button("Change server", SwitchServer, availableWhileBusy: true));
+        EnsureWorkspace();
+        if (workspaceView is not null)
+        {
+            page.Children.Add(workspaceView);
+            workspaceView.Activate();
+        }
+    }
+
+    void EnsureWorkspace()
+    {
+        var currentClient = session.Client;
+        var currentUser = session.CurrentUser?.Id;
+        if (currentClient is null || currentUser is null) return;
+        if (workspaceView is not null && workspaceSessionGeneration == session.Generation &&
+            ReferenceEquals(workspaceClient, currentClient) && workspaceUserId == currentUser) return;
+        workspaceView?.Dispose();
+        workspaceView = new WorkspaceView(session);
+        workspaceSessionGeneration = session.Generation;
+        workspaceClient = currentClient;
+        workspaceUserId = currentUser;
     }
 
     void SaveCurrentForm()
@@ -187,32 +270,70 @@ public sealed class MainWindow : Window
         var user = session.CurrentUser;
         page.Children.Add(Heading("Account"));
         page.Children.Add(new TextBlock { Text = $"Connected server: {session.Origin}", TextWrapping = TextWrapping.Wrap });
-        page.Children.Add(new TextBlock { Text = $"{user?.Name} ({user?.Email})", FontSize = 16, FontWeight = FontWeight.Medium });
+        accountUserView = new TextBlock { Text = $"{user?.Name} ({user?.Email})", FontSize = 16, FontWeight = FontWeight.Medium };
+        page.Children.Add(accountUserView);
         page.Children.Add(Status(user?.InstanceAdmin == true ? "Instance administrator" : "Member"));
         page.Children.Add(Heading("Sessions"));
-        if (session.Sessions.Count == 0)
-            page.Children.Add(Status("No active sessions"));
-        else
-            foreach (var activeSession in session.Sessions)
-                page.Children.Add(Status($"{activeSession.Method} · {(activeSession.Current ? "Current session" : "Other session")}"));
-        page.Children.Add(Button("Sign out", () =>
-        {
-            ClearCredentials();
-            Run(async (actionId, token) =>
-            {
-                var operation = session.SignOutAsync(token);
-                var expectedGeneration = session.Generation;
-                var expectedClient = session.Client;
-                await operation;
-                if (IsCurrent(actionId, expectedGeneration, expectedClient)) Render();
-            });
-        }, enabled: !IsBusy));
+        accountSessionsView = new StackPanel { Spacing = 4 };
+        page.Children.Add(accountSessionsView);
+        UpdateAccountSessions();
+        page.Children.Add(Button("Sign out", SignOut, enabled: !IsBusy));
         page.Children.Add(Button("Change server", SwitchServer, availableWhileBusy: true));
         if (IsBusy)
         {
             page.Children.Add(Status("Signing out…"));
             page.Children.Add(Button("Cancel", () => activeAction?.Cancel(), availableWhileBusy: true));
         }
+    }
+
+    void UpdateError()
+    {
+        var error = session.ErrorMessage;
+        if (string.IsNullOrEmpty(error))
+        {
+            if (errorView is not null) page.Children.Remove(errorView);
+            errorView = null;
+            return;
+        }
+        if (errorView is null)
+        {
+            errorView = ErrorText(error);
+            var headerEnd = Math.Min(2, page.Children.Count);
+            page.Children.Insert(headerEnd, errorView);
+        }
+        else errorView.Text = error;
+    }
+
+    void UpdateAccountSessions()
+    {
+        if (accountSessionsView is null) return;
+        accountSessionsView.Children.Clear();
+        if (session.Sessions.Count == 0)
+            accountSessionsView.Children.Add(Status("No active sessions"));
+        else
+            foreach (var activeSession in session.Sessions)
+                accountSessionsView.Children.Add(Status($"{activeSession.Method} · {(activeSession.Current ? "Current session" : "Other session")}"));
+    }
+
+    static TextBlock ErrorText(string error)
+    {
+        var text = new TextBlock { Text = error, Foreground = Brush("#c0362c"), TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetName(text, "Error");
+        return text;
+    }
+
+    void SignOut()
+    {
+        showWorkspace = false;
+        ClearCredentials();
+        Run(async (actionId, token) =>
+        {
+            var operation = session.SignOutAsync(token);
+            var expectedGeneration = session.Generation;
+            var expectedClient = session.Client;
+            await operation;
+            if (IsCurrent(actionId, expectedGeneration, expectedClient)) Render();
+        });
     }
 
     void SwitchServer()

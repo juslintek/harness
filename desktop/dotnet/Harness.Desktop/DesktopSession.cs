@@ -29,6 +29,18 @@ public sealed class DesktopSession : INotifyPropertyChanged, IDisposable
     public ApiClient? Client => client;
     public long Generation => generation;
 
+    public bool ExpireIfCurrent(long expectedGeneration, ApiClient expectedClient)
+    {
+        if (!IsCurrent(expectedGeneration, expectedClient)) return false;
+        var cleanClient = new ApiClient(expectedClient.Origin);
+        AdvanceGeneration();
+        ReplaceClient(cleanClient);
+        ClearAccount();
+        ErrorMessage = "Your session expired. Sign in again.";
+        Phase = DesktopPhase.SignedOut;
+        return true;
+    }
+
     public async Task ConnectAsync(string serverOrigin, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();

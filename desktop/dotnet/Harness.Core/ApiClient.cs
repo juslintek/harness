@@ -40,7 +40,7 @@ public sealed record SessionInfo(string Id, string Method, string? UserAgent, lo
 public sealed record Health(bool Ok, string InstanceId, string Version);
 
 /// The session cookie lives only in this client's in-memory CookieContainer, so it dies with the process.
-public sealed class ApiClient : IDisposable
+public sealed partial class ApiClient : IDisposable
 {
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
