@@ -3,8 +3,8 @@ set -euo pipefail
 
 [[ $# -eq 1 && -f "$1" ]] || { printf 'Usage: %s <built-release.apk>\n' "$0" >&2; exit 2; }
 command -v python3 >/dev/null
-command -v keytool >/dev/null
-command -v openssl >/dev/null
+real_keytool="$(command -v keytool)"
+real_openssl="$(command -v openssl)"
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/harness-android-release-check.XXXXXX")"
@@ -89,11 +89,6 @@ HARNESS_ANDROID_SIGNING_DIR="$scratch/other-key" "$repo/scripts/android-release.
 HARNESS_ANDROID_SIGNING_DIR="$scratch/other-key" "$repo/scripts/android-release.sh" sign "$1" "$scratch/signing/mismatched.apk" > "$scratch/mismatched-sign.log"
 rm "$scratch/signing/mismatched.apk.sha256"
 mismatched_digest="$(digest "$scratch/signing/mismatched.apk")"
-if "$repo/scripts/android-release.sh" recover-checksum "$scratch/signing/mismatched.apk" > "$scratch/mismatched-recovery.log" 2>&1; then
-  printf 'Checksum recovery unexpectedly accepted an APK signed by another key.\n' >&2
-  exit 1
-fi
-[[ ! -e "$scratch/signing/mismatched.apk.sha256" && "$mismatched_digest" == "$(digest "$scratch/signing/mismatched.apk")" ]]
 if "$repo/scripts/android-release.sh" sign "$1" "$scratch/signing/harness-android-check.apk" > "$scratch/existing-apk.log" 2>&1; then
   printf 'Signing unexpectedly overwrote an existing APK.\n' >&2
   exit 1
@@ -119,6 +114,46 @@ else
   fi
 fi
 [[ -n "$real_apksigner" && -x "$real_apksigner" ]] || { printf 'Android SDK build-tools are required for verification failure coverage.\n' >&2; exit 1; }
+mkdir -p "$scratch/version-tools"
+cat > "$scratch/version-tools/apksigner" <<'SH'
+#!/usr/bin/env bash
+if [[ "$#" -eq 1 && "$1" == --version ]]; then
+  printf '%s\n' 'Picked up JAVA_TOOL_OPTIONS: SAFE_ANDROID_DIAGNOSTIC_MARKER' 'apksigner 9.8'
+  printf '%s\n' 'PRIVATE_VERSION_STDERR_SENTINEL' >&2
+  exit 0
+fi
+exec "$REAL_APKSIGNER" "$@"
+SH
+cat > "$scratch/version-tools/openssl" <<'SH'
+#!/usr/bin/env bash
+if [[ "$#" -eq 1 && "$1" == version ]]; then
+  printf '%s\n' 'OpenSSL 3.3.6 SAFE_ANDROID_DIAGNOSTIC_MARKER'
+  printf '%s\n' 'PRIVATE_VERSION_STDERR_SENTINEL' >&2
+  exit 0
+fi
+exec "$REAL_OPENSSL" "$@"
+SH
+cat > "$scratch/version-tools/keytool" <<'SH'
+#!/usr/bin/env bash
+if [[ "$#" -eq 1 && "$1" == -J-version ]]; then
+  printf '%s\n' 'Picked up JAVA_TOOL_OPTIONS: SAFE_ANDROID_DIAGNOSTIC_MARKER' 'openjdk version "21.0.8" 2025-07-15' >&2
+  exit 0
+fi
+exec "$REAL_KEYTOOL" "$@"
+SH
+chmod +x "$scratch/version-tools/apksigner" "$scratch/version-tools/openssl" "$scratch/version-tools/keytool"
+if PATH="$scratch/version-tools:$PATH" ANDROID_HOME="" ANDROID_SDK_ROOT="" REAL_APKSIGNER="$real_apksigner" REAL_OPENSSL="$real_openssl" REAL_KEYTOOL="$real_keytool" "$repo/scripts/android-release.sh" recover-checksum "$scratch/signing/mismatched.apk" > "$scratch/mismatched-recovery.log" 2>&1; then
+  printf 'Checksum recovery unexpectedly accepted an APK signed by another key.\n' >&2
+  exit 1
+fi
+grep -q 'APK signer certificate does not match the configured Android release key' "$scratch/mismatched-recovery.log"
+grep -q 'apksigner=9.8; OpenSSL=3.3.6; JDK=21.0.8' "$scratch/mismatched-recovery.log"
+grep -q 'Signer #1 certificate DN:' "$scratch/mismatched-recovery.log"
+if grep -Eq 'SAFE_ANDROID_DIAGNOSTIC_MARKER|PRIVATE_VERSION_STDERR_SENTINEL' "$scratch/mismatched-recovery.log"; then
+  printf 'Android signing diagnostics included unfiltered version command output.\n' >&2
+  exit 1
+fi
+[[ ! -e "$scratch/signing/mismatched.apk.sha256" && "$mismatched_digest" == "$(digest "$scratch/signing/mismatched.apk")" ]]
 mkdir -p "$scratch/fake-sdk/build-tools/99.0.0" "$scratch/failure"
 printf '#!/usr/bin/env bash\nreal_apksigner=%q\n' "$real_apksigner" > "$scratch/fake-sdk/build-tools/99.0.0/apksigner"
 cat >> "$scratch/fake-sdk/build-tools/99.0.0/apksigner" <<'SH'

@@ -11,6 +11,31 @@ usage() {
   exit 2
 }
 
+report_certificate_mismatch() {
+  local apksigner_output openssl_output jdk_output apksigner_version openssl_version jdk_version
+  if apksigner_output="$("$apksigner" --version 2>/dev/null)"; then
+    apksigner_version="$(printf '%s\n' "$apksigner_output" | awk '/^([0-9]+([.][0-9]+)*([+-][A-Za-z0-9._-]+)?|apksigner[[:space:]]+[0-9]+([.][0-9]+)*([+-][A-Za-z0-9._-]+)?)$/ { print $NF; exit }')"
+  else
+    apksigner_version=""
+  fi
+  if openssl_output="$(openssl version 2>/dev/null)"; then
+    openssl_version="$(printf '%s\n' "$openssl_output" | awk '/^(OpenSSL|LibreSSL)[[:space:]]+[0-9][0-9A-Za-z.+_-]*/ { print $2; exit }')"
+  else
+    openssl_version=""
+  fi
+  if jdk_output="$(keytool -J-version 2>&1)"; then
+    jdk_version="$(printf '%s\n' "$jdk_output" | awk '/^(openjdk|java) version "[0-9][0-9A-Za-z.+_-]*"/ { version = $3; gsub(/"/, "", version); print version; exit }')"
+  else
+    jdk_version=""
+  fi
+  apksigner_version="${apksigner_version:-unavailable}"
+  openssl_version="${openssl_version:-unavailable}"
+  jdk_version="${jdk_version:-unavailable}"
+  printf 'APK signer certificate does not match the configured Android release key (expected length=%s value=%q, found length=%s value=%q).\n' "${#expected}" "$expected" "${#actual}" "$actual" >&2
+  printf 'Android signing tool versions: apksigner=%s; OpenSSL=%s; JDK=%s\n' "$apksigner_version" "$openssl_version" "$jdk_version" >&2
+  printf '%s\n' "$verification" | awk '/^Signer #[0-9]+ certificate (DN|SHA-256 digest|SHA-1 digest|MD5 digest):/ { print }' >&2
+}
+
 [[ $# -ge 1 ]] || usage
 
 case "$1" in
@@ -88,7 +113,10 @@ case "$1" in
     verification="$("$apksigner" verify --verbose --print-certs "$scratch/$output_name")"
     expected="$(keytool -exportcert -keystore "$keystore" -storepass:file "$password_file" -alias "$alias" | openssl dgst -sha256 -binary | od -An -vtx1 | tr -d ' \n')"
     actual="$(printf '%s\n' "$verification" | awk '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }')"
-    [[ -n "$actual" && "$actual" == "$expected" ]] || { printf 'APK signer certificate does not match the configured Android release key.\n' >&2; exit 1; }
+    if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || ! "$actual" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
+      report_certificate_mismatch
+      exit 1
+    fi
     printf '%s\n' "$verification"
     if command -v shasum >/dev/null; then
       (cd "$scratch" && shasum -a 256 "$output_name" > "$output_name.sha256")
@@ -144,7 +172,10 @@ case "$1" in
     verification="$("$apksigner" verify --verbose --print-certs "$output")"
     expected="$(keytool -exportcert -keystore "$keystore" -storepass:file "$password_file" -alias "$alias" | openssl dgst -sha256 -binary | od -An -vtx1 | tr -d ' \n')"
     actual="$(printf '%s\n' "$verification" | awk '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }')"
-    [[ -n "$actual" && "$actual" == "$expected" ]] || { printf 'APK signer certificate does not match the configured Android release key.\n' >&2; exit 1; }
+    if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || ! "$actual" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
+      report_certificate_mismatch
+      exit 1
+    fi
     printf '%s\n' "$verification"
     if command -v shasum >/dev/null; then
       digest="$(shasum -a 256 "$output" | awk '{ print $1 }')"
