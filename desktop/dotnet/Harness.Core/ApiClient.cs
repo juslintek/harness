@@ -47,14 +47,72 @@ public sealed class ApiClient : IDisposable
     readonly HttpClient http;
     public string Origin { get; }
 
-    public ApiClient(int port)
+    public ApiClient(int port) : this(new Uri($"http://localhost:{port}", UriKind.Absolute)) { }
+
+    public ApiClient(string origin)
+        : this(Uri.TryCreate(origin, UriKind.Absolute, out var parsed)
+            ? parsed
+            : throw new ArgumentException("A valid absolute HTTP or HTTPS origin is required.", nameof(origin))) { }
+
+    public ApiClient(Uri origin)
     {
-        // The server only accepts a localhost Origin/Host pair, not 127.0.0.1.
-        Origin = $"http://localhost:{port}";
-        http = new HttpClient(new HttpClientHandler { CookieContainer = new CookieContainer(), UseCookies = true })
+        ArgumentNullException.ThrowIfNull(origin);
+        Origin = NormalizeOrigin(origin);
+        http = new HttpClient(new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            CookieContainer = new CookieContainer(),
+            UseCookies = true,
+        })
         {
             Timeout = TimeSpan.FromSeconds(15),
         };
+    }
+
+    static string NormalizeOrigin(Uri origin)
+    {
+        var raw = origin.OriginalString;
+        if (!origin.IsAbsoluteUri || !string.Equals(raw, raw.Trim(), StringComparison.Ordinal) ||
+            raw.Any(char.IsControl) || origin.UserInfo.Length != 0 || origin.Query.Length != 0 || origin.Fragment.Length != 0 ||
+            origin.AbsolutePath != "/" || origin.Port == 0)
+            throw new ArgumentException("The URI must contain only an origin, without credentials, path, query, or fragment.", nameof(origin));
+
+        var authorityStart = raw.IndexOf("://", StringComparison.Ordinal);
+        if (authorityStart < 0)
+            throw new ArgumentException("A valid absolute HTTP or HTTPS origin is required.", nameof(origin));
+        var authorityEnd = raw.IndexOfAny(['/', '?', '#'], authorityStart + 3);
+        if (authorityEnd >= 0 && raw[authorityEnd..] != "/")
+            throw new ArgumentException("The URI must not contain a path, query, or fragment.", nameof(origin));
+        var authority = raw[(authorityStart + 3)..(authorityEnd < 0 ? raw.Length : authorityEnd)];
+        string rawHost;
+        if (authority.StartsWith("[", StringComparison.Ordinal))
+        {
+            var bracketEnd = authority.IndexOf(']');
+            if (bracketEnd < 0) throw new ArgumentException("The URI contains an invalid host.", nameof(origin));
+            rawHost = authority[1..bracketEnd];
+        }
+        else rawHost = authority.Split(':', 2)[0];
+
+        var https = origin.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+        var http = origin.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+        if (!https && !http)
+            throw new ArgumentException("Only HTTP and HTTPS origins are supported.", nameof(origin));
+
+        if (Uri.CheckHostName(origin.DnsSafeHost) == UriHostNameType.Unknown)
+            throw new ArgumentException("The URI must contain a supported IP address or DNS host.", nameof(origin));
+
+        if (http)
+        {
+            var localhost = rawHost.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+            var loopbackIp = IPAddress.TryParse(rawHost, out var address) && IPAddress.IsLoopback(address) &&
+                (address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork || rawHost == address.ToString());
+            if (!localhost && !loopbackIp)
+                throw new ArgumentException("HTTP is allowed only for localhost or a loopback IP address.", nameof(origin));
+        }
+
+        var host = origin.HostNameType == UriHostNameType.IPv6 ? $"[{origin.IdnHost}]" : origin.IdnHost;
+        var port = origin.IsDefaultPort ? "" : $":{origin.Port}";
+        return $"{origin.Scheme.ToLowerInvariant()}://{host}{port}";
     }
 
     public void Dispose() => http.Dispose();
@@ -89,8 +147,15 @@ public sealed class ApiClient : IDisposable
 
     async Task<byte[]> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct)
     {
-        if (!Uri.TryCreate(Origin + path, UriKind.Absolute, out var url))
-            throw ApiException.Transport($"bad path {path}");
+        ArgumentNullException.ThrowIfNull(path);
+        if (path.Length == 0 || path[0] != '/' || path.StartsWith("//", StringComparison.Ordinal) || path.StartsWith("/\\", StringComparison.Ordinal))
+            throw new ArgumentException("The API path must be rooted at this origin.", nameof(path));
+
+        var origin = new Uri(Origin);
+        if (!Uri.TryCreate(origin, path, out var url) ||
+            !url.Scheme.Equals(origin.Scheme, StringComparison.OrdinalIgnoreCase) ||
+            !url.IdnHost.Equals(origin.IdnHost, StringComparison.OrdinalIgnoreCase) || url.Port != origin.Port)
+            throw new ArgumentException("The API path must resolve to this origin.", nameof(path));
         using var request = new HttpRequestMessage(method, url);
         request.Headers.TryAddWithoutValidation("Origin", Origin);
         if (body is not null)
