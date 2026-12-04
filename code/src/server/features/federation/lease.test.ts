@@ -117,6 +117,7 @@ test("a renewal before expiry extends the lease", async () => {
   const before = a.db
     .query<{ expires_at: number }, [string]>("SELECT expires_at FROM fed_leases WHERE task_id = ?")
     .get(id)?.expires_at as number;
+  while (Date.now() + LEASE_TTL_MS <= before) await Bun.sleep(1);
   await renewLeases(b.db, Date.now() + LEASE_TTL_MS - 1_000);
   const after = a.db
     .query<{ expires_at: number }, [string]>("SELECT expires_at FROM fed_leases WHERE task_id = ?")
