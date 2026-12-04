@@ -18,12 +18,12 @@ fixes remain in the branch; their hooks passed 2,333 backend tests plus type/dep
 
 The macOS integration passed `swift test` 21/21; log `/tmp/harness-macos-integrated-swift.log`.
 The reviewed Windows/Linux .NET changes from `b3d16295`, `72b1d1e`, `96d7b7f`, `0ea78ce`,
-`6ef2dcc` and `a3a6ef2` are staged in primary. Release builds of Desktop, Desktop.Check and
+`6ef2dcc` and `a3a6ef2` are integrated in primary and committed as `d1d9789`. Release builds of Desktop, Desktop.Check and
 Core.Check passed with zero warnings or errors. Desktop.Check passed 10/10 and Core.Check passed
 8/8 with `HARNESS_BIN` set to the separately built Zig binary; logs are
 `/tmp/harness-desktop-check-primary.log` and `/tmp/harness-core-check-primary.log`. Avalonia UI
-coverage was Headless on macOS, not a Windows/Linux app-window run. `docs/superpowers/` contains
-three reviewed planning files for the docs commit.
+coverage was Headless on macOS, not a Windows/Linux app-window run. The three reviewed
+`docs/superpowers/` planning files are committed in `ac2bd58`.
 The normal pre-push hook ran `android-test`, `ios-test`, and `protected-branches` successfully;
 `deps`, `dup`, `knip`, `size`, `test`, and `typecheck` reported no matching push files. No remote
 CI result was observed.
