@@ -6,7 +6,7 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 - Current integrated source checks: backend passed 2333 tests across 318 files; focused real-Git checks passed 21/21, including the unchanged `<400 ms` assertion at 251.50 ms and regressions that failed before the rename fix. Lint, typecheck, dependency checks, duplicate-code scan (0 clones), and size gate passed; Knip exited 0 with one existing configuration hint. Guard tests passed 18/18 in 1.10s with an isolated temporary HOME.
 - Before memory integration, source TypeScript real-agent smoke passed Claude and Codex scratch commits plus guard denials (`real-agent-smoke.log`), TypeScript conformance passed 91/91 (`ts-conformance.log`), and the UI check passed 32 tests and build. Installed-package focused checks passed 14/14; these are source checks and do not prove an installed-product task/sandbox run. Packaging, installed health/UI/SRT/adapters passed; installed real task/sandbox gate remains unchecked.
-- macOS candidate `671a1d5e` passed 21 Swift and 9 organizer tests, including the shared-project filtering regression. A temporary app showed sign-in, SMTP guidance, send-code, and reset UI; signed-in board validation is incomplete. Zig candidate `c510908e` remains unintegrated after review found ownership/path/pattern issues and Linux canary/CI gaps. Apple and Windows trusted signing identities are unavailable; release preparation is authorized, purchases and publication are not.
+- macOS integration passed 21/21 Swift tests; 9 organization API checks passed, including the shared-project filtering regression. A temporary app showed sign-in, SMTP guidance, send-code, and reset UI; signed-in board and native runs/approvals UI behavior remain unverified. The Windows/Linux .NET desktop, Desktop.Check, and Core.Check Release builds passed with zero warnings or errors; Desktop.Check passed 10/10 and Core.Check 8/8 using a separately built Zig backend. The desktop check ran Avalonia Headless on macOS, so Windows/Linux window behavior and packaging remain unverified. Zig candidate `c510908e` remains unintegrated after review found ownership/path/pattern issues and Linux canary/CI gaps. Apple and Windows trusted signing identities are unavailable; release preparation is authorized, purchases and publication are not.
 - These results do not complete Wave 0 or the full platform goal. Keep remaining checklist items open until their own evidence is recorded.
 
 ## Wave 0: baseline and ownership
@@ -29,7 +29,7 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 - [ ] Zig owner: implement sandbox parity and tests without loosening guard policy.
 - [ ] Zig owner: implement board/chat foundation and MCP/WebSocket semantics required by the contract.
 - [ ] Zig owner: add shared conformance scenarios and prove TS passes while Zig's initial failure is meaningful.
-- [ ] Desktop owner: document selected cross-platform UI and backend connection contract; keep `Harness.Core` BCL-only.
+- [x] Desktop owner: document selected cross-platform UI and backend connection contract; keep `Harness.Core` BCL-only (`docs/superpowers/specs/2026-12-04-windows-linux-desktop-design.md`; `Harness.Core.csproj` has no package references).
 - [ ] Desktop owner: implement Windows/Linux connection and core run/approval flows against HTTPS and loopback HTTP backends.
 - [ ] Review Wave 2 independently; rerun affected checks after findings.
 
