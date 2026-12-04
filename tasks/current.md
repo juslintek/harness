@@ -59,6 +59,15 @@ self-check passed locally, including filtering a synthetic JAVA option notice. C
 diagnostic follow-up is pending. The prior failure remains unresolved until the actual hosted
 stdout shape is observed and the resulting fix passes CI.
 
+Native packages run `47354627619` on primary `0ed703e` passed `assembleRelease`, then job
+`145115798629` failed the Android release signing helper. Its escaped public stdout used
+`V3.0 Signer: certificate SHA-256 digest: ...`; the parser reported a digest length of 0, while
+v3.0 verification passed and v3.1 verification was false. The fingerprint is intentionally not
+recorded. The exact v3.0 compatibility fix is in progress and is not yet verified. Separate CI
+run `47354627679` hit Maven Central HTTP 429 while Android unit/build jobs fetched
+`kotlin-reflect:2.0.21` and JetBrains annotations `13.0`; its workflow UI was cancelled and the
+other jobs passed. This is separate from the signing-output failure.
+
 ## Active worktrees
 
 - Native UI/Core source is integrated in primary through commit `a3a6ef2`; source review findings
@@ -84,8 +93,23 @@ stdout shape is observed and the resulting fix passes CI.
   `/tmp/harness-core-check-primary-integration-20261204.log`,
   `/tmp/harness-desktop-check-primary-integration-20261204.log`, and
   `/tmp/harness-workspace-fixture-typecheck-20261204.log`. The check ran under Avalonia Headless on
-  macOS; Windows/Linux app-window behavior remains unverified. Mutations, realtime, chat, admin,
-  browser passkey/OIDC, target-OS testing and signing remain open.
+  macOS; Windows/Linux app-window behavior remains unverified. Native action controls and the
+  realtime UI consumer, chat, admin, browser passkey/OIDC, target-OS testing and signing remain open.
+- The API-only native workspace foundation is integrated in primary from approved source commit
+  `95adabf99c650113c3fcab251fa8fb726961fee2`. It adds typed task writes and the authenticated
+  one-shot realtime API plus real-fixture checks. It does not claim native board action controls;
+  those remain in progress in the isolated native-workspace worktree. Primary Desktop and
+  Desktop.Check Release builds, Core.Check Debug and Release, Desktop.Check Debug and Release,
+  and strict `workspace-fixture.ts` typecheck passed on .NET SDK 10.0.403/Bun. Logs:
+  `/tmp/harness-native-board-api-primary-desktop-build-20261204.log`,
+  `/tmp/harness-native-board-api-primary-desktop-release-20261204.log`,
+  `/tmp/harness-native-board-api-primary-desktop-check-release-build-20261204.log`,
+  `/tmp/harness-native-board-api-primary-core-debug-20261204.log`,
+  `/tmp/harness-native-board-api-primary-core-release-20261204.log`,
+  `/tmp/harness-native-board-api-primary-desktop-check-20261204.log`, and
+  `/tmp/harness-native-board-api-primary-desktop-check-release-20261204.log`, plus
+  `/tmp/harness-native-board-api-primary-fixture-tsc-20261204.log`. Desktop.Check used Avalonia
+  Headless on macOS; Windows/Linux window behavior remains unverified.
 - Native release preparation is integrated from `/Users/linasjusys/.codex/worktrees/native-release-preparation/harness`
   as `5661d45`, limited to six approved files. Evidence includes Android release APK signing,
   concurrent key creation/signing, checksum recovery and refusal checks; .NET 10.0.403 Release

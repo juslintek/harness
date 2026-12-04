@@ -39,6 +39,7 @@ var scenarios = new (string Name, Func<Task> Run)[]
     ("native-form-clears-inputs-and-rejects-detached-actions", NativeFormClearsInputsAndRejectsDetachedActions),
     ("invalid-origin-clears-authenticated-client", InvalidOriginClearsAuthenticatedClient),
     ("invalid-health-is-not-connected", InvalidHealthIsNotConnected),
+    ("task-number-decoding-preserves-wide-json-numbers", TaskNumberDecodingPreservesWideJsonNumbers),
 };
 
 var failed = false;
@@ -348,6 +349,26 @@ async Task InvalidHealthIsNotConnected()
     await session.ConnectAsync(server.Origin);
     Expect(session.Phase == DesktopPhase.Disconnected, "incomplete health data was treated as a Harness backend");
     Expect(!string.IsNullOrWhiteSpace(session.ErrorMessage), "invalid backend response should explain the failure");
+}
+
+async Task TaskNumberDecodingPreservesWideJsonNumbers()
+{
+    const string task = "{\"id\":\"task-wide\",\"orgId\":\"org-wide\",\"projectId\":\"project-wide\",\"number\":2147483648,\"parentId\":null,\"title\":\"Wide number\",\"description\":\"\",\"status\":\"todo\",\"rank\":1,\"assigneeId\":null,\"holderId\":null,\"assignee\":null,\"holder\":null,\"checkedOutAt\":null,\"estimateMinutes\":null,\"createdBy\":\"member-wide\",\"createdAt\":0,\"updatedAt\":0}";
+    using (var server = new FixedResponseServer(task))
+    using (var client = new ApiClient(server.Origin))
+    {
+        var moved = await client.MoveTaskAsync("task-wide", "todo");
+        Expect(moved.Number == 2147483648d, "a valid wide JavaScript task number was not preserved");
+    }
+
+    using (var server = new FixedResponseServer(task.Replace("2147483648", "1e1000", StringComparison.Ordinal)))
+    using (var client = new ApiClient(server.Origin))
+    {
+        var rejected = false;
+        try { await client.MoveTaskAsync("task-wide", "todo"); }
+        catch (ApiException error) when (error.Kind == ApiErrorKind.Decoding) { rejected = true; }
+        Expect(rejected, "a non-finite task number was accepted");
+    }
 }
 
 async Task VerifyCancelAfterCookieRotatesAuthenticatedClient()

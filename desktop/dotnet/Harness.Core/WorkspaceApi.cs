@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
 
 namespace Harness.Core;
 
@@ -11,7 +13,7 @@ public sealed record TaskView(
     string Id,
     string OrgId,
     string ProjectId,
-    int Number,
+    double Number,
     string? ParentId,
     string Title,
     string Description,
@@ -80,6 +82,144 @@ public sealed partial class ApiClient
             RequirePersonOrNull(RequireProperty(comment, "author"));
         }
         return Deserialize<TaskDetail>(document.RootElement);
+    }
+
+    public async Task<TaskView> CreateTaskAsync(string projectId, string title, string? parentId = null,
+        CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object?> { ["title"] = title };
+        if (parentId is not null) body["parentId"] = parentId;
+        using var document = Parse(await SendAsync(HttpMethod.Post, $"/api/projects/{Segment(projectId)}/tasks", body, ct));
+        RequireTask(document.RootElement);
+        return Deserialize<TaskView>(document.RootElement);
+    }
+
+    public async Task<TaskView> MoveTaskAsync(string taskId, string to, string? beforeId = null,
+        CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object?> { ["to"] = to };
+        if (beforeId is not null) body["beforeId"] = beforeId;
+        using var document = Parse(await SendAsync(HttpMethod.Post, $"/api/tasks/{Segment(taskId)}/move", body, ct));
+        RequireTask(document.RootElement);
+        return Deserialize<TaskView>(document.RootElement);
+    }
+
+    public async Task<TaskView> CheckoutTaskAsync(string taskId, CancellationToken ct = default)
+    {
+        using var document = Parse(await SendAsync(HttpMethod.Post, $"/api/tasks/{Segment(taskId)}/checkout", null, ct));
+        RequireTask(document.RootElement);
+        return Deserialize<TaskView>(document.RootElement);
+    }
+
+    public async Task<TaskView> ReleaseTaskAsync(string taskId, CancellationToken ct = default)
+    {
+        using var document = Parse(await SendAsync(HttpMethod.Post, $"/api/tasks/{Segment(taskId)}/release", null, ct));
+        RequireTask(document.RootElement);
+        return Deserialize<TaskView>(document.RootElement);
+    }
+
+    public async Task<CommentView> AddCommentAsync(string taskId, string body, CancellationToken ct = default)
+    {
+        using var document = Parse(await SendAsync(HttpMethod.Post, $"/api/tasks/{Segment(taskId)}/comments", new { body }, ct));
+        var root = RequireObject(document.RootElement, "task comment");
+        RequireProperties(root, "task comment", ("id", JsonValueKind.String), ("taskId", JsonValueKind.String),
+            ("body", JsonValueKind.String), ("createdAt", JsonValueKind.Number));
+        RequireNullableString(RequireProperty(root, "authorId"), "comment author id");
+        RequirePersonOrNull(RequireProperty(root, "author"));
+        return Deserialize<CommentView>(root);
+    }
+
+    public async Task SetDependencyAsync(string taskId, string dependsOn, bool add, CancellationToken ct = default)
+    {
+        var method = add ? HttpMethod.Post : HttpMethod.Delete;
+        using var document = Parse(await SendAsync(method, $"/api/tasks/{Segment(taskId)}/deps", new { dependsOn }, ct));
+        var root = RequireObject(document.RootElement, "dependency acknowledgement");
+        if (RequireProperty(root, "ok").ValueKind != JsonValueKind.True) throw InvalidReply("dependency acknowledgement");
+    }
+
+    public async IAsyncEnumerable<string?> WatchOrgTasksAsync(string orgId, string projectId,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        Segment(orgId);
+        Segment(projectId);
+        var origin = new Uri(Origin);
+        var endpoint = new UriBuilder(origin)
+        {
+            Scheme = origin.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
+            Path = "/ws",
+            Query = $"topic={Uri.EscapeDataString($"org:{orgId}")}",
+        }.Uri;
+        using var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Origin", Origin);
+        socket.Options.CollectHttpResponseDetails = true;
+        try
+        {
+            await socket.ConnectAsync(endpoint, realtimeTransport, ct);
+        }
+        catch (WebSocketException error)
+        {
+            if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+            var status = socket.HttpStatusCode is { } responseStatus ? (int)responseStatus : (int?)null;
+            if (status == 401)
+                throw new ApiException(ApiErrorKind.Unauthorized, "The realtime session was rejected.", status, inner: error);
+            if (status == 403)
+                throw new ApiException(ApiErrorKind.Forbidden, "Realtime access was denied.", status, error: "forbidden", inner: error);
+            throw ApiException.Transport("the realtime connection could not be opened", error);
+        }
+
+        yield return null;
+        while (socket.State == WebSocketState.Open && !ct.IsCancellationRequested)
+        {
+            TaskRealtimeRead next;
+            try { next = await ReadTaskRealtimeAsync(socket, projectId, ct); }
+            catch (WebSocketException error) when (!ct.IsCancellationRequested)
+            {
+                throw ApiException.Transport("the realtime connection was lost", error);
+            }
+            if (next.Closed)
+            {
+                if (next.RecheckAccess)
+                {
+                    await MeAsync(ct);
+                    var orgs = await ListOrgsAsync(ct);
+                    if (!orgs.Any(org => org.Id == orgId))
+                        throw new ApiException(ApiErrorKind.Forbidden, "Organisation access ended.", 403, error: "forbidden");
+                    await ListTasksAsync(projectId, ct);
+                }
+                throw ApiException.Transport("the realtime server closed the connection");
+            }
+            if (next.TaskId is not null) yield return next.TaskId;
+        }
+    }
+
+    readonly record struct TaskRealtimeRead(bool Closed, bool RecheckAccess, string? TaskId);
+
+    static async Task<TaskRealtimeRead> ReadTaskRealtimeAsync(ClientWebSocket socket, string projectId, CancellationToken ct)
+    {
+        var buffer = new byte[4096];
+        using var message = new MemoryStream();
+        var messageType = WebSocketMessageType.Text;
+        WebSocketReceiveResult frame;
+        do
+        {
+            frame = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+            if (frame.MessageType == WebSocketMessageType.Close)
+                return new TaskRealtimeRead(true, socket.CloseStatus == (WebSocketCloseStatus)4401, null);
+            messageType = frame.MessageType;
+            if (message.Length + frame.Count > 65536) throw new InvalidDataException("The realtime message exceeded 64 KiB.");
+            message.Write(buffer, 0, frame.Count);
+        } while (!frame.EndOfMessage);
+        if (messageType != WebSocketMessageType.Text) return default;
+        using var document = Parse(message.ToArray());
+        var root = RequireObject(document.RootElement, "realtime message");
+        if (!root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "task")
+            return default;
+        if (!root.TryGetProperty("projectId", out var eventProject) || eventProject.ValueKind != JsonValueKind.String ||
+            !root.TryGetProperty("taskId", out var eventTask) || eventTask.ValueKind != JsonValueKind.String)
+            throw InvalidReply("task realtime message");
+        return eventProject.GetString() == projectId
+            ? new TaskRealtimeRead(false, false, eventTask.GetString())
+            : default;
     }
 
     static string Segment(string value)
@@ -152,6 +292,8 @@ public sealed partial class ApiClient
             ("projectId", JsonValueKind.String), ("number", JsonValueKind.Number), ("title", JsonValueKind.String),
             ("description", JsonValueKind.String), ("status", JsonValueKind.String), ("rank", JsonValueKind.Number),
             ("createdBy", JsonValueKind.String), ("createdAt", JsonValueKind.Number), ("updatedAt", JsonValueKind.Number));
+        RequireFiniteNumber(RequireProperty(value, "number"), "task number");
+        RequireFiniteNumber(RequireProperty(value, "rank"), "task rank");
         var status = RequireProperty(value, "status").GetString();
         if (!TaskStatuses.Contains(status, StringComparer.Ordinal)) throw InvalidReply("task status");
         foreach (var key in new[] { "parentId", "assigneeId", "holderId" }) RequireNullableString(RequireProperty(value, key), key);
@@ -175,6 +317,12 @@ public sealed partial class ApiClient
     static void RequireNullableNumber(JsonElement value, string name)
     {
         if (value.ValueKind is not (JsonValueKind.Number or JsonValueKind.Null)) throw InvalidReply(name);
+    }
+
+    static void RequireFiniteNumber(JsonElement value, string name)
+    {
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number) || !double.IsFinite(number))
+            throw InvalidReply(name);
     }
 
     static ApiException InvalidReply(string detail) => new(ApiErrorKind.Decoding,

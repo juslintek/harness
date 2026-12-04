@@ -15,6 +15,10 @@ static class WorkspaceCheck
     public static void Run()
     {
         using var fixture = WorkspaceFixture.Start();
+        var originalInner = new InvalidOperationException("constructor compatibility");
+        var compatibleApiException = new ApiException(ApiErrorKind.Transport, "test", null, null, originalInner);
+        Expect(ReferenceEquals(compatibleApiException.InnerException, originalInner),
+            "the original fifth ApiException constructor argument no longer sets InnerException");
         Console.WriteLine("WORKSPACE fixture ready");
         using (var probe = new ApiClient($"http://localhost:{fixture.Ready.Port}"))
             Expect(Task.Run(() => probe.HealthAsync()).GetAwaiter().GetResult().Ok, "private fixture health endpoint did not respond");
@@ -77,6 +81,190 @@ static class WorkspaceCheck
             Wait(() => !String.Equals(Inspector(window).Text, "Loading task details…", StringComparison.Ordinal),
                 "the initial task detail refresh did not settle");
             Console.WriteLine("WORKSPACE task inspected");
+
+            var api = session.Client!;
+            var createdTask = Task.Run(() => api.CreateTaskAsync(ownerProject.Id, "Native action task")).GetAwaiter().GetResult();
+            Expect(createdTask.ProjectId == ownerProject.Id && createdTask.Title == "Native action task",
+                "the typed create-task call did not return the backend task");
+            var createdSubtask = Task.Run(() => api.CreateTaskAsync(ownerProject.Id, "Native action subtask", createdTask.Id))
+                .GetAwaiter().GetResult();
+            Expect(createdSubtask.ParentId == createdTask.Id, "the typed create-subtask call did not preserve its parent");
+            var movedTask = Task.Run(() => api.MoveTaskAsync(createdTask.Id, "todo", null)).GetAwaiter().GetResult();
+            Expect(movedTask.Status == "todo", "the typed move call did not return the moved task");
+            var comment = Task.Run(() => api.AddCommentAsync(createdTask.Id, "Native API comment"))
+                .GetAwaiter().GetResult();
+            Expect(comment.TaskId == createdTask.Id && comment.Body == "Native API comment",
+                "the typed comment call did not return the backend comment");
+            Task.Run(() => api.SetDependencyAsync(createdTask.Id, fixture.Ready.OwnerTaskId, add: true)).GetAwaiter().GetResult();
+            var linkedDetail = Task.Run(() => api.GetTaskDetailAsync(createdTask.Id)).GetAwaiter().GetResult();
+            Expect(linkedDetail.Deps.Any(task => task.Id == fixture.Ready.OwnerTaskId),
+                "the typed dependency add did not update task detail");
+            Task.Run(() => api.SetDependencyAsync(createdTask.Id, fixture.Ready.OwnerTaskId, add: false)).GetAwaiter().GetResult();
+            var unlinkedDetail = Task.Run(() => api.GetTaskDetailAsync(createdTask.Id)).GetAwaiter().GetResult();
+            Expect(unlinkedDetail.Deps.All(task => task.Id != fixture.Ready.OwnerTaskId),
+                "the typed dependency delete did not update task detail");
+            var heldTask = Task.Run(() => api.CheckoutTaskAsync(createdTask.Id)).GetAwaiter().GetResult();
+            var granteeWorkspace = Task.Run(() => api.GetWorkspaceAsync(fixture.Ready.GranteeSlug)).GetAwaiter().GetResult();
+            Expect(heldTask.HolderId == granteeWorkspace.Me.Id && heldTask.CheckedOutAt is not null,
+                "checkout did not return the server holder assignment");
+            var releasedTask = Task.Run(() => api.ReleaseTaskAsync(createdTask.Id)).GetAwaiter().GetResult();
+            Expect(releasedTask.HolderId is null && releasedTask.CheckedOutAt is null,
+                "release did not return the cleared server holder assignment");
+            var blockerConflict = false;
+            try { Task.Run(() => api.CheckoutTaskAsync(fixture.Ready.OwnerTaskId)).GetAwaiter().GetResult(); }
+            catch (ApiException error) when (error.Status == 409 && error.Reason == "deps_open" &&
+                error.Open.SequenceEqual([fixture.Ready.BlockerTaskNumber])) { blockerConflict = true; }
+            Expect(blockerConflict, "the typed API did not preserve the open-dependency move conflict");
+            var createdOnBackend = Task.Run(() => api.ListTasksAsync(ownerProject.Id)).GetAwaiter().GetResult();
+            Expect(createdOnBackend.Any(task => task.Id == createdTask.Id && task.Status == "in_progress") &&
+                createdOnBackend.Any(task => task.Id == createdSubtask.Id && task.ParentId == createdTask.Id),
+                "the real backend task list did not retain the created task and subtask");
+            Task.Run(async () =>
+            {
+                using var realtimeLifetime = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                await using var updates = api.WatchOrgTasksAsync(granteeWorkspace.Org.Id, ownerProject.Id, realtimeLifetime.Token).GetAsyncEnumerator();
+                Expect(await updates.MoveNextAsync() && updates.Current is null,
+                    "the realtime watcher did not signal its initial connection");
+                fixture.Send("comment-owner-parent");
+                Expect(await updates.MoveNextAsync() &&
+                    updates.Current == fixture.Ready.OwnerTaskId,
+                    "the realtime watcher did not deliver the task change from the TS backend");
+            }).GetAwaiter().GetResult();
+            fixture.WaitFor("owner-commented");
+            Console.WriteLine("WORKSPACE typed task actions and realtime event verified against TS backend");
+
+            fixture.Send("reject-next-websocket");
+            var rejectedArmed = fixture.WaitFor("websocket-fault-armed");
+            Expect(rejectedArmed.GetProperty("fault").GetString() == "reject",
+                "the rejected-handshake fixture mode was not armed");
+            var rejectedHandshake = false;
+            Task.Run(async () =>
+            {
+                try
+                {
+                    using var rejectedLifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await using var rejected = api.WatchOrgTasksAsync(granteeWorkspace.Org.Id, ownerProject.Id, rejectedLifetime.Token)
+                        .GetAsyncEnumerator();
+                    await rejected.MoveNextAsync();
+                }
+                catch (ApiException error) when (error.Kind == ApiErrorKind.Forbidden && error.Status == 403)
+                {
+                    rejectedHandshake = true;
+                }
+            }).GetAwaiter().GetResult();
+            Expect(rejectedHandshake, "a rejected realtime handshake was retried or did not surface its 403");
+            var rejectedServed = fixture.WaitFor("websocket-fault-served");
+            Expect(rejectedServed.GetProperty("fault").GetString() == "reject" &&
+                rejectedServed.GetProperty("status").GetInt32() == 403 &&
+                rejectedServed.GetProperty("authenticated").GetBoolean(),
+                "the fixture did not reject an authenticated WebSocket handshake with 403");
+
+            fixture.Send("redirect-next-websocket");
+            var redirectArmed = fixture.WaitFor("websocket-fault-armed");
+            Expect(redirectArmed.GetProperty("fault").GetString() == "redirect",
+                "the redirect fixture mode was not armed");
+            var redirectedHandshakeFailed = false;
+            Task.Run(async () =>
+            {
+                try
+                {
+                    using var redirectLifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await using var redirected = api.WatchOrgTasksAsync(granteeWorkspace.Org.Id, ownerProject.Id, redirectLifetime.Token)
+                        .GetAsyncEnumerator();
+                    await redirected.MoveNextAsync();
+                }
+                catch (ApiException error) when (error.Kind == ApiErrorKind.Transport &&
+                    error.InnerException is System.Net.WebSockets.WebSocketException)
+                {
+                    redirectedHandshakeFailed = true;
+                }
+            }).GetAwaiter().GetResult();
+            var redirectServed = fixture.WaitFor("websocket-fault-served");
+            Expect(redirectServed.GetProperty("fault").GetString() == "redirect" &&
+                redirectServed.GetProperty("status").GetInt32() == 307 &&
+                redirectServed.GetProperty("authenticated").GetBoolean(),
+                "the fixture did not redirect an authenticated WebSocket handshake with 307");
+            Expect(redirectedHandshakeFailed, "the authenticated 307 realtime handshake did not fail as expected");
+            fixture.Send("redirect-target-state");
+            var redirectTarget = fixture.WaitFor("redirect-target-state");
+            Expect(redirectTarget.GetProperty("hits").GetInt32() == 0 && !redirectTarget.GetProperty("cookieSeen").GetBoolean(),
+                "the redirected WebSocket handshake replayed the authenticated session cookie");
+
+            Task.Run(async () =>
+            {
+                using var disconnectedLifetime = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                await using var disconnected = api.WatchOrgTasksAsync(granteeWorkspace.Org.Id, ownerProject.Id, disconnectedLifetime.Token)
+                    .GetAsyncEnumerator();
+                Expect(await disconnected.MoveNextAsync() && disconnected.Current is null,
+                    "the reconnect check did not establish its first socket");
+                fixture.Send("close-realtime-connections");
+                fixture.WaitFor("realtime-connections-closed");
+                var surfacedDisconnect = false;
+                try { await disconnected.MoveNextAsync(); }
+                catch (ApiException error) when (error.Kind == ApiErrorKind.Transport) { surfacedDisconnect = true; }
+                Expect(surfacedDisconnect, "the watcher hid a dropped socket instead of returning control to its consumer");
+                fixture.Send("comment-owner-parent");
+                var offlineCommentId = fixture.WaitFor("owner-commented").GetProperty("commentId").GetString();
+                await using var reconnected = api.WatchOrgTasksAsync(granteeWorkspace.Org.Id, ownerProject.Id, disconnectedLifetime.Token)
+                    .GetAsyncEnumerator();
+                Expect(await reconnected.MoveNextAsync() && reconnected.Current is null,
+                    "the consumer could not establish a new watcher after a disconnect");
+                var caughtUp = await api.GetTaskDetailAsync(fixture.Ready.OwnerTaskId);
+                Expect(offlineCommentId is not null && caughtUp.Comments.Any(item =>
+                    item.Id == offlineCommentId && item.Body == "Owner realtime comment"),
+                    "a fresh read after consumer reconnect missed the change made while offline");
+            }).GetAwaiter().GetResult();
+
+            fixture.Send("prepare-membership-revalidation");
+            var membership = fixture.WaitFor("membership-revalidation-ready");
+            var membershipOrg = Task.Run(() => api.GetWorkspaceAsync(membership.GetProperty("slug").GetString()!))
+                .GetAwaiter().GetResult();
+            Expect(membershipOrg.Org.Id == membership.GetProperty("orgId").GetString() &&
+                membershipOrg.Projects.Any(project => project.Id == ownerProject.Id),
+                "the membership revalidation fixture did not grant the selected project");
+            Task.Run(async () =>
+            {
+                using var membershipLifetime = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                await using var membershipWatch = api.WatchOrgTasksAsync(membershipOrg.Org.Id, ownerProject.Id, membershipLifetime.Token)
+                    .GetAsyncEnumerator();
+                Expect(await membershipWatch.MoveNextAsync() && membershipWatch.Current is null,
+                    "the membership revalidation check did not establish its socket");
+                fixture.Send("remove-revalidation-member");
+                fixture.WaitFor("membership-revoked");
+                var accessRechecked = false;
+                try { await membershipWatch.MoveNextAsync(); }
+                catch (ApiException error) when (error.Kind == ApiErrorKind.Forbidden && error.Status == 403)
+                {
+                    accessRechecked = true;
+                }
+                Expect(accessRechecked, "a 4401 close did not recheck organisation and project access");
+            }).GetAwaiter().GetResult();
+
+            using (var revalidationClient = new ApiClient($"http://localhost:{fixture.Ready.Port}"))
+            {
+                var email = fixture.Ready.GranteeEmail;
+                Task.Run(() => revalidationClient.RequestCodeAsync(email)).GetAwaiter().GetResult();
+                var code = fixture.WaitForEmailCode(email);
+                Task.Run(() => revalidationClient.VerifyAsync(email, code)).GetAwaiter().GetResult();
+                var revalidationOrg = Task.Run(() => revalidationClient.GetWorkspaceAsync(fixture.Ready.GranteeSlug))
+                    .GetAwaiter().GetResult().Org;
+                Task.Run(async () =>
+                {
+                    using var accessLifetime = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                    await using var accessWatch = revalidationClient.WatchOrgTasksAsync(revalidationOrg.Id, ownerProject.Id, accessLifetime.Token)
+                        .GetAsyncEnumerator();
+                    Expect(await accessWatch.MoveNextAsync() && accessWatch.Current is null,
+                        "the access revalidation check did not establish its socket");
+                    await revalidationClient.LogoutAsync();
+                    var accessRechecked = false;
+                    try { await accessWatch.MoveNextAsync(); }
+                    catch (ApiException error) when (error.Kind == ApiErrorKind.Unauthorized && error.Status == 401)
+                    {
+                        accessRechecked = true;
+                    }
+                    Expect(accessRechecked, "a 4401 close did not recheck the revoked session");
+                }).GetAwaiter().GetResult();
+            }
 
             fixture.Send("hold-next-task-read");
             fixture.WaitFor("armed-task-read");
@@ -380,8 +568,8 @@ static class WorkspaceCheck
     }
 }
 
-sealed record WorkspaceReady(int Port, string OwnerEmail, string GranteeEmail, string OwnerSlug, string GranteeSlug,
-    string SecondarySlug, string OwnerProjectId, string OwnerTaskId, int OwnerTaskNumber, string OwnerTaskTitle, int SubtaskNumber,
+sealed record WorkspaceReady(int Port, int RedirectPort, string OwnerEmail, string GranteeEmail, string OwnerSlug, string GranteeSlug,
+    string SecondarySlug, string OwnerProjectId, string OwnerTaskId, int OwnerTaskNumber, string OwnerTaskTitle, int BlockerTaskNumber, int SubtaskNumber,
     string GranteeProjectId);
 
 sealed class WorkspaceFixture : IDisposable

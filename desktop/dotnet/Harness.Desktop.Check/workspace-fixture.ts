@@ -10,7 +10,7 @@ import { wireChat } from "../../../code/src/server/features/chat/api";
 import { enrollLink } from "../../../code/scripts/enroll";
 import { createApp } from "../../../code/src/server/http";
 import { listenDeferred } from "../../../code/src/server/test-support/app-kit";
-import { wireRealtime } from "../../../code/src/server/realtime";
+import { closeRealtimeSockets, wireRealtime } from "../../../code/src/server/realtime";
 import { wireRuntimes } from "../../../code/src/server/features/runtimes/api";
 
 const home = process.env.HARNESS_DESKTOP_FIXTURE_HOME;
@@ -22,6 +22,17 @@ wireBoard(db);
 wireChat(db);
 wireRuntimes();
 const { server, port, attach } = listenDeferred();
+let redirectCookieSeen = false;
+let redirectTargetHits = 0;
+const redirectTarget = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  fetch(request) {
+    redirectCookieSeen ||= request.headers.has("cookie");
+    redirectTargetHits++;
+    return new Response("websocket redirect target", { status: 400 });
+  },
+});
 const origin = `http://localhost:${port}`;
 const rp = { id: "localhost", name: "Harness", origin };
 const ownerAuthn = createSoftAuthenticator(rp);
@@ -29,6 +40,7 @@ const granteeAuthn = createSoftAuthenticator(rp);
 let ownerCookie = "";
 let ownerOrgId = "";
 let ownerProjectId = "";
+let ownerTaskId = "";
 let blockerTaskId = "";
 let subtaskTaskId = "";
 let granteeOrgId = "";
@@ -43,6 +55,10 @@ let releaseHeldTaskDetailRead: (() => void) | null = null;
 let holdNextWorkspaceRead = false;
 let releaseHeldWorkspaceRead: (() => void) | null = null;
 let malformNextOrgList = false;
+let rejectNextWebSocket = false;
+let redirectNextWebSocket = false;
+let revalidationOrgSlug = "";
+let revalidationMemberId = "";
 const deliverEmailCode = (email: string, code: string): void => {
   process.stdout.write(`${JSON.stringify({ type: "email", email, code })}\n`);
 };
@@ -61,6 +77,23 @@ const wrappedApp = new Proxy(app, {
   get(target, property) {
     if (property === "fetch") return async (request: Request, environment: unknown) => {
       const url = new URL(request.url);
+      if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        if (rejectNextWebSocket) {
+          rejectNextWebSocket = false;
+          const authenticated = await verifyHandshakeSession(request.headers.get("cookie"));
+          process.stdout.write(`${JSON.stringify({ type: "websocket-fault-served", fault: "reject", status: 403, authenticated })}\n`);
+          return new Response(JSON.stringify({ error: "forbidden" }), {
+            status: 403,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (redirectNextWebSocket) {
+          redirectNextWebSocket = false;
+          const authenticated = await verifyHandshakeSession(request.headers.get("cookie"));
+          process.stdout.write(`${JSON.stringify({ type: "websocket-fault-served", fault: "redirect", status: 307, authenticated })}\n`);
+          return Response.redirect(`http://localhost:${redirectTarget.port}/capture`, 307);
+        }
+      }
       if (request.method === "POST" && url.pathname === "/api/auth/email/request") {
         const body = await request.clone().json() as { email?: string };
         process.stdout.write(`${JSON.stringify({ type: "email-request", email: body.email })}\n`);
@@ -134,6 +167,12 @@ async function request(path: string, method: string, body?: unknown, cookie?: st
   });
 }
 
+async function verifyHandshakeSession(cookie: string | null): Promise<boolean> {
+  if (!cookie) return false;
+  const response = await request("/api/auth/me", "GET", undefined, cookie);
+  return response.status === 200;
+}
+
 async function checkedJson<T>(response: Response, expected: number): Promise<T> {
   if (response.status !== expected) throw new Error(`fixture request returned ${response.status}`);
   return (await response.json()) as T;
@@ -201,6 +240,7 @@ try {
   await checkedJson(await request(`/api/projects/${ownerProject.id}/grants`, "POST", { orgId: secondaryOrg.id, permission: "write" }, ownerCookie), 200);
 
   const parent = await postJson<{ id: string; number: number }>(ownerCookie, `/api/projects/${ownerProject.id}/tasks`, { title: "Seeded parent task", description: "Task detail from the TS backend." });
+  ownerTaskId = parent.id;
   const child = await postJson<{ id: string; number: number }>(ownerCookie, `/api/projects/${ownerProject.id}/tasks`, { title: "Seeded subtask", parentId: parent.id });
   subtaskTaskId = child.id;
   const blocker = await postJson<{ id: string; number: number }>(ownerCookie, `/api/projects/${ownerProject.id}/tasks`, { title: "Seeded blocker" });
@@ -218,6 +258,7 @@ try {
   process.stdout.write(`${JSON.stringify({
     type: "ready",
     port,
+    redirectPort: redirectTarget.port,
     ownerEmail: "owner@desktop-check.example",
     granteeEmail: "grantee@desktop-check.example",
     ownerSlug: ownerOrg.slug,
@@ -227,6 +268,7 @@ try {
     ownerTaskId: parent.id,
     ownerTaskNumber: parent.number,
     ownerTaskTitle: "Seeded parent task",
+    blockerTaskNumber: blocker.number,
     subtaskNumber: child.number,
     granteeProjectId: granteeProject.id,
   })}\n`);
@@ -234,6 +276,7 @@ try {
   const detail = error instanceof Error ? error.message.replaceAll(/\/enroll\/[^/\s]+/g, "/enroll/[redacted]") : "unknown error";
   process.stderr.write(`fixture setup failed: ${detail}\n`);
   server.stop(true);
+  redirectTarget.stop(true);
   db.close();
   process.exit(1);
 }
@@ -251,6 +294,44 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (response.status !== 200) throw new Error("fixture grant revocation failed");
     }
     process.stdout.write(`${JSON.stringify({ type: "project-revoked" })}\n`);
+  } else if (command.action === "comment-owner-parent") {
+    const comment = await checkedJson<{ id: string }>(
+      await request(`/api/tasks/${ownerTaskId}/comments`, "POST", { body: "Owner realtime comment" }, ownerCookie), 201);
+    process.stdout.write(`${JSON.stringify({ type: "owner-commented", commentId: comment.id })}\n`);
+  } else if (command.action === "reject-next-websocket") {
+    rejectNextWebSocket = true;
+    process.stdout.write(`${JSON.stringify({ type: "websocket-fault-armed", fault: "reject" })}\n`);
+  } else if (command.action === "redirect-next-websocket") {
+    redirectNextWebSocket = true;
+    process.stdout.write(`${JSON.stringify({ type: "websocket-fault-armed", fault: "redirect" })}\n`);
+  } else if (command.action === "redirect-target-state") {
+    process.stdout.write(`${JSON.stringify({ type: "redirect-target-state", hits: redirectTargetHits, cookieSeen: redirectCookieSeen })}\n`);
+  } else if (command.action === "close-realtime-connections") {
+    closeRealtimeSockets();
+    process.stdout.write(`${JSON.stringify({ type: "realtime-connections-closed" })}\n`);
+  } else if (command.action === "prepare-membership-revalidation") {
+    revalidationOrgSlug = "revalidation";
+    const org = await postJson<{ id: string; slug: string }>(ownerCookie, "/api/orgs", {
+      name: "Revalidation",
+      slug: revalidationOrgSlug,
+    });
+    const added = await checkedJson<{ member: { id: string } }>(await request(
+      `/api/orgs/${org.slug}/members/humans`,
+      "POST",
+      { email: "grantee@desktop-check.example", role: "member" },
+      ownerCookie,
+    ), 201);
+    revalidationMemberId = added.member.id;
+    await stepUp(ownerAuthn, ownerCookie);
+    await checkedJson(await request(`/api/projects/${ownerProjectId}/grants`, "POST", {
+      orgId: org.id,
+      permission: "write",
+    }, ownerCookie), 200);
+    process.stdout.write(`${JSON.stringify({ type: "membership-revalidation-ready", orgId: org.id, slug: org.slug })}\n`);
+  } else if (command.action === "remove-revalidation-member") {
+    const response = await request(`/api/orgs/${revalidationOrgSlug}/members/${revalidationMemberId}`, "DELETE", undefined, ownerCookie);
+    if (response.status !== 200) throw new Error("fixture membership revocation failed");
+    process.stdout.write(`${JSON.stringify({ type: "membership-revoked" })}\n`);
   } else if (command.action === "remove-seeded-blocker") {
     db.query("DELETE FROM tasks WHERE id = ?").run(blockerTaskId);
     process.stdout.write(`${JSON.stringify({ type: "blocker-removed" })}\n`);
@@ -283,6 +364,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     process.stdout.write(`${JSON.stringify({ type: "snapshot", projectReadCount, taskDetailReadCount })}\n`);
   } else if (command.action === "stop") {
     server.stop(true);
+    redirectTarget.stop(true);
     db.close();
     break;
   }

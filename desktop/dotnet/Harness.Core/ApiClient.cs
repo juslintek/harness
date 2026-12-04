@@ -12,13 +12,22 @@ public sealed class ApiException : Exception
     public ApiErrorKind Kind { get; }
     public int? Status { get; }
     public string? Code { get; }
+    public string? Error { get; }
+    public string? Reason { get; }
+    public double[] Open { get; }
+    public string? HolderId { get; }
 
-    public ApiException(ApiErrorKind kind, string message, int? status = null, string? code = null, Exception? inner = null)
+    public ApiException(ApiErrorKind kind, string message, int? status = null, string? code = null,
+        Exception? inner = null, string? error = null, string? reason = null, double[]? open = null, string? holderId = null)
         : base(message, inner)
     {
         Kind = kind;
         Status = status;
         Code = code;
+        Error = error;
+        Reason = reason;
+        Open = open ?? [];
+        HolderId = holderId;
     }
 
     internal static ApiException Transport(string message, Exception? inner = null) =>
@@ -45,6 +54,9 @@ public sealed partial class ApiClient : IDisposable
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     readonly HttpClient http;
+    readonly CookieContainer cookies = new();
+    readonly SocketsHttpHandler handler;
+    readonly HttpMessageInvoker realtimeTransport;
     public string Origin { get; }
 
     public ApiClient(int port) : this(new Uri($"http://localhost:{port}", UriKind.Absolute)) { }
@@ -58,15 +70,17 @@ public sealed partial class ApiClient : IDisposable
     {
         ArgumentNullException.ThrowIfNull(origin);
         Origin = NormalizeOrigin(origin);
-        http = new HttpClient(new HttpClientHandler
+        handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
-            CookieContainer = new CookieContainer(),
+            CookieContainer = cookies,
             UseCookies = true,
-        })
+        };
+        http = new HttpClient(handler, disposeHandler: false)
         {
             Timeout = TimeSpan.FromSeconds(15),
         };
+        realtimeTransport = new HttpMessageInvoker(handler, disposeHandler: false);
     }
 
     static string NormalizeOrigin(Uri origin)
@@ -115,7 +129,12 @@ public sealed partial class ApiClient : IDisposable
         return $"{origin.Scheme.ToLowerInvariant()}://{host}{port}";
     }
 
-    public void Dispose() => http.Dispose();
+    public void Dispose()
+    {
+        http.Dispose();
+        realtimeTransport.Dispose();
+        handler.Dispose();
+    }
 
     public async Task<Health> HealthAsync(CancellationToken ct = default) =>
         Decode<Health>(await SendAsync(HttpMethod.Get, "/api/health", null, ct));
@@ -180,16 +199,42 @@ public sealed partial class ApiClient : IDisposable
 
         var code = (int)status;
         if (code is >= 200 and < 300) return data;
+        var (error, reason, open, holderId) = ReadActionError(data);
         switch (code)
         {
-            case 401: throw new ApiException(ApiErrorKind.Unauthorized, "Not signed in, or the credentials were rejected.", code);
-            case 403: throw new ApiException(ApiErrorKind.Forbidden, "This account is not allowed to do that.", code);
-            case 501: throw new ApiException(ApiErrorKind.NotImplemented, "The backend does not implement this yet.", code);
+            case 401: throw new ApiException(ApiErrorKind.Unauthorized, "Not signed in, or the credentials were rejected.", code,
+                error: error, reason: reason, open: open, holderId: holderId);
+            case 403: throw new ApiException(ApiErrorKind.Forbidden, error ?? "This account is not allowed to do that.", code,
+                error: error, reason: reason, open: open, holderId: holderId);
+            case 501: throw new ApiException(ApiErrorKind.NotImplemented, "The backend does not implement this yet.", code,
+                error: error, reason: reason, open: open, holderId: holderId);
         }
-        string errorCode;
-        try { errorCode = JsonSerializer.Deserialize<ErrorBody>(data, Json)?.Error ?? "unknown"; }
-        catch (JsonException) { errorCode = "unknown"; }
-        throw new ApiException(ApiErrorKind.Server, $"Server error {code}: {errorCode}", code, errorCode);
+        var errorCode = error ?? "unknown";
+        throw new ApiException(ApiErrorKind.Server, $"Server error {code}: {errorCode}", code, errorCode,
+            error: error, reason: reason, open: open, holderId: holderId);
+    }
+
+    static (string? Error, string? Reason, double[]? Open, string? HolderId) ReadActionError(byte[] data)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(data);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return (null, null, null, null);
+            var error = root.TryGetProperty("error", out var errorValue) && errorValue.ValueKind == JsonValueKind.String
+                ? errorValue.GetString() : null;
+            var reason = root.TryGetProperty("reason", out var reasonValue) && reasonValue.ValueKind == JsonValueKind.String
+                ? reasonValue.GetString() : null;
+            var holderId = root.TryGetProperty("holderId", out var holderValue) && holderValue.ValueKind == JsonValueKind.String
+                ? holderValue.GetString() : null;
+            double[]? open = null;
+            if (root.TryGetProperty("open", out var openValue) && openValue.ValueKind == JsonValueKind.Array &&
+                openValue.EnumerateArray().All(number => number.ValueKind == JsonValueKind.Number &&
+                    number.TryGetDouble(out var parsed) && double.IsFinite(parsed)))
+                open = openValue.EnumerateArray().Select(number => number.GetDouble()).ToArray();
+            return (error, reason, open, holderId);
+        }
+        catch (JsonException) { return (null, null, null, null); }
     }
 
     static T Decode<T>(byte[] data)
