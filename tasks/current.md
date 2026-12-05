@@ -31,11 +31,20 @@ Keep unverified acceptance items open.
   does not explain the remaining intermittent HTTP handshake timeouts or claim full CI recovery.
   No deterministic signal-injection test was added. Proof: `/tmp/zig-peer-eintr-proof/PROOF.md`;
   integration logs: `/tmp/harness-zig-peer-integration-20261205/`.
+- Memory note deletion refresh is integrated in the two UI components and its E2E regression.
+  After the real DELETE succeeds, the selected note view reloads both list and organisation facets;
+  it only changes the URL when the deleted note is still selected. The regression checks the real
+  note row and facet, forwards the real WebSocket while filtering memory frames, and keeps the
+  confirmation, list URL, and empty-state assertions. In primary, `bun run check` passed (Biome 320
+  files, TypeScript, 32 UI tests, Vite build), and `bun run e2e` passed all 153 Playwright tests
+  including this deletion regression. Captured command output and numeric exit codes:
+  `/tmp/harness-memory-delete-integration-20261205/`. This confirms the local UI deletion-refresh
+  race is fixed; it does not establish that generic initial page loads catch every missed WebSocket
+  update.
 - The most recent pre-integration general CI run `47480752865` failed on macOS Zig with 947/948
   steps; fmt passed and the combined full-tests/build step failed. Native packages passed all seven
-  jobs. An older UI run failed at `ui/e2e/memory.spec.ts:228` (`noteDeleteNoNotesYet`); a newer UI
-  run passed, but that historical E2E issue is unresolved. New-head CI after this push is separate
-  evidence. The precise failing Zig test/error from run `47480752865` was not captured.
+  jobs. New-head CI after this push is separate evidence. The precise failing Zig test/error from
+  run `47480752865` was not captured.
 - Reviewed MCP fixture ownership fix integrated from the exact two-file source archive. Both test
   listeners now bind to `127.0.0.1`; readiness requires a unique fixture response, and an occupied
   advertised port has a regression test. Focused MCP tests passed 8/8 with 13 expectations and

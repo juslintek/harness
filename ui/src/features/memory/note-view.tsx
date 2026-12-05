@@ -59,7 +59,12 @@ function Body(props: { slug: string; id: string; text: string }): JSX.Element {
   );
 }
 
-export function NoteView(props: { detail: OrgDetail; id: string; topic: string }): JSX.Element {
+export function NoteView(props: {
+  detail: OrgDetail;
+  id: string;
+  topic: string;
+  onDeleted: () => void;
+}): JSX.Element {
   const slug = props.detail.org.slug;
   const [editing, setEditing] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
@@ -110,7 +115,8 @@ export function NoteView(props: { detail: OrgDetail; id: string; topic: string }
           method: "DELETE",
         },
       );
-      location.hash = notesHash(slug);
+      props.onDeleted();
+      if (location.hash === notesHash(slug, props.id)) location.hash = notesHash(slug);
     });
   };
   let root!: HTMLDivElement;

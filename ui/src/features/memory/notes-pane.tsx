@@ -206,7 +206,17 @@ export function NotesPane(props: {
             />
           </Show>
           <Show when={!creating() && props.selectedId} keyed>
-            {(id) => <NoteView detail={props.detail} id={id} topic={props.topic} />}
+            {(id) => (
+              <NoteView
+                detail={props.detail}
+                id={id}
+                topic={props.topic}
+                onDeleted={() => {
+                  void list.reload();
+                  void facets.reload();
+                }}
+              />
+            )}
           </Show>
           <Show when={!creating() && !props.selectedId && !empty()}>
             <div class="memory-select-hint">

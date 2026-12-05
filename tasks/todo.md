@@ -12,10 +12,17 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
   intermittent HTTP handshake timeouts remain independently reproduced; full CI recovery is not
   established. No deterministic signal-injection test was added. See
   `/tmp/zig-peer-eintr-proof/PROOF.md` and `/tmp/harness-zig-peer-integration-20261205/`.
+- [x] Memory note deletion refresh fix is integrated in the two UI components and the E2E regression.
+  Successful deletion reloads notes and facets and only navigates away if the deleted note remains
+  selected. In primary, `bun run check` passed (Biome 320 files, TypeScript, 32 UI tests and Vite
+  build); `bun run e2e` passed all 153 Playwright tests including real delete, WebSocket filtering,
+  and the empty-state assertion. Commands, complete output and numeric exits:
+  `/tmp/harness-memory-delete-integration-20261205/`. This resolves the reproduced stale list/facet
+  state after deletion; it does not prove that a generic initial page load observes every WebSocket
+  update.
 - [ ] Prior general CI `47480752865` failed at 947/948 on macOS Zig (fmt passed; combined full-tests
   and build step failed; exact underlying test/error was not captured). Native packages passed all
-  seven jobs. A previous UI E2E run failed at `ui/e2e/memory.spec.ts:228` (`noteDeleteNoNotesYet`);
-  a newer UI run passed, but the historical issue remains unresolved. Check new-head CI after push.
+  seven jobs. Check new-head CI after push.
 
 - Reviewed MCP test-fixture ownership fix integrated from the exact two-file source archive.
   Both fixture hosts are explicitly `127.0.0.1`; readiness requires a unique fixture response, and

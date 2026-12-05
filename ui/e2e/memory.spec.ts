@@ -216,15 +216,33 @@ test.describe("memory", () => {
   }) => {
     await signIn(page, stack, ADA);
     const id = await makeNote(page, "facts/gone-soon", "short lived");
+    let filteredMemoryFrames = 0;
+    await page.routeWebSocket("**/ws?topic=*", (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((message) => {
+        if (typeof message === "string" && JSON.parse(message).type === "memory") {
+          filteredMemoryFrames++;
+          return;
+        }
+        socket.send(message);
+      });
+    });
     await page.goto(`/#/o/acme/memory/notes/${id}`);
     await expect(page.getByRole("button", { name: "Copy path" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "History" })).toBeVisible();
     await expect(page.getByText("not from a run")).toBeVisible();
+    await expect(page.getByRole("list", { name: "Notes" })).toContainText("facts/gone-soon.md");
+    await expect(
+      page
+        .getByRole("group", { name: "Applies to" })
+        .getByRole("button", { name: /organisation 1/ }),
+    ).toBeVisible();
     await page.getByRole("button", { name: "Delete note" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("facts/gone-soon.md");
     await dialog.getByRole("button", { name: "Delete note" }).click();
     await expect(page).toHaveURL(/#\/o\/acme\/memory\/notes$/);
+    await expect.poll(() => filteredMemoryFrames).toBeGreaterThan(0);
     await expect(page.getByText("No notes yet")).toBeVisible();
   });
 
