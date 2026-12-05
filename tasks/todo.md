@@ -4,6 +4,19 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 ## Current evidence (2026-12-05)
 
+- [x] Reviewed Zig realtime fixture EINTR correction and safe failure diagnostics integrated. The
+  interrupted completion wait retries `poll` inside the original two-second monotonic deadline; it
+  accepts completion only with `POLLOUT` and zero `SO_ERROR`. Existing stress assertions and 25
+  rounds remain. Candidate fmt, focused ReleaseSafe stress (30/30 steps), and full ReleaseSafe
+  suite (779/779) passed with Zig 0.17. This fixes the demonstrated connect EINTR defect, while
+  intermittent HTTP handshake timeouts remain independently reproduced; full CI recovery is not
+  established. No deterministic signal-injection test was added. See
+  `/tmp/zig-peer-eintr-proof/PROOF.md` and `/tmp/harness-zig-peer-integration-20261205/`.
+- [ ] Prior general CI `47480752865` failed at 947/948 on macOS Zig (fmt passed; combined full-tests
+  and build step failed; exact underlying test/error was not captured). Native packages passed all
+  seven jobs. A previous UI E2E run failed at `ui/e2e/memory.spec.ts:228` (`noteDeleteNoNotesYet`);
+  a newer UI run passed, but the historical issue remains unresolved. Check new-head CI after push.
+
 - Reviewed MCP test-fixture ownership fix integrated from the exact two-file source archive.
   Both fixture hosts are explicitly `127.0.0.1`; readiness requires a unique fixture response, and
   an occupied advertised IPv4 port is covered by a regression test. Focused tests passed 8/8 with
