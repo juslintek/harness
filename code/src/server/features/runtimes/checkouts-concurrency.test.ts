@@ -52,7 +52,7 @@ function input(ownerId: string, suffix: string): NewCheckoutOwner {
 }
 
 interface RaceAction {
-  operation: string;
+  operation: "createCheckoutOwner" | "attachCheckoutAttempt" | "stagePublication";
   args: unknown[];
 }
 
@@ -72,12 +72,18 @@ async function raceSqliteActions(actions: RaceAction[]) {
     const [{ openDb }, owners, publications] = await Promise.all([
       import(process.env.DB_MODULE), import(process.env.OWNER_MODULE), import(process.env.PUBLICATION_MODULE)
     ]);
-    const repository = { ...owners, ...publications };
+    const operations = new Map([
+      ["createCheckoutOwner", owners.createCheckoutOwner],
+      ["attachCheckoutAttempt", owners.attachCheckoutAttempt],
+      ["stagePublication", publications.stagePublication],
+    ]);
+    const operation = operations.get(process.env.OPERATION);
+    if (!operation) throw new Error("unsupported race operation: " + process.env.OPERATION);
     const db = openDb(process.env.DB_FILE);
     writeFileSync(process.env.READY, "ready");
     while (!existsSync(process.env.START)) await Bun.sleep(5);
     try {
-      const result = repository[process.env.OPERATION](db, ...JSON.parse(process.env.ARGS));
+      const result = operation(db, ...JSON.parse(process.env.ARGS));
       writeFileSync(process.env.OUTPUT, JSON.stringify({ status: "accepted", value: result ?? null }));
     } catch (error) {
       if (error?.name === "CheckoutOwnerError" && error.code === "conflict") {
@@ -93,9 +99,8 @@ async function raceSqliteActions(actions: RaceAction[]) {
   const workers = actions.map((action, index) => {
     const ready = join(raceDir, `ready-${index}`);
     const output = join(raceDir, `output-${index}`);
-    const child = Bun.spawn(["bun", "-e", workerScript], {
+    const child = Bun.spawn([process.execPath, "-e", workerScript], {
       env: {
-        ...process.env,
         DB_MODULE: dbModule,
         OWNER_MODULE: ownerModule,
         PUBLICATION_MODULE: publicationModule,
@@ -106,29 +111,39 @@ async function raceSqliteActions(actions: RaceAction[]) {
         START: start,
         OUTPUT: output,
       },
-      stdout: "pipe",
+      stdout: "ignore",
       stderr: "pipe",
     });
     return { child, ready, output, stderr: new Response(child.stderr).text() };
   });
-  for (let attempt = 0; attempt < 200; attempt++) {
-    const allReady = await Promise.all(workers.map(({ ready }) => Bun.file(ready).exists()));
-    if (allReady.every(Boolean)) break;
-    await Bun.sleep(10);
+  try {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const allReady = await Promise.all(workers.map(({ ready }) => Bun.file(ready).exists()));
+      if (allReady.every(Boolean)) break;
+      await Bun.sleep(10);
+    }
+    const ready = await Promise.all(workers.map(({ ready }) => Bun.file(ready).exists()));
+    if (!ready.every(Boolean)) {
+      throw new Error(`race workers did not become ready: ${JSON.stringify(ready)}`);
+    }
+    writeFileSync(start, "go");
+    const [exits, errors] = await Promise.all([
+      Promise.all(workers.map(({ child }) => child.exited)),
+      Promise.all(workers.map(({ stderr }) => stderr)),
+    ]);
+    const outcomes = await Promise.all(
+      workers.map(async ({ output }) =>
+        (await Bun.file(output).exists()) ? ((await Bun.file(output).json()) as RaceOutcome) : null,
+      ),
+    );
+    return { ready, exits, errors, outcomes };
+  } finally {
+    for (const { child } of workers) {
+      if (child.exitCode === null) child.kill("SIGKILL");
+    }
+    await Promise.all(workers.map(({ child }) => child.exited));
+    rmSync(raceDir, { recursive: true, force: true });
   }
-  const ready = await Promise.all(workers.map(({ ready }) => Bun.file(ready).exists()));
-  writeFileSync(start, "go");
-  const [exits, errors] = await Promise.all([
-    Promise.all(workers.map(({ child }) => child.exited)),
-    Promise.all(workers.map(({ stderr }) => stderr)),
-  ]);
-  const outcomes = await Promise.all(
-    workers.map(async ({ output }) =>
-      (await Bun.file(output).exists()) ? ((await Bun.file(output).json()) as RaceOutcome) : null,
-    ),
-  );
-  rmSync(raceDir, { recursive: true, force: true });
-  return { ready, exits, errors, outcomes };
 }
 
 test("competing publications store exactly the OID reported by the winning process", async () => {
