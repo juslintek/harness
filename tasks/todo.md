@@ -26,9 +26,8 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
   Chat source was copied. Findings 3 (paging) and 6 (pickers) remain open, as do the message POST
   (`501`), native wake consumer, full 201-route parity, trusted signing, and phone approval. Evidence:
   `/tmp/native-chat-access-remaining-proof/passover.md`.
-- [ ] Create the two reviewed commits, run the normal hook, and make one push. Then record the new
-  SHA, remote equality, new CI handles, and draft PR #12 status in both checkpoint notes and
-  `/tmp/harness-resume.md`.
+- [ ] After the single authorized push, record the new SHA, remote equality, new CI handles, and
+  draft PR #12 status in both checkpoint notes and `/tmp/harness-resume.md`.
 - [ ] The final full Desktop.Check run passed. An earlier run intermittently failed the existing
   hashless editor capability assertion near `WorkspaceCheck.cs:342`, before the new create test;
   root owns diagnosis; preserve it rather than marking it resolved. Raw log:

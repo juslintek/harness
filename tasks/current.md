@@ -37,8 +37,8 @@ Keep unverified acceptance items open.
   `WorkspaceCheck.cs:342`, before the new create boundary. The final complete run passed; the
   intermittent assertion is preserved in `initial-fullcheck-failure.log` for root follow-up and was
   not changed as part of this integration.
-- Two commits and one normal push are the remaining delivery steps. New-head CI, remote equality,
-  and draft PR #12 must be checked after the push.
+- The changes are split into the journal and native UI commits. One normal push is authorized;
+  verify the new-head CI, remote equality, and draft PR #12 after the push.
 
 ## Earlier integration snapshots (2026-12-05)
 

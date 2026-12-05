@@ -84,11 +84,30 @@ static class WorkspaceCheck
 
             var api = session.Client!;
             var newTitle = Find<TextBox>(window, "New task title");
+            FindListContaining(window, fixture.Ready.OwnerTaskTitle).SelectedItem = null;
+            Click(window, "Refresh tasks");
+            Wait(() => Find<TextBlock>(window, "Board status").Text?.EndsWith("tasks loaded.", StringComparison.Ordinal) == true,
+                "the no-selection board did not settle before task creation");
+            fixture.Send("hold-next-task-list-response");
+            fixture.WaitFor("armed-task-list-response");
             newTitle.Text = "Native control task";
             Click(window, "Create task");
-            WaitForAction(window, "Task created.", "Create task");
+            var createReceipt = fixture.WaitForTaskCreate("Native control task");
+            Expect(createReceipt.GetProperty("status").GetInt32() == 201 &&
+                createReceipt.GetProperty("path").GetString() == $"/api/projects/{ownerProject.Id}/tasks",
+                "the native create-task POST did not return HTTP 201");
+            var createRefresh = fixture.WaitForPumping("held-task-list-response",
+                message => message.GetProperty("path").GetString() == $"/api/projects/{ownerProject.Id}/tasks");
+            fixture.Send("release-task-list-response", createRefresh.GetProperty("requestId").GetInt32());
+            fixture.WaitForPumping("released-task-list-response",
+                message => message.GetProperty("requestId").GetInt32() == createRefresh.GetProperty("requestId").GetInt32());
             Wait(() => FindTask(window, "Native control task") is not null,
                 "the native create-task control did not refresh the board");
+            Wait(() => Find<TextBlock>(window, "Board status").Text?.EndsWith("tasks loaded.", StringComparison.Ordinal) == true,
+                "the no-selection task-list refresh did not complete");
+            Expect(Find<TextBlock>(window, "Task action status").Text == "Task created.",
+                "a completed no-selection refresh cleared the successful create status");
+            WaitForAction(window, "Task created.", "Create task");
             var uiTask = FindTask(window, "Native control task")!;
             var uiTaskFromServer = Task.Run(() => api.ListTasksAsync(ownerProject.Id)).GetAwaiter().GetResult()
                 .Single(task => task.Id == uiTask.Id);

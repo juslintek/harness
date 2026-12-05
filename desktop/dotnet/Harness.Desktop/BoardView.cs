@@ -408,12 +408,15 @@ public sealed class BoardView : UserControl, IDisposable
     void ShowNoSelection()
     {
         ClearTaskEditor();
-        selectedTaskId = null;
-        selectedTask = null;
-        detailVersion++;
-        selectionVersion++;
-        commentDraft.Text = "";
-        actionStatus.Text = "";
+        if (selectedTaskId is not null)
+        {
+            selectedTaskId = null;
+            selectedTask = null;
+            detailVersion++;
+            selectionVersion++;
+            commentDraft.Text = "";
+            actionStatus.Text = "";
+        }
         taskStatus.Text = "Select a task to inspect it.";
         UpdateActionControls();
         RefreshMoveChoices();
