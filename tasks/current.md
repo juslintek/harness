@@ -1,5 +1,13 @@
 # Current goal checkpoint
 
+## Windows native GUI proof preparation (2026-12-06)
+
+- The reviewed, frozen proof files are integrated exactly: `.github/workflows/native-ui-proof.yml` SHA-256 `3dee914389e73342e95d9365ac71971cc8d7bb43e93367c559d95fe7a4253302` and `scripts/check-windows-native-ui.ps1` SHA-256 `081c496bb3f8b13d20b5b7c61a80b1d5e0098bc13cc1da1b30e1bb574e3ced2d`. This is preparation for a single opt-in hosted experiment, not Windows completion.
+- Source review found no remaining blocker. macOS PowerShell AST, five argument quoting cases, JSON Windows-path round trip, YAML event/label/head-repository/head-ref structure, and `git diff --check` passed. `actionlint` is unavailable. Windows PowerShell 5.1 compilation, GUI/session behavior, packaged-app UIA, capture readability, and cleanup have not run.
+- The workflow is opt-in through the exact `native-windows-ui-proof` label on this same-repository PR head, and uploads only the PNG and two fake-data JSONL/metadata receipts. One label-triggered experiment remains pending; inspect its first result before any retry. The final source review and validation records are `/tmp/windows-ui-argument-review.md` and `/tmp/windows-ui-argument-fix-proof/`.
+- General CI `47577596712` is pending after its controlled UI run failure (173/174); the unrelated product interaction fix is active separately. Native packages CI `47577596704` had all seven jobs green on the recorded base. Do not claim current product CI green or repeat the product suite for this documentation/proof integration.
+- Keep full 201-route parity, private filesystem publication and actual sandboxed-agent execution, Windows PowerShell/runtime/GUI behavior, native auth callbacks, trusted identities/signing, and phone approval open. Preserve run handles and pending states; do not infer Windows capability from source or macOS checks.
+
 ## Raw process foundation checkpoint (2026-12-06)
 
 - The root-reviewed raw process and private local Git foundation is integrated in the seven-file allowlist. It remains an unwired lexical/layout and local-clone primitive: no production caller, canonical tool/path/template ownership, filesystem publication, SRT/admission, or actual sandboxed-agent execution is claimed. Native POST/runs remains gated and Zig chat-message POST remains 501.

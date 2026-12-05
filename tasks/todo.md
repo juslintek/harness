@@ -1,5 +1,13 @@
 # Platform completion checklist
 
+## Windows native GUI proof preparation (2026-12-06)
+
+- [x] Copy the two reviewed frozen files exactly and verify their SHA-256 hashes. Source review: `/tmp/windows-ui-argument-review.md`.
+- [x] Run PowerShell AST/quoting/JSON-path checks, workflow event/label/repository/ref structure validation, and `git diff --check`. `actionlint` is unavailable; no Windows execution is claimed.
+- [ ] Commit and make the single authorized normal push after hooks pass, then verify local/tracking/remote SHA equality, PR #12 OPEN/DRAFT/mergeable state, and new general/native CI handles. Preserve the existing pending/failure state for general run `47577596712`; do not rerun product UI suites.
+- [ ] If PR #12 is still open and mergeable, register/apply `native-windows-ui-proof` once using the connected user credential. Observe one matching hosted Windows workflow run on the pushed SHA/PR merge ref, capture run/job IDs, and inspect only its three allowlisted fake-data artifacts. Diagnose the first failure before considering any retry. Owner: platform integration; next action: one authorized label experiment after push.
+- [ ] Windows PowerShell 5.1 compilation, argv delivery, native GUI/UIA behavior, screenshot contents, private cleanup, and package runtime remain unverified. Full platform gates remain open.
+
 ## Raw process foundation checkpoint (2026-12-06)
 
 - [x] Integrate the reviewed seven-file raw process/private local Git foundation. Pinned Zig 0.17.0 formatting, raw 13/13, private checkout 18/18, ACP and process filters, build check, and full `ReleaseSafe` 821/821 passed. Logs and numeric exits: `/tmp/harness-raw-process-integration-20261206/`.
