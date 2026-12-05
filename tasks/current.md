@@ -7,6 +7,24 @@ Commit and push verified changes to `feat/platform-completion-20261204` and draf
 merge `main`, tag, publish, purchase identities, access signing credentials, or deploy production.
 Keep unverified acceptance items open.
 
+## Native Chat integration checkpoint (2026-12-05)
+
+- The reviewed native Chat feature is integrated from the frozen source into the allowlisted .NET
+  files only. It adds channel/unread navigation, paged history, threads, scoped drafts/sends, mentions,
+  DMs/groups, realtime refresh, and access/session cleanup through the existing TypeScript backend.
+  No Zig or backend route was added; message POST remains 501 in Zig, and there is no native wake
+  consumer. The primary task capability-read handshake and safe diagnostics remain intact.
+- Core.Check and Desktop.Check builds passed with zero warnings/errors; full Core.Check and full
+  Desktop.Check passed, including Chat activation, paging races, pickers, access changes, and auth
+  expiry. Isolated strict fixture TypeScript check passed. Windows x64, Linux x64 and Linux arm64
+  release publishes passed after restoring each RID with the existing .NET 10.0.403 SDK. Logs and
+  numeric exits: `/tmp/harness-native-chat-integration-20261205/`. Earlier `--no-restore` publish
+  attempts correctly failed because current assets had no RID targets; see the same logs.
+- Normal hook, coherent commit/push, remote equality, PR #12 draft state and new-head CI remain
+  pending. Windows/Linux GUI and installed-package behavior, native browser-auth callbacks,
+  trusted Apple/Windows identities, and full 201-route Zig parity remain open. The Android local
+  signed APK remains artifact-only; device install and public release are unverified.
+
 ## Latest verification-fix checkpoint (2026-12-05)
 
 - The approved native capability-race check and Android signing diagnostic changes are integrated

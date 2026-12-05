@@ -7,6 +7,7 @@ import { migrations } from "../../../code/src/server/db/migrations";
 import { firstRunEnrollment } from "../../../code/src/server/features/auth/api";
 import { wireBoard } from "../../../code/src/server/features/board/api";
 import { wireChat } from "../../../code/src/server/features/chat/api";
+import { insertMessage } from "../../../code/src/server/features/chat/repo";
 import { enrollLink } from "../../../code/scripts/enroll";
 import { createApp } from "../../../code/src/server/http";
 import { listenDeferred } from "../../../code/src/server/test-support/app-kit";
@@ -49,6 +50,17 @@ let projectReadCount = 0;
 let taskDetailReadCount = 0;
 let unauthorizedNextTaskDetailRead = false;
 let writeRequestCount = 0;
+let chatPostCount = 0;
+let chatChannelReadCount = 0;
+let chatMemberReadId = 0;
+let holdNextChatMemberResponse = false;
+const heldChatMemberResponses = new Map<number, () => void>();
+let holdNextChatHistoryResponse = false;
+let holdNextChatHistoryChannelId: string | null = null;
+let failNextChatHistoryResponse = false;
+let chatHistorySeedSequence = 0;
+let chatHistoryResponseId = 0;
+const heldChatHistoryResponses = new Map<number, () => void>();
 let holdNextTaskRead = false;
 let failHeldTaskRead = false;
 let releaseHeldTaskRead: (() => void) | null = null;
@@ -73,6 +85,9 @@ let releaseHeldCommentWrite: (() => void) | null = null;
 let unauthorizedNextCommentWrite = false;
 let holdNextCommentResponse = false;
 let releaseHeldCommentResponse: (() => void) | null = null;
+let holdNextChatResponse = false;
+let holdNextChatUnauthorizedResponse = false;
+let releaseHeldChatResponse: (() => void) | null = null;
 let corruptNextCommentResponse = false;
 let corruptNextTaskResponse = false;
 let refuseNextCommentForStepUp = false;
@@ -130,6 +145,50 @@ const wrappedApp = new Proxy(app, {
           process.stdout.write(`${JSON.stringify({ type: "websocket-fault-served", fault: "redirect", status: 307, authenticated })}\n`);
           return Response.redirect(`http://localhost:${redirectTarget.port}/capture`, 307);
         }
+      }
+      if (request.method === "GET" && /^\/api\/orgs\/[^/]+\/channels$/.test(url.pathname)) {
+        const readId = ++chatChannelReadCount;
+        const response = await fetchApp(request, environment as never);
+        process.stdout.write(`${JSON.stringify({ type: "chat-channel-list-served", path: url.pathname, status: response.status, readId })}\n`);
+        return response;
+      }
+      if (request.method === "GET" && /^\/api\/channels\/[^/]+\/members$/.test(url.pathname)) {
+        const response = await fetchApp(request, environment as never);
+        const requestId = ++chatMemberReadId;
+        process.stdout.write(`${JSON.stringify({ type: "chat-members-read-served", path: url.pathname, status: response.status, requestId })}\n`);
+        if (holdNextChatMemberResponse) {
+          holdNextChatMemberResponse = false;
+          process.stdout.write(`${JSON.stringify({ type: "held-chat-members-response", path: url.pathname, requestId })}\n`);
+          await new Promise<void>((resolve) => { heldChatMemberResponses.set(requestId, resolve); });
+          heldChatMemberResponses.delete(requestId);
+          process.stdout.write(`${JSON.stringify({ type: "released-chat-members-response", requestId })}\n`);
+        }
+        return response;
+      }
+      if (request.method === "GET" && /^\/api\/channels\/[^/]+\/messages$/.test(url.pathname)) {
+        let response = await fetchApp(request, environment as never);
+        if (failNextChatHistoryResponse) {
+          failNextChatHistoryResponse = false;
+          response = Response.json({ error: "not_found" }, { status: 404 });
+        }
+        const historyBody = await response.clone().arrayBuffer();
+        response = new Response(historyBody, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+        const requestId = ++chatHistoryResponseId;
+        process.stdout.write(`${JSON.stringify({ type: "chat-history-read-served", path: `${url.pathname}${url.search}`, status: response.status, requestId })}\n`);
+        if (holdNextChatHistoryResponse &&
+            (holdNextChatHistoryChannelId === null || url.pathname === `/api/channels/${holdNextChatHistoryChannelId}/messages`)) {
+          holdNextChatHistoryResponse = false;
+          holdNextChatHistoryChannelId = null;
+          process.stdout.write(`${JSON.stringify({ type: "held-chat-history-response", path: `${url.pathname}${url.search}`, status: response.status, requestId })}\n`);
+          await new Promise<void>((resolve) => { heldChatHistoryResponses.set(requestId, resolve); });
+          heldChatHistoryResponses.delete(requestId);
+          process.stdout.write(`${JSON.stringify({ type: "released-chat-history-response", requestId })}\n`);
+        }
+        return response;
       }
       if (workspaceReadId !== null)
         process.stdout.write(`${JSON.stringify({ type: "workspace-read-started", path: url.pathname, readId: workspaceReadId })}\n`);
@@ -192,7 +251,7 @@ const wrappedApp = new Proxy(app, {
         if (holdNextTaskDetailRead || holdTaskDetailReads) {
           holdNextTaskDetailRead = false;
           wasHeld = true;
-          process.stdout.write(`${JSON.stringify({ type: "held-task-detail-read", path: url.pathname })}\n`);
+          process.stdout.write(`${JSON.stringify({ type: "held-task-detail-read", path: url.pathname, readId })}\n`);
           await new Promise<void>((resolve) => {
             if (holdTaskDetailReads) heldTaskDetailReads.push(resolve);
             else releaseHeldTaskDetailRead = resolve;
@@ -284,6 +343,7 @@ const wrappedApp = new Proxy(app, {
         return response;
       }
       if (request.method === "POST" && /^\/api\/tasks\/[^/]+\/comments$/.test(url.pathname)) {
+        const commentInput = await request.clone().json() as { body?: string };
         let wasHeld = false;
         if (holdNextCommentWrite) {
           holdNextCommentWrite = false;
@@ -317,8 +377,29 @@ const wrappedApp = new Proxy(app, {
         if (corruptNextCommentResponse && response.ok) {
           corruptNextCommentResponse = false;
           const comment = await response.clone().json() as { id?: string };
-          process.stdout.write(`${JSON.stringify({ type: "comment-response-corrupted", path: url.pathname, commentId: comment.id })}\n`);
+          process.stdout.write(`${JSON.stringify({ type: "comment-response-corrupted", path: url.pathname, body: commentInput.body ?? null, commentId: comment.id, readFloor: taskDetailReadCount })}\n`);
           return new Response("{", { status: response.status, headers: { "content-type": "application/json" } });
+        }
+        return response;
+      }
+      if (request.method === "POST" && /^\/api\/channels\/[^/]+\/messages$/.test(url.pathname)) {
+        chatPostCount++;
+        const chatInput = await request.clone().json() as { body?: string };
+        const response = await fetchApp(request, environment as never);
+        const chatResult = await response.clone().json() as { id?: string; threadRootId?: string | null; message?: string; error?: string };
+        process.stdout.write(`${JSON.stringify({ type: "chat-post-served", channelId: url.pathname.split("/")[3], body: chatInput.body ?? null, status: response.status, id: chatResult.id ?? null, threadRootId: chatResult.threadRootId ?? null, message: chatResult.message ?? null, error: chatResult.error ?? null })}\n`);
+        if ((holdNextChatResponse || holdNextChatUnauthorizedResponse) && response.status === 201) {
+          holdNextChatResponse = false;
+          const injectUnauthorized = holdNextChatUnauthorizedResponse;
+          holdNextChatUnauthorizedResponse = false;
+          const message = chatResult as { id: string; threadRootId: string | null };
+          process.stdout.write(`${JSON.stringify({ type: "held-chat-response", id: message.id, channelId: url.pathname.split("/")[3], threadRootId: message.threadRootId, body: chatInput.body ?? null })}\n`);
+          await new Promise<void>((resolve) => { releaseHeldChatResponse = resolve; });
+          process.stdout.write(`${JSON.stringify({ type: "released-chat-response", id: message.id })}\n`);
+          if (injectUnauthorized) {
+            process.stdout.write(`${JSON.stringify({ type: "chat-unauthorized-response-served", channelId: url.pathname.split("/")[3], body: chatInput.body ?? null, status: 401 })}\n`);
+            return Response.json({ error: "unauthorized" }, { status: 401 });
+          }
         }
         return response;
       }
@@ -424,6 +505,10 @@ try {
   ownerProjectId = ownerProject.id;
   const granteeOrg = await postJson<{ id: string }>(otherCookie, "/api/orgs", { name: "Grantee", slug: "grantee" });
   granteeOrgId = granteeOrg.id;
+  await checkedJson(await request("/api/orgs/grantee/members/humans", "POST", {
+    email: "owner@desktop-check.example",
+    role: "member",
+  }, otherCookie), 201);
   const secondaryOrg = await postJson<{ id: string }>(otherCookie, "/api/orgs", { name: "Secondary", slug: "secondary" });
   secondaryOrgId = secondaryOrg.id;
   const granteeProject = await postJson<{ id: string }>(otherCookie, "/api/orgs/grantee/projects", { key: "GR", name: "Grantee project" });
@@ -483,7 +568,7 @@ try {
 }
 
 for await (const line of createInterface({ input: process.stdin })) {
-  let command: { action?: string; taskId?: string; requestId?: number; title?: string };
+  let command: { action?: string; taskId?: string; requestId?: number; title?: string; channelId?: string; memberId?: string; displayName?: string; body?: string; threadRootId?: string; rootCount?: number; replyCount?: number };
   try { command = JSON.parse(line) as { action?: string; taskId?: string; requestId?: number }; }
   catch {
     process.stderr.write("fixture received malformed control data\n");
@@ -527,6 +612,75 @@ for await (const line of createInterface({ input: process.stdin })) {
     db.query("UPDATE grants SET permission = ? WHERE project_id = ? AND org_id IN (?, ?)")
       .run(permission, ownerProjectId, granteeOrgId, secondaryOrgId);
     process.stdout.write(`${JSON.stringify({ type: command.action })}\n`);
+  } else if (command.action === "seed-chat-history" && command.channelId) {
+    const seedSequence = ++chatHistorySeedSequence;
+    const rootCount = Number.isInteger(command.rootCount) ? Math.max(0, Math.min(100, command.rootCount as number)) : 0;
+    const replyCount = Number.isInteger(command.replyCount) ? Math.max(0, Math.min(100, command.replyCount as number)) : 0;
+    const createdAt = Date.now() - 10_000;
+    const roots = Array.from({ length: rootCount }, (_, index) => insertMessage(db, {
+      channelId: command.channelId as string, authorId: null, body: `fixture-chat-root-${seedSequence}-${index}`,
+      threadRootId: null, mentions: [], taskIds: [],
+    }));
+    const selectedRoot = roots.at(-1);
+    const replies = selectedRoot ? Array.from({ length: replyCount }, (_, index) => insertMessage(db, {
+      channelId: command.channelId as string, authorId: null, body: `fixture-chat-reply-${seedSequence}-${index}`,
+      threadRootId: selectedRoot.id, mentions: [], taskIds: [],
+    })) : [];
+    const messageIds = [...roots, ...replies].map(message => message.id);
+    if (messageIds.length) db.query(`UPDATE messages SET created_at = ? WHERE id IN (${messageIds.map(() => "?").join(",")})`)
+      .run(createdAt, ...messageIds);
+    process.stdout.write(`${JSON.stringify({ type: "chat-history-seeded", createdAt, rootIds: roots.map(message => message.id), replyIds: replies.map(message => message.id) })}\n`);
+  } else if (command.action === "hold-next-chat-history-response") {
+    holdNextChatHistoryResponse = true;
+    holdNextChatHistoryChannelId = command.channelId ?? null;
+    process.stdout.write(`${JSON.stringify({ type: "armed-chat-history-response", channelId: holdNextChatHistoryChannelId })}\n`);
+  } else if (command.action === "fail-next-chat-history-response") {
+    failNextChatHistoryResponse = true;
+    process.stdout.write(`${JSON.stringify({ type: "chat-history-failure-armed", status: 404 })}\n`);
+  } else if (command.action === "release-chat-history-response") {
+    const requestId = Number.isInteger(command.requestId) ? command.requestId as number : Math.min(...heldChatHistoryResponses.keys());
+    heldChatHistoryResponses.get(requestId)?.();
+    heldChatHistoryResponses.delete(requestId);
+  } else if (command.action === "hold-next-chat-members-response") {
+    holdNextChatMemberResponse = true;
+    process.stdout.write(`${JSON.stringify({ type: "armed-chat-members-response" })}\n`);
+  } else if (command.action === "release-chat-members-response") {
+    const requestId = Number.isInteger(command.requestId) ? command.requestId as number : Math.min(...heldChatMemberResponses.keys());
+    heldChatMemberResponses.get(requestId)?.();
+    heldChatMemberResponses.delete(requestId);
+  } else if (command.action === "set-chat-member-display-name" && command.memberId && command.displayName) {
+    const update = db.query("UPDATE members SET display_name = ? WHERE id = ?").run(command.displayName, command.memberId);
+    if (update.changes !== 1) throw new Error("fixture chat member name update failed");
+    process.stdout.write(`${JSON.stringify({ type: "chat-member-display-name-set", memberId: command.memberId, displayName: command.displayName })}\n`);
+  } else if (command.action === "post-chat-as-owner" && command.channelId && command.body) {
+    const response = await request(`/api/channels/${command.channelId}/messages`, "POST", {
+      body: command.body,
+      ...(command.threadRootId ? { threadRootId: command.threadRootId } : {}),
+    }, ownerCookie);
+    const message = await response.json() as { id?: string; error?: string };
+    process.stdout.write(`${JSON.stringify({ type: "chat-peer-posted", status: response.status, channelId: command.channelId, body: command.body, id: message.id ?? null, error: message.error ?? null })}\n`);
+  } else if (command.action === "revoke-grantee-project") {
+    for (const orgId of [granteeOrgId, secondaryOrgId]) {
+      const response = await request(`/api/projects/${ownerProjectId}/grants`, "DELETE", { orgId }, ownerCookie);
+      if (response.status !== 200) throw new Error("fixture project grant revocation failed");
+    }
+    process.stdout.write(`${JSON.stringify({ type: "grantee-project-revoked" })}\n`);
+  } else if (command.action === "restore-grantee-project") {
+    await stepUp(ownerAuthn, ownerCookie);
+    for (const orgId of [granteeOrgId, secondaryOrgId])
+      await checkedJson(await request(`/api/projects/${ownerProjectId}/grants`, "POST", { orgId, permission: "write" }, ownerCookie), 200);
+    process.stdout.write(`${JSON.stringify({ type: "grantee-project-restored" })}\n`);
+  } else if (command.action === "chat-post-count") {
+    process.stdout.write(`${JSON.stringify({ type: "chat-post-count", count: chatPostCount })}\n`);
+  } else if (command.action === "chat-channel-read-count") {
+    process.stdout.write(`${JSON.stringify({ type: "chat-channel-read-count", count: chatChannelReadCount })}\n`);
+  } else if (command.action === "remove-chat-group-member" && command.channelId && command.memberId) {
+    const membership = db.query("SELECT 1 FROM channel_members WHERE channel_id = ? AND member_id = ?")
+      .get(command.channelId, command.memberId);
+    if (!membership) throw new Error("fixture chat group membership was missing");
+    db.query("DELETE FROM channel_members WHERE channel_id = ? AND member_id = ?")
+      .run(command.channelId, command.memberId);
+    process.stdout.write(`${JSON.stringify({ type: "chat-group-member-removed", channelId: command.channelId, memberId: command.memberId })}\n`);
   } else if (command.action === "reject-next-websocket") {
     rejectNextWebSocket = true;
     process.stdout.write(`${JSON.stringify({ type: "websocket-fault-armed", fault: "reject" })}\n`);
@@ -655,6 +809,15 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (command.action === "release-comment-response") {
     releaseHeld(releaseHeldCommentResponse);
     releaseHeldCommentResponse = null;
+  } else if (command.action === "hold-next-chat-response") {
+    holdNextChatResponse = true;
+    process.stdout.write(`${JSON.stringify({ type: "armed-chat-response" })}\n`);
+  } else if (command.action === "hold-next-chat-unauthorized-response") {
+    holdNextChatUnauthorizedResponse = true;
+    process.stdout.write(`${JSON.stringify({ type: "armed-chat-unauthorized-response" })}\n`);
+  } else if (command.action === "release-chat-response") {
+    releaseHeld(releaseHeldChatResponse);
+    releaseHeldChatResponse = null;
   } else if (command.action === "corrupt-next-comment-response") {
     corruptNextCommentResponse = true;
     process.stdout.write(`${JSON.stringify({ type: "comment-response-corruption-armed" })}\n`);

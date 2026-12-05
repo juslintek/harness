@@ -31,9 +31,11 @@ including projects granted from another organisation. The board has seven task c
 creation and actions, and a native editor for title, description, estimate and assignee. Field saves
 use the task's current edit hash; a stale save keeps the draft for explicit review, reapply or
 reload. Selection changes cancel stale requests, and losing project access clears the protected
-project and task state. Chat, runs, approvals, memory, administration, browser passkey/OIDC handoff,
-platform packaging, Windows/Linux runtime verification and signing remain unfinished. The app is
-currently unsigned.
+project and task state. Chat has native channel/unread navigation, history paging, threads, message
+composition, server-resolved mention insertion, and group/DM creation against the chat API. The
+backend has no message-edit route, so message editing and revocation are not available in this
+client. Runs, approvals, memory, administration, browser passkey/OIDC handoff, platform packaging,
+Windows/Linux runtime verification and signing remain unfinished. The app is currently unsigned.
 
 ## Desktop session check
 
@@ -41,7 +43,8 @@ The assert-based check starts temporary local backends and exercises email sign-
 logout, cookie isolation, cancellation after the verification cookie is set, pending connection
 switches, disposal and incomplete health replies. Workspace scenarios use a private TypeScript
 server fixture to check organisation and granted-project selection, task actions and editing,
-stale-save review, realtime refresh, session changes and revoked-project clearing. The fixture runs
+stale-save review, chat message/mention/thread/read/group API flows, realtime refresh, session changes
+and revoked-project clearing. The fixture runs
 with Bun. It enrolls disposable accounts in ephemeral server homes; it never uses an existing
 server or real account.
 

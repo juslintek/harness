@@ -32,6 +32,7 @@ var scenarios = new (string Name, Func<Task> Run)[]
 {
     ("stalled-child-times-out-and-is-killed", StalledChildTimesOutAndIsKilled),
     ("origin-validation", OriginValidation),
+    ("chat-path-and-response-contract", ChatApiCheck.Run),
     ("remote-origin-live-backend", RemoteOriginLiveBackend),
     ("redirect-does-not-forward-verification", RedirectDoesNotForwardVerification),
     ("start-health-stop-leaves-no-child", StartHealthStop),

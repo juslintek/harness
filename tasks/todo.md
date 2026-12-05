@@ -15,6 +15,21 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
   concurrent one-winner assertion; local Mac success is diagnostic plumbing evidence, not a
   root-cause fix. Keep that failure open until the new CI run.
 
+## Native Chat integration checkpoint (2026-12-05)
+
+- [x] Integrate the reviewed desktop Chat client and checks through the explicit allowlist. Preserve
+  the primary task capability-read handshake and diagnostics. Core.Check and Desktop.Check builds,
+  both full checks, isolated strict fixture TSC, and Windows x64/Linux x64/Linux arm64 publishes
+  passed. The fixture and exact commands/exits are in `/tmp/harness-native-chat-integration-20261205/`.
+  Chat uses the existing TypeScript backend; Zig message POST remains `501` and native wake execution
+  is absent.
+- [ ] Run the normal hook, commit and make the single authorized push. Then record the new SHA,
+  local/tracking/remote equality, PR #12 draft state, and new CI handles in `tasks/current.md`,
+  `tasks/todo.md`, and `/tmp/harness-resume.md`; do not wait for full CI.
+- [ ] Windows/Linux GUI and installed-package behavior, native browser-auth callbacks, trusted
+  Apple/Windows identities, and full 201-route Zig parity remain unverified. The local signed Android
+  APK is artifact-only; device installation and public release remain open.
+
 ## Latest integration checkpoint (journal and native board, pre-push, 2026-12-05)
 
 - [x] Start clean at `81078f650628772b754dfd526978abaa7a5ba44b`, equal to the remote feature head.

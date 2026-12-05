@@ -180,30 +180,7 @@ public sealed partial class ApiClient
     {
         Segment(orgId);
         Segment(projectId);
-        var origin = new Uri(Origin);
-        var endpoint = new UriBuilder(origin)
-        {
-            Scheme = origin.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
-            Path = "/ws",
-            Query = $"topic={Uri.EscapeDataString($"org:{orgId}")}",
-        }.Uri;
-        using var socket = new ClientWebSocket();
-        socket.Options.SetRequestHeader("Origin", Origin);
-        socket.Options.CollectHttpResponseDetails = true;
-        try
-        {
-            await socket.ConnectAsync(endpoint, realtimeTransport, ct);
-        }
-        catch (WebSocketException error)
-        {
-            if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
-            var status = socket.HttpStatusCode is { } responseStatus ? (int)responseStatus : (int?)null;
-            if (status == 401)
-                throw new ApiException(ApiErrorKind.Unauthorized, "The realtime session was rejected.", status, inner: error);
-            if (status == 403)
-                throw new ApiException(ApiErrorKind.Forbidden, "Realtime access was denied.", status, error: "forbidden", inner: error);
-            throw ApiException.Transport("the realtime connection could not be opened", error);
-        }
+        using var socket = await ConnectOrgSocketAsync(orgId, ct);
 
         yield return null;
         while (socket.State == WebSocketState.Open && !ct.IsCancellationRequested)
@@ -230,25 +207,85 @@ public sealed partial class ApiClient
         }
     }
 
-    readonly record struct TaskRealtimeRead(bool Closed, bool RecheckAccess, string? TaskId);
+    public async IAsyncEnumerable<string?> WatchOrgChatAsync(string orgId, string orgSlug, string? selectedChannelId,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        Segment(orgId);
+        using var socket = await ConnectOrgSocketAsync(orgId, ct);
+        yield return null;
+        while (socket.State == WebSocketState.Open && !ct.IsCancellationRequested)
+        {
+            RealtimeFrame frame;
+            try { frame = await ReadRealtimeFrameAsync(socket, ct); }
+            catch (WebSocketException error) when (!ct.IsCancellationRequested) { throw ApiException.Transport("the realtime connection was lost", error); }
+            if (frame.Closed)
+            {
+                await MeAsync(ct);
+                var orgs = await ListOrgsAsync(ct);
+                if (!orgs.Any(org => org.Id == orgId)) throw new ApiException(ApiErrorKind.Forbidden, "Organisation access ended.", 403, error: "forbidden");
+                var channels = await ListChatChannelsAsync(orgSlug, ct);
+                if (selectedChannelId is not null && !channels.Any(channel => channel.Id == selectedChannelId))
+                    throw new ApiException(ApiErrorKind.Forbidden, "Chat access ended.", 403, error: "forbidden");
+                throw ApiException.Transport("the realtime server closed the connection");
+            }
+            if (!frame.Text) continue;
+            using var document = Parse(frame.Payload);
+            var root = RequireObject(document.RootElement, "chat realtime message");
+            if (root.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "chat" &&
+                root.TryGetProperty("channelId", out var id) && id.ValueKind == JsonValueKind.String)
+                yield return id.GetString();
+        }
+    }
 
-    static async Task<TaskRealtimeRead> ReadTaskRealtimeAsync(ClientWebSocket socket, string projectId, CancellationToken ct)
+    async Task<ClientWebSocket> ConnectOrgSocketAsync(string orgId, CancellationToken ct)
+    {
+        var origin = new Uri(Origin);
+        var endpoint = new UriBuilder(origin)
+        {
+            Scheme = origin.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
+            Path = "/ws",
+            Query = $"topic={Uri.EscapeDataString($"org:{orgId}")}",
+        }.Uri;
+        var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Origin", Origin);
+        socket.Options.CollectHttpResponseDetails = true;
+        try { await socket.ConnectAsync(endpoint, realtimeTransport, ct); return socket; }
+        catch (WebSocketException error)
+        {
+            var status = socket.HttpStatusCode is { } responseStatus ? (int)responseStatus : (int?)null;
+            socket.Dispose();
+            if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+            if (status == 401) throw new ApiException(ApiErrorKind.Unauthorized, "The realtime session was rejected.", status, inner: error);
+            if (status == 403) throw new ApiException(ApiErrorKind.Forbidden, "Realtime access was denied.", status, error: "forbidden", inner: error);
+            throw ApiException.Transport("the realtime connection could not be opened", error);
+        }
+    }
+
+    readonly record struct RealtimeFrame(bool Closed, bool Text, byte[] Payload);
+
+    static async Task<RealtimeFrame> ReadRealtimeFrameAsync(ClientWebSocket socket, CancellationToken ct)
     {
         var buffer = new byte[4096];
         using var message = new MemoryStream();
-        var messageType = WebSocketMessageType.Text;
         WebSocketReceiveResult frame;
         do
         {
             frame = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
-            if (frame.MessageType == WebSocketMessageType.Close)
-                return new TaskRealtimeRead(true, socket.CloseStatus == (WebSocketCloseStatus)4401, null);
-            messageType = frame.MessageType;
+            if (frame.MessageType == WebSocketMessageType.Close) return new RealtimeFrame(true, false, []);
             if (message.Length + frame.Count > 65536) throw new InvalidDataException("The realtime message exceeded 64 KiB.");
             message.Write(buffer, 0, frame.Count);
         } while (!frame.EndOfMessage);
-        if (messageType != WebSocketMessageType.Text) return default;
-        using var document = Parse(message.ToArray());
+        return new RealtimeFrame(false, frame.MessageType == WebSocketMessageType.Text, message.ToArray());
+    }
+
+    readonly record struct TaskRealtimeRead(bool Closed, bool RecheckAccess, string? TaskId);
+
+    static async Task<TaskRealtimeRead> ReadTaskRealtimeAsync(ClientWebSocket socket, string projectId, CancellationToken ct)
+    {
+        var frame = await ReadRealtimeFrameAsync(socket, ct);
+        if (frame.Closed) return new TaskRealtimeRead(true, socket.CloseStatus == (WebSocketCloseStatus)4401, null);
+        if (!frame.Text) return default;
+        using var document = Parse(frame.Payload);
         var root = RequireObject(document.RootElement, "realtime message");
         if (!root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "task")
             return default;

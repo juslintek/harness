@@ -5,6 +5,8 @@ using System.Threading.Channels;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Input;
+using Avalonia.Headless;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Harness.Core;
@@ -83,6 +85,765 @@ static class WorkspaceCheck
             Console.WriteLine("WORKSPACE task inspected");
 
             var api = session.Client!;
+            Wait(() => FindOrNull<ComboBox>(window, "Chat channel") is not null,
+                "the native chat channel picker did not appear for the selected organisation");
+            Wait(() => Find<ComboBox>(window, "Chat channel").Items.OfType<ChatChannel>().Any(),
+                "the native chat channel picker did not load backend channels");
+            var chatWorkspace = Task.Run(() => api.GetWorkspaceAsync(fixture.Ready.GranteeSlug)).GetAwaiter().GetResult();
+            var chatOrg = chatWorkspace.Org;
+            var chatChannels = Task.Run(() => api.ListChatChannelsAsync(chatWorkspace.Org.Slug)).GetAwaiter().GetResult();
+            var orgChannel = chatChannels.Single(channel => channel.Kind == "org");
+            var sharedProjectChannel = chatChannels.Single(channel => channel.ProjectId == fixture.Ready.OwnerProjectId);
+            var candidates = Task.Run(() => api.ListChatMembersAsync(orgChannel.Id)).GetAwaiter().GetResult();
+            Expect(candidates.Length > 0, "chat did not return valid member candidates");
+            var chatMarker = $"native-chat-{Guid.NewGuid():N}";
+            var projectMessage = Task.Run(() => api.PostChatMessageAsync(sharedProjectChannel.Id, $"{chatMarker}-project")).GetAwaiter().GetResult();
+            var nativeChannels = Find<ComboBox>(window, "Chat channel");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == orgChannel.Id, "the native chat channel did not finish loading");
+            var nativeComposer = Find<TextBox>(window, "Message composer");
+            var nativeChatView = window.GetVisualDescendants().OfType<ChatView>().Single();
+            Click(window, "Account");
+            Wait(() => !(bool)typeof(ChatView).GetField("active", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!,
+                "the native chat stayed active after leaving Workspace for Account");
+            fixture.SeedChatHistory(orgChannel.Id, 51, 51);
+            var seededChat = fixture.WaitFor("chat-history-seeded");
+            var accountBoardPost = $"{chatMarker}-account-board";
+            fixture.SendChatPost(orgChannel.Id, accountBoardPost);
+            var accountPost = fixture.WaitFor("chat-peer-posted");
+            Expect(accountPost.GetProperty("status").GetInt32() == 201,
+                "the fixture peer could not post to the organisation channel while Account was open");
+            Click(window, "Workspace");
+            Wait(() => FindOrNull<ComboBox>(window, "Chat channel") is not null,
+                "returning to Workspace did not remount its existing Chat view");
+            Wait(() => (bool)typeof(ChatView).GetField("active", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)! &&
+                ContainsText(window, accountBoardPost) && FindTask(window, fixture.Ready.OwnerTaskTitle) is not null,
+                "returning with a board loaded did not reactivate Chat and load the message posted while Account was open");
+
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded.", "the native project history did not clear the seeded org page");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == orgChannel.Id, "the seeded org history did not reload");
+            var seededRootIds = seededChat.GetProperty("rootIds").EnumerateArray().Select(id => id.GetString()!).ToArray();
+            var seededReplyIds = seededChat.GetProperty("replyIds").EnumerateArray().Select(id => id.GetString()!).ToArray();
+            var expectedRootIds = Task.Run(() => api.ListChatMessagesAsync(orgChannel.Id, limit: 200)).GetAwaiter().GetResult()
+                .Where(message => message.ThreadRootId is null).Select(message => message.Id).ToHashSet(StringComparer.Ordinal);
+            var nativeHistoryField = typeof(ChatView).GetField("history", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var nativeThreadHistoryField = typeof(ChatView).GetField("threadHistory", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var loadedNativeRoots = (ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!;
+            Expect(loadedNativeRoots.Length == 50 && seededRootIds.All(expectedRootIds.Contains),
+                $"the first native history page was not bounded to 50 roots; loaded={loadedNativeRoots.Length}, expected={expectedRootIds.Count}");
+            Click(window, "Earlier");
+            Wait(() => ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Length == expectedRootIds.Count,
+                "the native main pane did not append its earlier page from the oldest loaded root");
+            loadedNativeRoots = (ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!;
+            Expect(loadedNativeRoots.Select(message => message.Id).Distinct(StringComparer.Ordinal).Count() == expectedRootIds.Count &&
+                expectedRootIds.SetEquals(loadedNativeRoots.Select(message => message.Id)),
+                "native main history paging duplicated or omitted a root across tied timestamps");
+            Click(window, "Retry chat");
+            Wait(() => ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Length == expectedRootIds.Count &&
+                Find<TextBlock>(window, "Chat status").Text == "Messages loaded.",
+                "retrying the current channel discarded its already loaded older page");
+
+            var seededThreadRootId = seededRootIds[^1];
+            var seededThreadRoot = Task.Run(() => api.ListChatMessagesAsync(orgChannel.Id, limit: 200)).GetAwaiter().GetResult()
+                .Single(message => message.Id == seededThreadRootId);
+            window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == seededThreadRoot.Body))
+                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == 50,
+                "the native selected thread did not load its first 50 replies");
+            fixture.Send("hold-next-chat-history-response");
+            fixture.WaitFor("armed-chat-history-response");
+            Click(window, "Earlier");
+            var heldEarlierThread = fixture.WaitForPumping("held-chat-history-response", message =>
+                message.GetProperty("path").GetString()!.Contains($"thread={seededThreadRootId}", StringComparison.Ordinal));
+            var realtimeReply = Task.Run(() => api.PostChatMessageAsync(orgChannel.Id, $"{chatMarker}-paging-nudge", seededThreadRootId))
+                .GetAwaiter().GetResult();
+            Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Any(message => message.Id == realtimeReply.Id),
+                "the realtime thread refresh did not show a new reply while an earlier-page response was held");
+            fixture.Send("release-chat-history-response", heldEarlierThread.GetProperty("requestId").GetInt32());
+            fixture.WaitForPumping("released-chat-history-response", message =>
+                message.GetProperty("requestId").GetInt32() == heldEarlierThread.GetProperty("requestId").GetInt32());
+            Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == seededReplyIds.Length + 1,
+                "the held earlier thread page was lost when realtime refreshed the same pane");
+            Wait(() => ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Single(message => message.Id == seededThreadRootId).ReplyCount == seededReplyIds.Length + 1,
+                "the realtime root history did not refresh the reply count while its thread was open");
+            var refreshedRoot = ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Single(message => message.Id == seededThreadRootId);
+            Expect(refreshedRoot.ReplyCount == seededReplyIds.Length + 1,
+                $"the main history kept a stale thread reply count; actual={refreshedRoot.ReplyCount}");
+            Click(window, "Retry chat");
+            Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == seededReplyIds.Length + 1 &&
+                Find<TextBlock>(window, "Chat status").Text == "Messages loaded.",
+                "retrying the current thread discarded its already loaded older page");
+            Click(window, "Close thread");
+            Find<Button>(window, $"Reply ({seededReplyIds.Length + 1})");
+
+            var retainedOrgReply = window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == seededThreadRoot.Body))
+                .Children.OfType<Button>().Single();
+            fixture.HoldNextChatHistoryResponse(sharedProjectChannel.Id);
+            fixture.WaitFor("armed-chat-history-response");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
+            var heldInitialMain = fixture.WaitForPumping("held-chat-history-response", message =>
+                message.GetProperty("path").GetString()!.StartsWith($"/api/channels/{sharedProjectChannel.Id}/messages", StringComparison.Ordinal) &&
+                !message.GetProperty("path").GetString()!.Contains("before=", StringComparison.Ordinal) &&
+                !message.GetProperty("path").GetString()!.Contains("thread=", StringComparison.Ordinal));
+            Expect(((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Length == 0 && !ContainsText(window, seededThreadRoot.Body),
+                "the previous channel rows stayed visible while the next channel history was held");
+            retainedOrgReply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(typeof(ChatView).GetField("threadRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView) is null &&
+                ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == 0,
+                "a retained reply action from the previous channel installed a cross-channel thread");
+
+            var firstPeerReply = $"{chatMarker}-late-main-reply";
+            fixture.SendChatReply(sharedProjectChannel.Id, projectMessage.Id, firstPeerReply);
+            var firstPeerReplyReceipt = fixture.WaitForPumping("chat-peer-posted", message =>
+                message.GetProperty("body").GetString() == firstPeerReply);
+            Expect(firstPeerReplyReceipt.GetProperty("status").GetInt32() == 201,
+                "the peer reply for the held initial main history was not accepted");
+            Wait(() => ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).SingleOrDefault(message => message.Id == projectMessage.Id)?.ReplyCount == 1,
+                "the realtime main refresh did not update the project root reply count while the initial history was held");
+            var selfDuringHeldHistory = $"{chatMarker}-late-main-self";
+            nativeComposer.Text = selfDuringHeldHistory;
+            Click(window, "Send");
+            var selfDuringHeldHistoryReceipt = fixture.WaitForPumping("chat-post-served", message =>
+                message.GetProperty("body").GetString() == selfDuringHeldHistory &&
+                message.GetProperty("channelId").GetString() == sharedProjectChannel.Id);
+            Expect(selfDuringHeldHistoryReceipt.GetProperty("status").GetInt32() == 201,
+                "the self message sent while initial history was held was not accepted");
+            Wait(() => nativeComposer.Text == "" &&
+                ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Any(message => message.Body == selfDuringHeldHistory),
+                "the accepted self message did not finish its draft while initial history was held");
+            fixture.Send("release-chat-history-response", heldInitialMain.GetProperty("requestId").GetInt32());
+            fixture.WaitForPumping("released-chat-history-response", message =>
+                message.GetProperty("requestId").GetInt32() == heldInitialMain.GetProperty("requestId").GetInt32());
+            Wait(() => ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Any(message => message.Id == projectMessage.Id) &&
+                ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Any(message => message.Body == selfDuringHeldHistory) &&
+                ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Single(message => message.Id == projectMessage.Id).ReplyCount == 1 &&
+                nativeComposer.Text == "",
+                "the late initial main snapshot removed newer rows, regressed replyCount, or restored the sent draft");
+
+            var projectRootReply = window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == projectMessage.Body))
+                .Children.OfType<Button>().Single();
+            fixture.HoldNextChatHistoryResponse(sharedProjectChannel.Id);
+            fixture.WaitFor("armed-chat-history-response");
+            projectRootReply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var heldInitialThread = fixture.WaitForPumping("held-chat-history-response", message =>
+                message.GetProperty("path").GetString()!.Contains($"thread={projectMessage.Id}", StringComparison.Ordinal) &&
+                !message.GetProperty("path").GetString()!.Contains("before=", StringComparison.Ordinal));
+            var secondPeerReply = $"{chatMarker}-late-thread-reply";
+            fixture.SendChatReply(sharedProjectChannel.Id, projectMessage.Id, secondPeerReply);
+            var secondPeerReplyReceipt = fixture.WaitForPumping("chat-peer-posted", message =>
+                message.GetProperty("body").GetString() == secondPeerReply);
+            Expect(secondPeerReplyReceipt.GetProperty("status").GetInt32() == 201,
+                "the peer reply for the held initial thread history was not accepted");
+            Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Any(message => message.Body == secondPeerReply) &&
+                ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Single(message => message.Id == projectMessage.Id).ReplyCount == 2,
+                "the realtime thread refresh did not show the new reply and root count while initial thread history was held");
+            fixture.Send("release-chat-history-response", heldInitialThread.GetProperty("requestId").GetInt32());
+            fixture.WaitForPumping("released-chat-history-response", message =>
+                message.GetProperty("requestId").GetInt32() == heldInitialThread.GetProperty("requestId").GetInt32());
+            Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Any(message => message.Body == secondPeerReply) &&
+                ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Single(message => message.Id == projectMessage.Id).ReplyCount == 2,
+                "the late initial thread snapshot removed the new reply or regressed its root reply count");
+            Click(window, "Close thread");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == orgChannel.Id,
+                "the original channel did not reload after the held history checks");
+            retainedOrgReply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(typeof(ChatView).GetField("threadRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView) is null,
+                "an A reply callback captured before A→B→A opened a stale thread after returning to A");
+
+            var currentOrgReply = window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == seededThreadRoot.Body))
+                .Children.OfType<Button>().Single();
+            currentOrgReply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == 50,
+                "the current channel Reply action stopped working after the cross-channel scope change");
+            var previousThreadRoot = seededThreadRoot;
+            var nextThreadRootId = seededRootIds[^2];
+            var nextThreadRoot = ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Single(message => message.Id == nextThreadRootId);
+            var threadPane = (StackPanel)typeof(ChatView).GetField("thread", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!;
+            fixture.Send("hold-next-chat-history-response");
+            fixture.WaitFor("armed-chat-history-response");
+            window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == nextThreadRoot.Body))
+                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var heldThreadSwitch = fixture.WaitForPumping("held-chat-history-response", message =>
+                message.GetProperty("path").GetString()!.Contains($"thread={nextThreadRootId}", StringComparison.Ordinal) &&
+                !message.GetProperty("path").GetString()!.Contains("before=", StringComparison.Ordinal));
+            Expect(!threadPane.Children.OfType<TextBlock>().Any(text => text.Text == $"Thread: {previousThreadRoot.Body}"),
+                "the previous thread remained visible while the newly selected thread history was held");
+            fixture.Send("release-chat-history-response", heldThreadSwitch.GetProperty("requestId").GetInt32());
+            fixture.WaitForPumping("released-chat-history-response", message =>
+                message.GetProperty("requestId").GetInt32() == heldThreadSwitch.GetProperty("requestId").GetInt32());
+            Wait(() => ((ChatMessage?)typeof(ChatView).GetField("threadRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView))?.Id == nextThreadRootId &&
+                ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == nextThreadRoot.ReplyCount,
+                "the new thread did not load after clearing the previous thread pane");
+            Click(window, "Close thread");
+
+            fixture.SeedChatHistory(orgChannel.Id, 1, 100);
+            var staleThreadRootId = fixture.WaitFor("chat-history-seeded").GetProperty("rootIds").EnumerateArray().Single().GetString()!;
+            fixture.SeedChatHistory(orgChannel.Id, 1, 100);
+            var currentThreadRootId = fixture.WaitFor("chat-history-seeded").GetProperty("rootIds").EnumerateArray().Single().GetString()!;
+            Click(window, "Retry chat");
+            Wait(() => ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Any(message => message.Id == currentThreadRootId),
+                "the newly seeded thread roots were not refreshed into the native main pane");
+            var heldStaleThreadPage = default(JsonElement);
+            foreach (var rootId in new[] { staleThreadRootId, currentThreadRootId })
+            {
+                var rootMessage = ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Single(message => message.Id == rootId);
+                window.GetVisualDescendants().OfType<StackPanel>()
+                    .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == rootMessage.Body))
+                    .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == 50,
+                    $"the thread {rootId} did not load its first history page");
+                if (rootId == staleThreadRootId)
+                {
+                    fixture.Send("fail-next-chat-history-response");
+                    fixture.WaitFor("chat-history-failure-armed");
+                    fixture.Send("hold-next-chat-history-response");
+                    fixture.WaitFor("armed-chat-history-response");
+                    Click(window, "Earlier");
+                    heldStaleThreadPage = fixture.WaitForPumping("held-chat-history-response", message =>
+                        message.GetProperty("path").GetString()!.Contains($"thread={staleThreadRootId}", StringComparison.Ordinal));
+                    Expect(heldStaleThreadPage.GetProperty("status").GetInt32() == 404,
+                        "the stale thread fixture did not hold the expected 404 response");
+                    Click(window, "Close thread");
+                }
+                else
+                {
+                    fixture.Send("hold-next-chat-history-response");
+                    fixture.WaitFor("armed-chat-history-response");
+                    Click(window, "Earlier");
+                    var heldCurrentThreadPage = fixture.WaitForPumping("held-chat-history-response", message =>
+                        message.GetProperty("path").GetString()!.Contains($"thread={currentThreadRootId}", StringComparison.Ordinal));
+                    fixture.Send("release-chat-history-response", heldStaleThreadPage.GetProperty("requestId").GetInt32());
+                    fixture.WaitForPumping("released-chat-history-response", message =>
+                        message.GetProperty("requestId").GetInt32() == heldStaleThreadPage.GetProperty("requestId").GetInt32());
+                    Expect(((ChatMessage?)typeof(ChatView).GetField("threadRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView))?.Id == currentThreadRootId &&
+                        (bool)typeof(ChatView).GetField("loadingEarlierThread", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!,
+                        "a stale 404 from an earlier thread cleared the current thread or its in-flight earlier-page state");
+                    fixture.Send("release-chat-history-response", heldCurrentThreadPage.GetProperty("requestId").GetInt32());
+                    fixture.WaitForPumping("released-chat-history-response", message =>
+                        message.GetProperty("requestId").GetInt32() == heldCurrentThreadPage.GetProperty("requestId").GetInt32());
+                    Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == 100,
+                        "the current thread earlier page did not complete after the stale response");
+                    Click(window, "Close thread");
+                }
+            }
+
+            var otherThreadRootId = seededRootIds[^2];
+            var otherThreadRoot = ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Single(message => message.Id == otherThreadRootId);
+            fixture.Send("hold-next-chat-history-response");
+            fixture.WaitFor("armed-chat-history-response");
+            window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == otherThreadRoot.Body))
+                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var heldOldThread = fixture.WaitForPumping("held-chat-history-response", message =>
+                message.GetProperty("path").GetString()!.Contains($"thread={otherThreadRootId}", StringComparison.Ordinal));
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == sharedProjectChannel.Id, "the native channel did not change while an old thread response was held");
+            fixture.Send("release-chat-history-response", heldOldThread.GetProperty("requestId").GetInt32());
+            fixture.WaitForPumping("released-chat-history-response", message =>
+                message.GetProperty("requestId").GetInt32() == heldOldThread.GetProperty("requestId").GetInt32());
+            Expect(((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == 0 &&
+                ((nativeChannels.SelectedItem as ChatChannel)?.Id == sharedProjectChannel.Id),
+                "a stale thread response from the previous channel changed the selected native scope");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded.", "the org channel did not reload after the stale thread check");
+
+            var reactivatedThreadRoot = Task.Run(() => api.PostChatMessageAsync(orgChannel.Id, $"{chatMarker}-reactivated-thread-root"))
+                .GetAwaiter().GetResult();
+            Wait(() => ContainsText(window, reactivatedThreadRoot.Body), "the native chat did not render the thread root");
+            window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == reactivatedThreadRoot.Body))
+                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => ContainsText(window, $"Thread: {reactivatedThreadRoot.Body}"), "the native thread pane did not open before deactivation");
+            Click(window, "Account");
+            var reactivatedReplyBody = $"{chatMarker}-thread-reply";
+            fixture.SendChatReply(orgChannel.Id, reactivatedThreadRoot.Id, reactivatedReplyBody);
+            accountPost = fixture.WaitFor("chat-peer-posted");
+            Expect(accountPost.GetProperty("status").GetInt32() == 201,
+                "the fixture peer could not add a reply while the selected thread was inactive");
+            Click(window, "Workspace");
+            Wait(() => ContainsText(window, reactivatedReplyBody),
+                "returning to Workspace did not refresh the retained thread after Account was open");
+            Click(window, "Close thread");
+            Expect(typeof(ChatView).GetField("threadRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView) is null &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == orgChannel.Id,
+                "the reactivation check did not leave the original channel in parent-history mode");
+            Console.WriteLine("WORKSPACE chat activation with board and retained thread passed");
+
+            projects = Find<ComboBox>(window, "Project");
+            projects.SelectedItem = null;
+            Wait(() => window.GetVisualDescendants().OfType<BoardView>().SingleOrDefault() is null,
+                "the board did not close before the no-board Chat activation check");
+            Click(window, "Account");
+            var accountNoBoardPost = $"{chatMarker}-account-no-board";
+            fixture.SendChatPost(orgChannel.Id, accountNoBoardPost);
+            accountPost = fixture.WaitFor("chat-peer-posted");
+            Expect(accountPost.GetProperty("status").GetInt32() == 201,
+                "the fixture peer could not post while Workspace had no board");
+            Click(window, "Workspace");
+            Wait(() => FindOrNull<ComboBox>(window, "Chat channel") is not null &&
+                ContainsText(window, accountNoBoardPost),
+                "returning without a board did not reactivate Chat and load the message posted while Account was open");
+            Console.WriteLine("WORKSPACE chat activation without board passed");
+            projects = Find<ComboBox>(window, "Project");
+            SelectProject(projects, ownerProject.Id);
+            Wait(() => FindTask(window, fixture.Ready.OwnerTaskTitle) is not null && projects.IsEnabled,
+                "the board did not recover after the no-board Chat activation check");
+            nativeChannels = Find<ComboBox>(window, "Chat channel");
+            nativeComposer = Find<TextBox>(window, "Message composer");
+            nativeComposer.Text = "shift";
+            Expect(nativeComposer.Focus() && nativeComposer.IsFocused, "the native chat composer could not receive keyboard focus");
+            Expect(nativeComposer.Text == "shift", "the native chat composer did not retain typed text");
+            HeadlessWindowExtensions.KeyPress(window, Key.Enter, RawInputModifiers.Shift, PhysicalKey.Enter, null);
+            HeadlessWindowExtensions.KeyRelease(window, Key.Enter, RawInputModifiers.Shift, PhysicalKey.Enter, null);
+            Expect(nativeComposer.Text?.Contains('\n') == true || nativeComposer.Text?.Contains('\r') == true,
+                $"Shift+Enter did not insert a newline in the native composer: text={nativeComposer.Text?.Replace("\r", "<CR>").Replace("\n", "<LF>")}, status={Find<TextBlock>(window, "Chat status").Text}, selected={(nativeChannels.SelectedItem as ChatChannel)?.Id}");
+            nativeComposer.Text = $"{chatMarker}-keyboard";
+            HeadlessWindowExtensions.KeyPress(window, Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            HeadlessWindowExtensions.KeyRelease(window, Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            using var keyboardDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            Task<ChatMessage[]>? keyboardHistory = null;
+            Wait(() =>
+            {
+                keyboardHistory ??= api.ListChatMessagesAsync(orgChannel.Id, ct: keyboardDeadline.Token);
+                if (!keyboardHistory.IsCompleted) return false;
+                var count = keyboardHistory.GetAwaiter().GetResult().Count(message => message.Body == $"{chatMarker}-keyboard");
+                Expect(count <= 1, "Enter posted more than once through the native composer");
+                keyboardHistory = null;
+                return count == 1 && string.IsNullOrEmpty(nativeComposer.Text);
+            }, "Enter did not post exactly once and clear the native composer");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded.", "the native org chat did not finish loading before the held-send check");
+            fixture.Send("hold-next-chat-response");
+            fixture.WaitFor("armed-chat-response");
+            var heldChatBody = $"{chatMarker}-held";
+            nativeComposer.Text = heldChatBody;
+            Click(window, "Send");
+            var heldChat = fixture.WaitForPumping("held-chat-response");
+            Expect(heldChat.GetProperty("channelId").GetString() == orgChannel.Id && heldChat.GetProperty("threadRootId").ValueKind == JsonValueKind.Null,
+                "the held native send was not committed to the selected org channel");
+            Expect(Task.Run(() => api.ListChatMessagesAsync(orgChannel.Id)).GetAwaiter().GetResult().Count(message => message.Body == heldChatBody) == 1,
+                "the held native send was not committed exactly once before its response was released");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == sharedProjectChannel.Id,
+                "the native chat did not change channels while the accepted response was held");
+            nativeComposer.Text = $"{chatMarker}-project-draft";
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == orgChannel.Id && nativeComposer.Text == heldChatBody,
+                "the native org draft did not return while the accepted response was held");
+            fixture.Send("release-chat-response");
+            fixture.WaitForPumping("released-chat-response");
+            var sendingScopes = (HashSet<(string ChannelId, string? ThreadId)>)typeof(ChatView)
+                .GetField("sending", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!;
+            Wait(() => nativeComposer.Text == "" && sendingScopes.Count == 0,
+                $"the accepted native send did not clear its unchanged draft after returning to the channel; status={Find<TextBlock>(window, "Chat status").Text}, draft={nativeComposer.Text}, selected={(nativeChannels.SelectedItem as ChatChannel)?.Id}");
+            Expect(Task.Run(() => api.ListChatMessagesAsync(orgChannel.Id)).GetAwaiter().GetResult().Count(message => message.Body == heldChatBody) == 1,
+                "the accepted native send did not remain exactly once after response completion");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." && nativeComposer.Text == $"{chatMarker}-project-draft",
+                "the native project draft was lost when the other channel's accepted send completed");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." && nativeComposer.Text == "",
+                "the native org draft was not cleared after the accepted send completed");
+
+            fixture.Send("hold-next-chat-response");
+            fixture.WaitFor("armed-chat-response");
+            var newerSameChatBody = $"{chatMarker}-same-text";
+            nativeComposer.Text = newerSameChatBody;
+            Click(window, "Send");
+            heldChat = fixture.WaitForPumping("held-chat-response");
+            Expect(heldChat.GetProperty("channelId").GetString() == orgChannel.Id, "the second held native send targeted a different channel");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded.", "the native project channel did not load for the ABA draft check");
+            nativeComposer.Text = $"{chatMarker}-temporary";
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." && nativeComposer.Text == newerSameChatBody,
+                "the submitted native draft did not return for the ABA draft check");
+            nativeComposer.Text = $"{chatMarker}-temporary";
+            Dispatcher.UIThread.RunJobs();
+            nativeComposer.Text = newerSameChatBody;
+            HeadlessWindowExtensions.KeyPress(window, Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            HeadlessWindowExtensions.KeyRelease(window, Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            Expect(Task.Run(() => api.ListChatMessagesAsync(orgChannel.Id)).GetAwaiter().GetResult().Count(message => message.Body == newerSameChatBody) == 1,
+                "a second Enter posted again while the native message response was held");
+            fixture.Send("release-chat-response");
+            fixture.WaitForPumping("released-chat-response");
+            try
+            {
+                Wait(() => nativeComposer.Text == newerSameChatBody && sendingScopes.Count == 0,
+                    "the newer identical native draft was cleared by completion of its earlier submission");
+            }
+            catch (TimeoutException error)
+            {
+                throw new TimeoutException($"{error.Message}; status={Find<TextBlock>(window, "Chat status").Text}, draft={nativeComposer.Text}, sending={sendingScopes.Count}", error);
+            }
+            fixture.Send("hold-next-chat-response");
+            fixture.WaitFor("armed-chat-response");
+            var heldMetadataPostBody = $"{chatMarker}-held-metadata-post";
+            nativeComposer.Text = heldMetadataPostBody;
+            Click(window, "Send");
+            var heldMetadataPost = fixture.WaitForPumping("held-chat-response");
+            var heldMetadataPostId = heldMetadataPost.GetProperty("id").GetString()!;
+            Expect(heldMetadataPost.GetProperty("channelId").GetString() == orgChannel.Id,
+                "the metadata ordering message was committed to another channel");
+            var heldMetadataDraft = $"{chatMarker}-newer-metadata-draft";
+            nativeComposer.Text = heldMetadataDraft;
+            var metadataPeerReplyBody = $"{chatMarker}-metadata-peer-reply";
+            fixture.HoldNextChatHistoryResponse(orgChannel.Id);
+            fixture.SendChatReply(orgChannel.Id, heldMetadataPostId, metadataPeerReplyBody);
+            var metadataPeerReplyReceipt = fixture.WaitForPumping("chat-peer-posted", message =>
+                message.GetProperty("body").GetString() == metadataPeerReplyBody);
+            Expect(metadataPeerReplyReceipt.GetProperty("status").GetInt32() == 201,
+                "the peer reply for the held native message was not accepted");
+            var heldMetadataHistory = fixture.WaitForPumping("held-chat-history-response", message =>
+                message.GetProperty("path").GetString()!.StartsWith($"/api/channels/{orgChannel.Id}/messages", StringComparison.Ordinal) &&
+                !message.GetProperty("path").GetString()!.Contains("before=", StringComparison.Ordinal) &&
+                !message.GetProperty("path").GetString()!.Contains("thread=", StringComparison.Ordinal));
+            fixture.Send("release-chat-response");
+            fixture.WaitForPumping("released-chat-response");
+            Wait(() => nativeComposer.Text == heldMetadataDraft && sendingScopes.Count == 0,
+                "the held POST did not preserve the newer draft before its newer history read returned");
+            fixture.Send("release-chat-history-response", heldMetadataHistory.GetProperty("requestId").GetInt32());
+            fixture.WaitForPumping("released-chat-history-response", message =>
+                message.GetProperty("requestId").GetInt32() == heldMetadataHistory.GetProperty("requestId").GetInt32());
+            Wait(() => ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).SingleOrDefault(message => message.Id == heldMetadataPostId)?.ReplyCount == 1,
+                "a POST response arrival blocked the newer GET metadata for its committed message");
+            Expect(((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Any(message => message.Body == heldMetadataPostBody) &&
+                nativeComposer.Text == heldMetadataDraft,
+                "the newer history snapshot removed the posted row or changed the newer draft");
+            var threadRootBody = $"{chatMarker}-thread-root";
+            var threadRootMessage = Task.Run(() => api.PostChatMessageAsync(orgChannel.Id, threadRootBody)).GetAwaiter().GetResult();
+            Wait(() => ContainsText(window, threadRootBody), "the native parent history did not show the thread root");
+            nativeComposer.Text = $"{chatMarker}-parent-draft";
+            window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == threadRootBody))
+                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => ContainsText(window, $"Thread: {threadRootBody}"), "the native thread pane did not open for the selected root");
+            var selectedNativeThreadRoot = (ChatMessage?)typeof(ChatView)
+                .GetField("threadRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView);
+            Expect(selectedNativeThreadRoot?.Id == threadRootMessage.Id,
+                $"the native composer thread scope changed after opening the selected root; expected={threadRootMessage.Id}, actual={selectedNativeThreadRoot?.Id}");
+            var threadReplyBody = $"{chatMarker}-held-reply";
+            fixture.Send("hold-next-chat-response");
+            fixture.WaitFor("armed-chat-response");
+            nativeComposer.Text = threadReplyBody;
+            Click(window, "Send");
+            selectedNativeThreadRoot = (ChatMessage?)typeof(ChatView)
+                .GetField("threadRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView);
+            Expect(selectedNativeThreadRoot?.Id == threadRootMessage.Id,
+                $"the native composer thread scope changed before send; expected={threadRootMessage.Id}, actual={selectedNativeThreadRoot?.Id}");
+            heldChat = fixture.WaitForPumping("held-chat-response");
+            Expect(heldChat.GetProperty("body").GetString() == threadReplyBody,
+                $"the held response belonged to another send; expected={threadReplyBody}, actual={heldChat.GetProperty("body")}");
+            Expect(heldChat.GetProperty("channelId").GetString() == orgChannel.Id &&
+                heldChat.GetProperty("threadRootId").GetString() == threadRootMessage.Id,
+                $"the held native reply was not committed to its selected thread; expected={threadRootMessage.Id}, actual={heldChat.GetProperty("threadRootId")}, channel={heldChat.GetProperty("channelId")}");
+            Click(window, "Close thread");
+            Expect(nativeComposer.Text == $"{chatMarker}-parent-draft", "closing the native thread lost the parent draft");
+            fixture.Send("release-chat-response");
+            fixture.WaitForPumping("released-chat-response");
+            window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == threadRootBody))
+                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => ContainsText(window, threadReplyBody) && nativeComposer.Text == "",
+                "the accepted native reply was inserted into the parent composer or remained ready to resend after closing its thread");
+
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == sharedProjectChannel.Id && sendingScopes.Count == 0,
+                "the native shared project chat did not load before the read-only send check");
+            fixture.Send("make-grantee-readonly");
+            fixture.WaitFor("make-grantee-readonly");
+            var refusedNativeChatBody = $"{chatMarker}-read-only";
+            nativeComposer.Text = refusedNativeChatBody;
+            Click(window, "Send");
+            var refusedNativeChat = fixture.WaitForPumping("chat-post-served", message =>
+                message.GetProperty("body").GetString() == refusedNativeChatBody &&
+                message.GetProperty("channelId").GetString() == sharedProjectChannel.Id);
+            Expect(refusedNativeChat.GetProperty("status").GetInt32() == 403 &&
+                refusedNativeChat.GetProperty("error").GetString() == "forbidden",
+                $"the native chat POST did not return the server's 403 refusal; status={refusedNativeChat.GetProperty("status")}, error={refusedNativeChat.GetProperty("error")}");
+            Wait(() => sendingScopes.Count == 0, "the native chat did not finish its server-refused send");
+            Expect(Find<TextBlock>(window, "Chat status").Text == "You do not have permission to send messages in this channel.",
+                $"the native chat did not show the server's 403 status; status={Find<TextBlock>(window, "Chat status").Text}");
+            Expect(nativeComposer.Text == refusedNativeChatBody && ContainsText(window, projectMessage.Body),
+                "a native chat 403 discarded the unsent draft or authorized history");
+            fixture.Send("restore-grantee-write");
+            fixture.WaitFor("restore-grantee-write");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == orgChannel.Id,
+                "the native org channel did not return after the read-only send check");
+
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == sharedProjectChannel.Id,
+                "the native project channel did not load before the grant-revocation check");
+            nativeComposer.Text = $"{chatMarker}-revoked-draft";
+            fixture.Send("revoke-grantee-project");
+            fixture.WaitFor("grantee-project-revoked");
+            var deniedChatRead = false;
+            try { Task.Run(() => api.ListChatMessagesAsync(sharedProjectChannel.Id)).GetAwaiter().GetResult(); }
+            catch (ApiException error) when (error.Status == 404) { deniedChatRead = true; }
+            Expect(deniedChatRead, "the real chat history GET did not deny a revoked project grant");
+            Click(window, "Retry chat");
+            var accessLostChat = window.GetVisualDescendants().OfType<ChatView>().Single();
+            Wait(() => Find<TextBox>(window, "Message composer").Text == "" &&
+                !ContainsText(window, projectMessage.Body) &&
+                typeof(ChatView).GetField("selectedChannel", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(accessLostChat) is null,
+                "the native chat retained protected history, selection, or draft after its real history GET returned 404");
+            Expect(((ChatMember[])typeof(ChatView).GetField("members", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(accessLostChat)!).Length == 0 &&
+                ((ChatMessage[])typeof(ChatView).GetField("history", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(accessLostChat)!).Length == 0,
+                "the denied native chat selection retained members or cached messages");
+            fixture.Send("chat-post-count");
+            var beforeClearedSend = fixture.WaitFor("chat-post-count").GetProperty("count").GetInt32();
+            Find<TextBox>(window, "Message composer").Text = "No channel means no send";
+            Click(window, "Send");
+            fixture.Send("chat-post-count");
+            Expect(fixture.WaitFor("chat-post-count").GetProperty("count").GetInt32() == beforeClearedSend,
+                "the native Send action issued a POST after access loss cleared its selected channel");
+            Console.WriteLine("WORKSPACE chat GET 404 cleared its scope and actions");
+            fixture.Send("restore-grantee-project");
+            fixture.WaitFor("grantee-project-restored");
+            var currentWorkspaceView = window.GetVisualDescendants().OfType<WorkspaceView>().Single();
+            var projectReload = (Task)typeof(WorkspaceView).GetMethod("LoadProjectsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(currentWorkspaceView, [fixture.Ready.GranteeSlug, true])!;
+            PumpUntilCompleted(projectReload);
+            Wait(() => ProjectItems(projects).Any(project => project.Id == ownerProject.Id),
+                "the restored grant did not return to the native project picker");
+            Click(window, "Retry chat");
+            Wait(() => Find<ComboBox>(window, "Chat channel").Items.OfType<ChatChannel>().Any(channel => channel.Id == sharedProjectChannel.Id),
+                "the restored grant did not return to the native chat channel picker");
+            nativeChannels = Find<ComboBox>(window, "Chat channel");
+            nativeComposer = Find<TextBox>(window, "Message composer");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded.",
+                "the native project channel did not recover after the grant was restored");
+
+            var groupChannel = Task.Run(() => api.CreateChatGroupAsync(chatWorkspace.Org.Slug, $"{chatMarker}-fallback-group", []))
+                .GetAwaiter().GetResult();
+            nativeChannels.SelectedItem = null;
+            Click(window, "Retry chat");
+            Wait(() => nativeChannels.Items.OfType<ChatChannel>().Any(channel => channel.Id == groupChannel.Id),
+                "the newly created private group did not appear after a native channel refresh");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == groupChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == groupChannel.Id,
+                "the native private group did not load before membership removal");
+            var groupRoot = Task.Run(() => api.PostChatMessageAsync(groupChannel.Id, $"{chatMarker}-fallback-root"))
+                .GetAwaiter().GetResult();
+            var groupReply = Task.Run(() => api.PostChatMessageAsync(groupChannel.Id, $"{chatMarker}-fallback-reply", groupRoot.Id))
+                .GetAwaiter().GetResult();
+            Wait(() => ContainsText(window, groupRoot.Body), "the private group history did not render its real root message");
+            window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == groupRoot.Body))
+                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => ContainsText(window, groupReply.Body) && ContainsText(window, $"Thread: {groupRoot.Body}"),
+                "the private group thread did not load before membership removal");
+            nativeComposer.Text = $"{chatMarker}-fallback-draft";
+            var groupMemberId = Task.Run(() => api.ListChatMembersAsync(groupChannel.Id)).GetAwaiter().GetResult()
+                .Single(member => member.Id == (string)typeof(ChatView).GetField("ownMemberId", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!).Id;
+            var groupHistoryBeforeRemoval = Task.Run(() => api.ListChatMessagesAsync(groupChannel.Id, threadRootId: groupRoot.Id))
+                .GetAwaiter().GetResult();
+            Expect(groupHistoryBeforeRemoval.Any(message => message.Id == groupReply.Id),
+                "the real group thread history did not contain its seeded reply before revocation");
+            var socketReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var socketSawOrgMessage = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var orgSocketWatch = Task.Run(async () =>
+            {
+                using var watcherLifetime = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+                await using var watcher = api.WatchOrgChatAsync(chatOrg.Id, chatWorkspace.Org.Slug, orgChannel.Id,
+                    watcherLifetime.Token).GetAsyncEnumerator();
+                Expect(await watcher.MoveNextAsync() && watcher.Current is null,
+                    "the independent org socket did not establish before group membership removal");
+                socketReady.TrySetResult();
+                while (await watcher.MoveNextAsync())
+                    if (watcher.Current == orgChannel.Id)
+                    {
+                        socketSawOrgMessage.TrySetResult(watcher.Current);
+                        return;
+                    }
+            });
+            socketReady.Task.GetAwaiter().GetResult();
+            fixture.Send("chat-channel-read-count");
+            var channelReadCount = fixture.WaitFor("chat-channel-read-count").GetProperty("count").GetInt32();
+            fixture.RemoveChatGroupMember(groupChannel.Id, groupMemberId);
+            var removedGroupMember = fixture.WaitFor("chat-group-member-removed");
+            Expect(removedGroupMember.GetProperty("channelId").GetString() == groupChannel.Id &&
+                removedGroupMember.GetProperty("memberId").GetString() == groupMemberId,
+                "the fixture did not remove the selected actor's real private-group membership");
+            var groupHistoryDenied = false;
+            try { Task.Run(() => api.ListChatMessagesAsync(groupChannel.Id, threadRootId: groupRoot.Id)).GetAwaiter().GetResult(); }
+            catch (ApiException error) when (error.Status == 404) { groupHistoryDenied = true; }
+            Expect(groupHistoryDenied, "the real private-group history GET did not return 404 after membership removal");
+            var chatViewBeforeFallback = window.GetVisualDescendants().OfType<ChatView>().Single();
+            WaitForFallback(() => nativeComposer.Text == "" &&
+                (nativeChannels.SelectedItem as ChatChannel) is null &&
+                !nativeChannels.Items.OfType<ChatChannel>().Any(channel => channel.Id == groupChannel.Id) &&
+                typeof(ChatView).GetField("selectedChannel", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chatViewBeforeFallback) is null &&
+                typeof(ChatView).GetField("threadRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chatViewBeforeFallback) is null &&
+                ((ChatMember[])typeof(ChatView).GetField("members", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chatViewBeforeFallback)!).Length == 0 &&
+                ((ChatMessage[])typeof(ChatView).GetField("history", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chatViewBeforeFallback)!).Length == 0 &&
+                ((ChatMessage[])typeof(ChatView).GetField("threadHistory", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chatViewBeforeFallback)!).Length == 0,
+                "the real periodic Chat fallback did not clear the inaccessible group, its thread, member cache, and draft");
+            var periodicChannelRefresh = fixture.WaitForPumping("chat-channel-list-served", read =>
+                read.GetProperty("readId").GetInt32() > channelReadCount &&
+                read.GetProperty("path").GetString() == $"/api/orgs/{chatWorkspace.Org.Slug}/channels");
+            Expect(periodicChannelRefresh.GetProperty("status").GetInt32() == 200,
+                "the Chat fallback channel-list request did not succeed after private membership removal");
+            fixture.Send("chat-post-count");
+            var postCountBeforeStaleGroupSend = fixture.WaitFor("chat-post-count").GetProperty("count").GetInt32();
+            nativeComposer.Text = "stale group draft";
+            Click(window, "Send");
+            fixture.Send("chat-post-count");
+            Expect(fixture.WaitFor("chat-post-count").GetProperty("count").GetInt32() == postCountBeforeStaleGroupSend,
+                "the native Send action posted through a revoked private-group selection");
+            var orgSocketMessage = Task.Run(() => api.PostChatMessageAsync(orgChannel.Id, $"{chatMarker}-org-socket-survived"))
+                .GetAwaiter().GetResult();
+            Expect(orgSocketMessage.ChannelId == orgChannel.Id && socketSawOrgMessage.Task.Wait(TimeSpan.FromSeconds(10)),
+                "the actual org WebSocket did not receive an org-channel event across private-group fallback");
+            orgSocketWatch.GetAwaiter().GetResult();
+            Console.WriteLine("WORKSPACE private chat membership fallback preserved the org socket");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == orgChannel.Id,
+                "the native org channel did not recover after the private-group fallback check");
+
+            Task.Run(async () =>
+            {
+                using var chatWatchTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await using var chatWatch = api.WatchOrgChatAsync(chatOrg.Id, chatWorkspace.Org.Slug, orgChannel.Id,
+                    chatWatchTimeout.Token).GetAsyncEnumerator();
+                Expect(await chatWatch.MoveNextAsync() && chatWatch.Current is null,
+                    "chat realtime did not establish its org subscription");
+                var realtimeMessage = await api.PostChatMessageAsync(orgChannel.Id, $"{chatMarker}-realtime");
+                var received = false;
+                while (await chatWatch.MoveNextAsync())
+                {
+                    if (chatWatch.Current == orgChannel.Id) { received = true; break; }
+                }
+                Expect(received && realtimeMessage.ChannelId == orgChannel.Id, "the chat realtime subscription missed a message event");
+            }).GetAwaiter().GetResult();
+            var posted = Task.Run(() => api.PostChatMessageAsync(orgChannel.Id, $"{chatMarker} @{candidates[0].Handle}")).GetAwaiter().GetResult();
+            Expect(posted.ChannelId == orgChannel.Id && posted.Mentions.Contains(candidates[0].Id),
+                "chat message or server-resolved mention did not round-trip");
+            var reply = Task.Run(() => api.PostChatMessageAsync(orgChannel.Id, $"{chatMarker}-reply", posted.Id)).GetAwaiter().GetResult();
+            Expect(reply.ThreadRootId == posted.Id, "chat thread reply was not attached to its root");
+            var replies = Task.Run(() => api.ListChatMessagesAsync(orgChannel.Id, threadRootId: posted.Id)).GetAwaiter().GetResult();
+            Expect(replies.Any(message => message.Id == reply.Id), "chat thread history did not return the posted reply");
+            var older = Task.Run(() => api.ListChatMessagesAsync(orgChannel.Id,
+                $"{posted.CreatedAt}:{posted.Id}")).GetAwaiter().GetResult();
+            Expect(older.All(message => message.Id != posted.Id), "chat history cursor repeated its boundary message");
+            Task.Run(() => api.MarkChatReadAsync(orgChannel.Id)).GetAwaiter().GetResult();
+            Expect(Task.Run(() => api.ListChatChannelsAsync(chatWorkspace.Org.Slug)).GetAwaiter().GetResult()
+                .Single(channel => channel.Id == orgChannel.Id).Unread == 0, "mark-read did not clear the channel unread count");
+            var group = Task.Run(() => api.CreateChatGroupAsync(chatWorkspace.Org.Slug, $"{chatMarker}-group", [])).GetAwaiter().GetResult();
+            Expect(group.Kind == "group" && group.Name == $"{chatMarker}-group", "the group endpoint did not create the requested group");
+            var sharedMembers = Task.Run(() => api.ListChatMembersAsync(sharedProjectChannel.Id)).GetAwaiter().GetResult();
+            var ownMemberId = (string)typeof(ChatView).GetField("ownMemberId", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!;
+            var ownRoster = Task.Run(() => api.ListChatMembersAsync(orgChannel.Id)).GetAwaiter().GetResult();
+            var otherOrgMember = sharedMembers.FirstOrDefault(member => ownRoster.All(own => own.Id != member.Id));
+            Expect(otherOrgMember is not null, "the project channel did not expose a member outside the owning organisation roster");
+            var ownMember = ownRoster.Single(member => member.Id == ownMemberId);
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (nativeChannels.SelectedItem as ChatChannel)?.Id == orgChannel.Id,
+                "the org channel did not load before the held member-roster race");
+            fixture.Send("hold-next-chat-members-response");
+            Click(window, "Mention");
+            var heldMemberRead = fixture.WaitForPumping("held-chat-members-response",
+                message => message.GetProperty("path").GetString() == $"/api/channels/{orgChannel.Id}/members");
+            var heldMemberReadId = heldMemberRead.GetProperty("requestId").GetInt32();
+            var changedDisplayName = $"{chatMarker}-fresh-roster";
+            fixture.SetChatMemberDisplayName(ownMemberId, changedDisplayName);
+            Expect(fixture.WaitFor("chat-member-display-name-set").GetProperty("displayName").GetString() == changedDisplayName,
+                "the fixture did not change the live member name while the older roster response was held");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
+            var projectRosterRead = fixture.WaitForPumping("chat-members-read-served", read =>
+                read.GetProperty("path").GetString() == $"/api/channels/{sharedProjectChannel.Id}/members" &&
+                read.GetProperty("requestId").GetInt32() > heldMemberReadId &&
+                read.GetProperty("status").GetInt32() == 200);
+            Expect(projectRosterRead.GetProperty("requestId").GetInt32() > heldMemberReadId,
+                "the project member GET did not follow the held org roster read");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            var latestOrgRosterRead = fixture.WaitForPumping("chat-members-read-served", read =>
+                read.GetProperty("path").GetString() == $"/api/channels/{orgChannel.Id}/members" &&
+                read.GetProperty("requestId").GetInt32() > projectRosterRead.GetProperty("requestId").GetInt32() &&
+                read.GetProperty("status").GetInt32() == 200);
+            Expect(latestOrgRosterRead.GetProperty("requestId").GetInt32() > projectRosterRead.GetProperty("requestId").GetInt32(),
+                "the final A roster read did not follow the intervening B scope");
+            Wait(() => ((ChatMember[])typeof(ChatView).GetField("members", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!)
+                .Any(member => member.Id == ownMemberId && member.DisplayName == changedDisplayName),
+                "the newest org roster did not update its member snapshot");
+            fixture.Send("release-chat-members-response", heldMemberReadId);
+            fixture.WaitForPumping("released-chat-members-response", message => message.GetProperty("requestId").GetInt32() == heldMemberReadId);
+            Expect(((ChatMember[])typeof(ChatView).GetField("members", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!)
+                .Any(member => member.Id == ownMemberId && member.DisplayName == changedDisplayName),
+                "the older A response overwrote the latest same-channel roster after A-to-B-to-A");
+            fixture.SetChatMemberDisplayName(ownMemberId, ownMember.DisplayName);
+            fixture.WaitFor("chat-member-display-name-set");
+            Click(window, "New direct message");
+            var chatMemberPickers = (HashSet<Window>)typeof(ChatView).GetField("memberPickers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!;
+            Wait(() => chatMemberPickers.Count == 1, "the native direct-message member picker did not open");
+            var directMessagePicker = chatMemberPickers.Single();
+            var directMessageChoices = directMessagePicker.GetVisualDescendants().OfType<ComboBox>().Single()
+                .Items.OfType<ChatMember>().ToArray();
+            Expect(directMessageChoices.Select(member => member.Id).ToHashSet().SetEquals(ownRoster.Where(member => member.Id != ownMemberId).Select(member => member.Id)) &&
+                directMessageChoices.All(member => member.Id != otherOrgMember!.Id),
+                $"the native direct-message picker used project members instead of its owning organisation roster; " +
+                $"actual=[{string.Join(",", directMessageChoices.Select(member => member.Id))}], " +
+                $"own=[{string.Join(",", ownRoster.Where(member => member.Id != ownMemberId).Select(member => member.Id))}], external={otherOrgMember!.Id}");
+            directMessagePicker.Close();
+            Wait(() => chatMemberPickers.Count == 0, "the closed direct-message picker remained in the native Chat view");
+            Click(window, "New group");
+            var chatDialogs = (HashSet<Window>)typeof(ChatView).GetField("dialogs", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!;
+            Wait(() => chatDialogs.Any(dialog => dialog.Title == "Group name"), "the native group-name prompt did not open");
+            var groupNamePrompt = chatDialogs.Single(dialog => dialog.Title == "Group name");
+            groupNamePrompt.GetVisualDescendants().OfType<TextBox>().Single().Text = $"{chatMarker}-picker-scope";
+            groupNamePrompt.GetVisualDescendants().OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => chatMemberPickers.Count == 1, "the native group member picker did not open after its name prompt");
+            var groupMemberPicker = chatMemberPickers.Single();
+            var groupMemberChoices = groupMemberPicker.GetVisualDescendants().OfType<ListBox>().Single()
+                .Items.OfType<ChatMember>().ToArray();
+            Expect(groupMemberChoices.Select(member => member.Id).ToHashSet().SetEquals(ownRoster.Select(member => member.Id)) &&
+                groupMemberChoices.All(member => member.Id != otherOrgMember!.Id),
+                $"the native group picker used project members instead of its owning organisation roster; " +
+                $"actual=[{string.Join(",", groupMemberChoices.Select(member => member.Id))}], " +
+                $"own=[{string.Join(",", ownRoster.Select(member => member.Id))}], external={otherOrgMember!.Id}");
+            groupMemberPicker.Close();
+            Wait(() => chatMemberPickers.Count == 0, "the closed group member picker remained in the native Chat view");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Click(window, "Retry chat");
+            Wait(() => ContainsText(window, posted.Body), "the org message did not render before the thread-scoped mention check");
+            nativeComposer.Text = $"{chatMarker}-thread-mention-draft";
+            Click(window, "Mention");
+            Wait(() => chatMemberPickers.Count == 1, "the thread-scoped mention picker did not open after its fresh roster read");
+            var staleMentionPicker = chatMemberPickers.Single();
+            var staleMentionSelect = staleMentionPicker.GetVisualDescendants().OfType<Button>().Single();
+            var postedRow = window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == posted.Body));
+            postedRow.Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => chatMemberPickers.Count == 0 &&
+                ((ChatMessage?)typeof(ChatView).GetField("threadRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView))?.Id == posted.Id,
+                "changing the thread did not close the old mention picker");
+            staleMentionSelect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(nativeComposer.Text == "" && !nativeComposer.Text.Contains('@'),
+                "a selection from the closed main-channel picker inserted into the new thread composer");
+            Click(window, "Close thread");
+            nativeComposer.Text = "";
             var newTitle = Find<TextBox>(window, "New task title");
             FindListContaining(window, fixture.Ready.OwnerTaskTitle).SelectedItem = null;
             Click(window, "Refresh tasks");
@@ -91,6 +852,8 @@ static class WorkspaceCheck
             fixture.Send("hold-next-task-list-response");
             fixture.WaitFor("armed-task-list-response");
             newTitle.Text = "Native control task";
+            var taskCreateBoard = window.GetVisualDescendants().OfType<BoardView>().Single();
+            var taskCreateBefore = DescribeBoardScope(taskCreateBoard);
             Click(window, "Create task");
             var createReceipt = fixture.WaitForTaskCreate("Native control task");
             Expect(createReceipt.GetProperty("status").GetInt32() == 201 &&
@@ -742,40 +1505,54 @@ static class WorkspaceCheck
             Expect(fixture.Snapshot().WriteRequests == writeBeforeHeldComment.WriteRequests + 1,
                 "the held UI comment issued more than one write request");
 
+            var ambiguousBoard = window.GetVisualDescendants().OfType<BoardView>().Single();
+            Wait(() => Find<Button>(window, "Add comment").IsEnabled &&
+                !OperationStateFlag(ambiguousBoard, "IsConfirmedPending", ownerProject.Id, uiTask.Id),
+                "the previous accepted comment did not finish its confirmed-target inspection before the malformed response case");
             fixture.Send("hold-task-detail-reads");
             fixture.WaitFor("armed-task-detail-reads");
             fixture.Send("corrupt-next-comment-response");
             fixture.WaitFor("comment-response-corruption-armed");
-            Find<TextBox>(window, "Task comment draft").Text = "Committed with lost response";
+            var ambiguousCommentBody = $"Committed with lost response {Guid.NewGuid():N}";
+            Find<TextBox>(window, "Task comment draft").Text = ambiguousCommentBody;
             var beforeAmbiguousComment = fixture.Snapshot();
             Click(window, "Add comment");
-            var heldRecoveryRead = fixture.WaitForPumping("held-task-detail-read");
-            Expect(heldRecoveryRead.GetProperty("path").GetString() == $"/api/tasks/{uiTask.Id}",
+            var corruptedComment = fixture.WaitForPumping("comment-response-corrupted", message =>
+                message.GetProperty("path").GetString() == $"/api/tasks/{uiTask.Id}/comments" &&
+                message.GetProperty("body").GetString() == ambiguousCommentBody);
+            var readFloor = corruptedComment.GetProperty("readFloor").GetInt32();
+            var heldRecoveryRead = fixture.WaitForPumping("held-task-detail-read", message =>
+                message.GetProperty("path").GetString() == $"/api/tasks/{uiTask.Id}" &&
+                message.GetProperty("readId").GetInt32() > readFloor);
+            Expect(heldRecoveryRead.GetProperty("path").GetString() == $"/api/tasks/{uiTask.Id}" &&
+                heldRecoveryRead.GetProperty("readId").GetInt32() > readFloor,
                 "an ambiguous comment response did not trigger a task inspection");
             Wait(() => Find<TextBlock>(window, "Task action status").Text?.Contains(
                 "result is unknown", StringComparison.Ordinal) == true,
                 "the malformed success response was not reported as an unknown write outcome");
-            var ambiguousBoard = window.GetVisualDescendants().OfType<BoardView>().Single();
             var selectedWriteTask = typeof(BoardView).GetField("selectedTaskId", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(ambiguousBoard);
             Expect(!Find<Button>(window, "Add comment").IsEnabled,
                 $"an ambiguous comment outcome allowed a retry before server inspection; status={Find<TextBlock>(window, "Task action status").Text}; " +
                 $"board={Find<TextBlock>(window, "Board status").Text}; detail={Find<TextBlock>(window, "Task inspector").Text}; " +
                 $"selected={selectedWriteTask}; target={uiTask.Id}");
+            var ambiguousRetryWriteCount = fixture.Snapshot().WriteRequests;
+            Click(window, "Add comment");
+            Expect(fixture.Snapshot().WriteRequests == ambiguousRetryWriteCount,
+                "the ambiguous comment outcome issued a second POST when retry was attempted");
             fixture.Send("release-task-detail-reads");
-            var corruptedComment = fixture.WaitFor("comment-response-corrupted");
             Expect(corruptedComment.GetProperty("path").GetString() == $"/api/tasks/{uiTask.Id}/comments" &&
                 corruptedComment.GetProperty("commentId").GetString() is { Length: > 0 },
                 "the TS fixture did not commit the comment before corrupting its response");
-            Wait(() => Inspector(window).Text?.Contains("Committed with lost response", StringComparison.Ordinal) == true &&
+            Wait(() => Inspector(window).Text?.Contains(ambiguousCommentBody, StringComparison.Ordinal) == true &&
                 Find<Button>(window, "Add comment").IsEnabled,
                 "the ambiguous write did not recover through a fresh server inspection");
             var afterAmbiguousComment = fixture.Snapshot();
             var recoveredCommentDetail = Task.Run(() => api.GetTaskDetailAsync(uiTask.Id)).GetAwaiter().GetResult();
             Expect(afterAmbiguousComment.WriteRequests == beforeAmbiguousComment.WriteRequests + 1 &&
                 afterAmbiguousComment.ProjectReads > beforeAmbiguousComment.ProjectReads &&
-                afterAmbiguousComment.TaskDetailReads > beforeAmbiguousComment.TaskDetailReads &&
-                recoveredCommentDetail.Comments.Count(comment => comment.Body == "Committed with lost response") == 1,
+                afterAmbiguousComment.TaskDetailReads > readFloor &&
+                recoveredCommentDetail.Comments.Count(comment => comment.Body == ambiguousCommentBody) == 1,
                 "the malformed success response caused a second POST or failed to recover through reads");
 
             fixture.Send("hold-next-task-detail-response");
@@ -1138,6 +1915,12 @@ static class WorkspaceCheck
             var beforeReadOnlyRefusal = fixture.Snapshot();
             fixture.Send("make-grantee-readonly");
             fixture.WaitFor("make-grantee-readonly");
+            Expect(Task.Run(() => api.ListChatMessagesAsync(sharedProjectChannel.Id)).GetAwaiter().GetResult()
+                .Any(message => message.Id == projectMessage.Id), "read-only chat history was not available");
+            var refusedChatWrite = false;
+            try { Task.Run(() => api.PostChatMessageAsync(sharedProjectChannel.Id, "read-only chat refusal")).GetAwaiter().GetResult(); }
+            catch (ApiException error) when (error.Status == 403) { refusedChatWrite = true; }
+            Expect(refusedChatWrite, "the read-only project chat accepted a message write");
             Click(window, "Add comment");
             Wait(() => Find<TextBlock>(window, "Task action status").Text?.Contains("does not have permission", StringComparison.Ordinal) == true &&
                 Find<Button>(window, "Add comment").IsEnabled,
@@ -1379,6 +2162,35 @@ static class WorkspaceCheck
                 "the native board did not open the revalidation project");
             Wait(() => Find<TextBlock>(window, "Realtime status").Text == "Live updates connected.",
                 "the native workspace consumer did not connect before 4401 revocation");
+            var membershipOrgChannel = Task.Run(() => api.ListChatChannelsAsync(membershipOrg.Org.Slug)).GetAwaiter().GetResult()
+                .Single(channel => channel.Kind == "org");
+            Wait(() => FindOrNull<ComboBox>(window, "Chat channel") is not null &&
+                Find<ComboBox>(window, "Chat channel").Items.OfType<ChatChannel>().Any(channel => channel.Id == membershipOrgChannel.Id),
+                "the native Chat view did not load channels for the selected membership org");
+            nativeChannels = Find<ComboBox>(window, "Chat channel");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == membershipOrgChannel.Id);
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded.",
+                "the native membership org channel did not load before member removal");
+            var membershipRoot = Task.Run(() => api.PostChatMessageAsync(membershipOrgChannel.Id, $"{chatMarker}-membership-root"))
+                .GetAwaiter().GetResult();
+            var membershipReply = Task.Run(() => api.PostChatMessageAsync(membershipOrgChannel.Id,
+                $"{chatMarker}-membership-reply", membershipRoot.Id)).GetAwaiter().GetResult();
+            Wait(() => ContainsText(window, membershipRoot.Body), "the membership org message did not render in native Chat");
+            window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == membershipRoot.Body))
+                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => ContainsText(window, membershipReply.Body) && ContainsText(window, $"Thread: {membershipRoot.Body}"),
+                "the membership org thread did not load before member removal");
+            nativeComposer = Find<TextBox>(window, "Message composer");
+            nativeComposer.Text = $"{chatMarker}-membership-draft";
+            nativeChatView = window.GetVisualDescendants().OfType<ChatView>().Single();
+            var detachedComposer = nativeComposer;
+            var detachedNewGroup = Find<Button>(window, "New group");
+            var detachedSend = Find<Button>(window, "Send");
+            var revokedChatChannels = Task.Run(() => api.ListChatChannelsAsync(membershipOrg.Org.Slug)).GetAwaiter().GetResult()
+                .Select(channel => channel.Id).ToHashSet(StringComparer.Ordinal);
+            Expect(revokedChatChannels.Contains(membershipOrgChannel.Id),
+                "the selected membership org's channel was not present before revocation");
             Task.Run(async () =>
             {
                 using var membershipLifetime = new CancellationTokenSource(TimeSpan.FromSeconds(8));
@@ -1399,7 +2211,27 @@ static class WorkspaceCheck
             Wait(() => FindTask(window, fixture.Ready.OwnerTaskTitle) is null &&
                 FindOrNull<TextBlock>(window, "Task inspector") is null && organisations.SelectedItem is null,
                 "the native workspace kept protected task rows after its selected membership was revoked with 4401");
+            Wait(() => window.GetVisualDescendants().OfType<ChatView>().SingleOrDefault() is null ||
+                (bool)typeof(ChatView).GetField("disposed", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!,
+                "the revoked membership left its native Chat view active");
+            fixture.Send("chat-post-count");
+            var chatPostsBeforeDetachedAction = fixture.WaitFor("chat-post-count").GetProperty("count").GetInt32();
+            detachedComposer.Text = "stale revoked-org draft";
+            detachedNewGroup.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            detachedSend.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            fixture.Send("chat-post-count");
+            Expect(fixture.WaitFor("chat-post-count").GetProperty("count").GetInt32() == chatPostsBeforeDetachedAction &&
+                ((HashSet<Window>)typeof(ChatView).GetField("dialogs", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!).Count == 0,
+                "detached controls from the revoked native Chat view posted or opened a retained dialog");
             SelectOrg(organisations, fixture.Ready.GranteeSlug);
+            var replacementChatChannels = Task.Run(() => api.ListChatChannelsAsync(fixture.Ready.GranteeSlug)).GetAwaiter().GetResult()
+                .Select(channel => channel.Id).ToHashSet(StringComparer.Ordinal);
+            Wait(() => FindOrNull<ComboBox>(window, "Chat channel") is not null &&
+                Find<ComboBox>(window, "Chat channel").Items.OfType<ChatChannel>().Select(channel => channel.Id)
+                    .ToHashSet(StringComparer.Ordinal).SetEquals(replacementChatChannels),
+                "the replacement org's native Chat picker retained channels from the revoked membership");
+            Expect(!replacementChatChannels.Contains(membershipOrgChannel.Id),
+                "the replacement org's Chat scope retained the removed org channel");
             Wait(() => ProjectItems(projects).Any(project => project.Id == ownerProject.Id),
                 "the native workspace did not recover its existing organisation after 4401 cleanup");
             SelectProject(projects, ownerProject.Id);
@@ -1775,6 +2607,57 @@ static class WorkspaceCheck
 
             Console.WriteLine("WORKSPACE signing in as owner");
             SignIn(window, fixture, fixture.Ready.OwnerEmail);
+            SelectOrg(Find<ComboBox>(window, "Organisation"), fixture.Ready.OwnerSlug);
+            SelectProject(Find<ComboBox>(window, "Project"), fixture.Ready.OwnerProjectId);
+            Wait(() => FindOrNull<ComboBox>(window, "Chat channel") is not null,
+                "the owner project did not activate native Chat for the held 401 check");
+            var expiryChannels = Find<ComboBox>(window, "Chat channel");
+            Wait(() => expiryChannels.Items.OfType<ChatChannel>().Count() >= 2,
+                "the owner org and project channels did not load for the held Chat 401 check");
+            var ownerChatChannels = Task.Run(() => Session(window).Client!.ListChatChannelsAsync(fixture.Ready.OwnerSlug))
+                .GetAwaiter().GetResult();
+            var ownerChannelIds = ownerChatChannels.Select(channel => channel.Id).ToHashSet(StringComparer.Ordinal);
+            Wait(() => expiryChannels.Items.OfType<ChatChannel>().Select(channel => channel.Id)
+                    .ToHashSet(StringComparer.Ordinal).SetEquals(ownerChannelIds),
+                "the native Chat picker did not load the current owner's channel list");
+            var expiryOrgChannel = ownerChatChannels.Single(channel => channel.Kind == "org");
+            var expiryProjectChannel = ownerChatChannels.First(channel => channel.Kind == "project");
+            expiryChannels.SelectedItem = expiryOrgChannel;
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (expiryChannels.SelectedItem as ChatChannel)?.Id == expiryOrgChannel.Id,
+                "the owner org channel did not load before the held Chat 401 check");
+            var expiryComposer = Find<TextBox>(window, "Message composer");
+            var send401Generation = Session(window).Generation;
+            var send401Client = Session(window).Client;
+            const string send401Body = "Held Chat response after switching channels";
+            fixture.Send("hold-next-chat-unauthorized-response");
+            fixture.WaitFor("armed-chat-unauthorized-response");
+            expiryComposer.Text = send401Body;
+            Click(window, "Send");
+            var heldChatResponse = fixture.WaitForPumping("held-chat-response",
+                message => message.GetProperty("channelId").GetString() == expiryOrgChannel.Id &&
+                    message.GetProperty("body").GetString() == send401Body);
+            Expect(heldChatResponse.GetProperty("threadRootId").ValueKind == JsonValueKind.Null,
+                "the held Chat 401 request unexpectedly became a thread reply");
+            expiryChannels.SelectedItem = expiryProjectChannel;
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "Messages loaded." &&
+                (expiryChannels.SelectedItem as ChatChannel)?.Id == expiryProjectChannel.Id,
+                "the Chat scope did not switch while the send response was held");
+            Expect(Session(window).Generation == send401Generation && ReferenceEquals(Session(window).Client, send401Client),
+                "switching Chat channels unexpectedly changed the authenticated session before releasing the held 401");
+            fixture.Send("release-chat-response");
+            var injectedChatUnauthorized = fixture.WaitForPumping("chat-unauthorized-response-served",
+                message => message.GetProperty("channelId").GetString() == expiryOrgChannel.Id &&
+                    message.GetProperty("body").GetString() == send401Body);
+            Expect(injectedChatUnauthorized.GetProperty("status").GetInt32() == 401,
+                "the held Chat response was not replaced with the controlled HTTP 401");
+            Wait(() => FindOrNull<TextBox>(window, "Email address") is not null &&
+                FindOrNull<ComboBox>(window, "Organisation") is null,
+                "the current-session Chat send 401 did not return the app to sign-in after switching channels");
+            Expect(FindOrNull<ComboBox>(window, "Chat channel") is null &&
+                FindOrNull<TextBlock>(window, "Task inspector") is null,
+                "the signed-out app retained protected Chat or task content after the current-session send 401");
+            SignIn(window, fixture, fixture.Ready.OwnerEmail);
             var ownerMe = Task.Run(() => Session(window).Client!.MeAsync()).GetAwaiter().GetResult();
             Expect(ownerMe.Session.Method == "email" && ownerMe.User.Email == fixture.Ready.OwnerEmail && ownerMe.User.Id != granteeMe.User.Id,
                 "native account switch did not open a distinct owner email session");
@@ -1825,6 +2708,7 @@ static class WorkspaceCheck
                 "the current-session 401 from the disposed board did not return the app to sign-in");
             Expect(FindTask(window, fixture.Ready.OwnerAlternateTaskTitle) is null && FindOrNull<TextBlock>(window, "Task inspector") is null,
                 "the current project kept protected task content after the old board's 401");
+
         }
         finally
         {
@@ -1890,6 +2774,11 @@ static class WorkspaceCheck
     static ListBox FindListContainingTaskId(Window window, string taskId) => window.GetVisualDescendants().OfType<ListBox>()
         .Single(list => list.Items.OfType<TaskView>().Any(task => task.Id == taskId));
     static TextBlock Inspector(Window window) => Find<TextBlock>(window, "Task inspector");
+    static string DescribeBoardScope(BoardView board) =>
+        $"instance={System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(board)}; project={board.ProjectId}; " +
+        $"scope={typeof(BoardView).GetField("scopeVersion", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(board)}; " +
+        $"selection={typeof(BoardView).GetField("selectionVersion", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(board)}; " +
+        $"task={typeof(BoardView).GetField("selectedTaskId", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(board)}";
     static bool ContainsText(Window window, string text) => window.GetVisualDescendants().OfType<TextBlock>()
         .Any(block => block.Text?.Contains(text, StringComparison.Ordinal) == true);
     static T Find<T>(Window window, string name) where T : Control => window.GetVisualDescendants().OfType<T>()
@@ -2061,6 +2950,42 @@ sealed class WorkspaceFixture : IDisposable
     public void Send(string action, int requestId)
     {
         process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action, requestId }));
+        process.StandardInput.Flush();
+    }
+
+    public void SendChatPost(string channelId, string body)
+    {
+        process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action = "post-chat-as-owner", channelId, body }));
+        process.StandardInput.Flush();
+    }
+
+    public void SeedChatHistory(string channelId, int rootCount, int replyCount)
+    {
+        process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action = "seed-chat-history", channelId, rootCount, replyCount }));
+        process.StandardInput.Flush();
+    }
+
+    public void SendChatReply(string channelId, string threadRootId, string body)
+    {
+        process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action = "post-chat-as-owner", channelId, threadRootId, body }));
+        process.StandardInput.Flush();
+    }
+
+    public void HoldNextChatHistoryResponse(string channelId)
+    {
+        process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action = "hold-next-chat-history-response", channelId }));
+        process.StandardInput.Flush();
+    }
+
+    public void RemoveChatGroupMember(string channelId, string memberId)
+    {
+        process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action = "remove-chat-group-member", channelId, memberId }));
+        process.StandardInput.Flush();
+    }
+
+    public void SetChatMemberDisplayName(string memberId, string displayName)
+    {
+        process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action = "set-chat-member-display-name", memberId, displayName }));
         process.StandardInput.Flush();
     }
 

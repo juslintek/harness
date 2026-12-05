@@ -22,6 +22,7 @@ public sealed class WorkspaceView : UserControl, IDisposable
     readonly TextBlock realtimeStatus = Named(new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap }, "Realtime status");
     OrgView[] orgs = [];
     BoardView? board;
+    ChatView? chatView;
     long orgVersion;
     long projectVersion;
     long refreshScopeVersion;
@@ -67,6 +68,7 @@ public sealed class WorkspaceView : UserControl, IDisposable
         activationVersion++;
         fallbackLifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         _ = RunFallbackAsync(activationVersion, fallbackLifetime.Token);
+        chatView?.Activate();
         if (orgs.Length == 0 && !organisationsLoading) _ = LoadOrganisationsAsync();
         else if (selectedOrgSlug is not null)
         {
@@ -93,6 +95,7 @@ public sealed class WorkspaceView : UserControl, IDisposable
         operationState.CancelOperations();
         lifetime = new CancellationTokenSource();
         board?.Deactivate();
+        chatView?.Deactivate();
         StopRealtime();
     }
 
@@ -115,6 +118,8 @@ public sealed class WorkspaceView : UserControl, IDisposable
         StopRealtime();
         board?.Dispose();
         board = null;
+        chatView?.Dispose();
+        chatView = null;
         lifetime.Dispose();
     }
 
@@ -163,6 +168,7 @@ public sealed class WorkspaceView : UserControl, IDisposable
             selectedOrgSlug = null;
             selectedOrgId = null;
             selectedProjectId = null;
+            RemoveChat();
             StopRealtime();
             ResetProjectSelection();
             SetStatus("Choose an organisation.");
@@ -171,6 +177,7 @@ public sealed class WorkspaceView : UserControl, IDisposable
         refreshScopeVersion++;
         selectedOrgSlug = selected.Slug;
         selectedOrgId = selected.Id;
+        RemoveChat();
         selectedProjectId = null;
         ResetProjectSelection();
         _ = LoadProjectsAsync(selectedOrgSlug, restoreSelection: false);
@@ -213,6 +220,12 @@ public sealed class WorkspaceView : UserControl, IDisposable
             }
             if (selectedOrgSlug != slug || organisations.SelectedItem is not OrgView current || current.Slug != slug) return;
             selectedOrgId = workspace.Org.Id;
+            if (chatView is null)
+            {
+                chatView = new ChatView(session, workspace.Org.Id, workspace.Org.Slug, workspace.Me.Id);
+                root.Children.Add(chatView);
+                chatView.Activate();
+            }
             updating = true;
             projects.ItemsSource = workspace.Projects;
             projects.ItemTemplate = new FuncDataTemplate<ProjectView>((project, _) => new TextBlock
@@ -314,6 +327,14 @@ public sealed class WorkspaceView : UserControl, IDisposable
         projects.IsEnabled = false;
         updating = false;
         RemoveBoard();
+    }
+
+    void RemoveChat()
+    {
+        if (chatView is null) return;
+        root.Children.Remove(chatView);
+        chatView.Dispose();
+        chatView = null;
     }
 
     void RemoveBoard()
@@ -584,7 +605,10 @@ public sealed class WorkspaceView : UserControl, IDisposable
         {
             orgs = [];
             selectedOrgSlug = null;
+            selectedOrgId = null;
             selectedProjectId = null;
+            RemoveChat();
+            StopRealtime();
             ResetProjectSelection();
             updating = true;
             organisations.SelectedItem = null;
