@@ -7,12 +7,26 @@ Commit and push verified changes to `feat/platform-completion-20261204` and draf
 merge `main`, tag, publish, purchase identities, access signing credentials, or deploy production.
 Keep unverified acceptance items open.
 
-## Current integration (native helper prerequisites, pre-push, 2026-12-05)
+## Current integration (checkout ownership store, pre-push, 2026-12-05)
 
-- The clean starting head was `c4b52c62d25b89a6d6db5649961d54c3c85ef9b9`, matching
-  `origin/feat/platform-completion-20261204`. General CI `47530044116` and native packages CI
-  `47530044023` passed all seven jobs there and produced unsigned artifacts. CI for this helper
-  integration and the PR #12 draft state need live verification after push.
+- The clean starting head was `de7cf945e1b066d79cca3c85c0bbf3299bd76957`, matching
+  `origin/feat/platform-completion-20261204`. Earlier in this session the chat and wake helper
+  commits `cba89397` and `de7cf945` were pushed; this checkpoint is the next bounded native store
+  slice. Native packages run `47533637578` passed all seven jobs and produced unsigned artifacts.
+  General run `47533637548` remains in progress: conformance, TypeScript, UI, iOS, and Linux Zig
+  passed; macOS Zig job `145716158713` is running and Android job `145716158705` failed dependency
+  downloads with HTTP 429. Retry only after the general run finishes, and only if Android is the
+  remaining failure. PR #12 remains a draft pending live verification after this push.
+- The approved checkout ownership store is integrated in `zig/src/runtimes/checkout_owners.zig`
+  with one test discovery import in `zig/src/main.zig`. It persists validated owner/attempt mapping
+  for migration 043, detects validation/collision conflicts, supports observed-revision ready
+  transitions, and includes four embedded real-SQLite tests. It does not create checkout files or
+  wire publisher, journal, sandbox, launch, heartbeat, or route effects. Candidate named tests
+  passed 4/4; focused combined ReleaseSafe tests passed 31/31. In primary, owned-file formatting
+  passed, the full ReleaseSafe suite passed 800/800 (16/16 steps), and a fresh ReleaseSafe build
+  passed 8/8. Logs and numeric exits:
+  `/tmp/zig-checkout-owner-proof/`; integration logs:
+  `/tmp/harness-checkout-owner-integration-20261205/`.
 - The reviewed embedded Preact desktop-consent slice is integrated across its 18 approved files,
   including the Solid auth ownership/timer fixes. The browser consent tests cover both UI shells;
   default Solid E2E passed 174/174, and embedded Preact consent E2E passed 21/21 against the

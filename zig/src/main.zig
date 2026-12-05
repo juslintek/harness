@@ -115,6 +115,7 @@ test {
     _ = @import("mcp/server.zig");
     _ = @import("agents/specs.zig");
     _ = @import("runtimes/process.zig");
+    _ = @import("runtimes/checkout_owners.zig");
     _ = @import("usage/tail.zig");
     _ = @import("usage/boot.zig");
 }

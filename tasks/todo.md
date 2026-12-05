@@ -2,11 +2,22 @@
 
 Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must end with evidence or an explicit blocker, owner, and next action. Do not call an item complete from a source diff alone.
 
-## Current integration checkpoint (native helper prerequisites, pre-push, 2026-12-05)
+## Current integration checkpoint (checkout ownership store, pre-push, 2026-12-05)
 
-- [x] Start clean at `c4b52c62d25b89a6d6db5649961d54c3c85ef9b9`, equal to the remote feature head.
-  General CI `47530044116` and native packages CI `47530044023` passed all seven jobs on that base
-  with unsigned artifacts. New-head CI is pending.
+- [x] Start clean at `de7cf945e1b066d79cca3c85c0bbf3299bd76957`, equal to the remote feature head.
+  Native packages run `47533637578` passed all seven jobs with unsigned artifacts. General run
+  `47533637548` is still in progress: macOS Zig job `145716158713` runs, Android job `145716158705`
+  failed dependency downloads with HTTP 429. Retry Android after the run ends if it is the only
+  remaining failure. PR #12 remains a draft pending post-push verification.
+- [x] Integrate the approved checkout ownership SQLite store in
+  `zig/src/runtimes/checkout_owners.zig` and its test import in `zig/src/main.zig`. Candidate
+  owner-specific tests passed 4/4 and the focused combined ReleaseSafe runner passed 31/31. This
+  stores migration 043 ownership/attempt mapping, validation/collision state, and revision-checked
+  ready transitions. No checkout filesystem creation, publisher/journal, sandbox/launch/heartbeat
+  wiring, or route effect is included. Owned-file formatting passed; full ReleaseSafe tests passed
+  800/800 (16/16 steps), and a fresh ReleaseSafe build passed 8/8. Evidence:
+  `/tmp/zig-checkout-owner-proof/`; integration logs:
+  `/tmp/harness-checkout-owner-integration-20261205/`.
 - [x] Integrate the approved embedded Preact consent and Solid account ownership/timer fixes.
   `cd ui && bun run check` passed. Full default Solid E2E passed 174/174. Embedded Preact consent
   E2E passed 21/21 against `/_bun/client/index-000000004513bd38.js`, SHA-256
@@ -18,12 +29,17 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
   Formatting passed for the six owned sources. The repository-wide formatter attempt reported only
   eight cached `zig-pkg` files; it did not report an owned source. Exact logs and exits:
   `/tmp/harness-message-helper-integration-20261205/`.
-- [ ] Normal pre-push hook, commit/push, and CI for the new head are pending. The chat POST remains
-  501 and no wake consumer, executor, or lifecycle integration was added.
+- [ ] This is the recorded pre-publication checkpoint. Run the normal commit hook and push, then
+  record the resulting SHA, remote equality, PR #12 state, and new CI handles in
+  `/tmp/harness-resume.md` and PR #12. The chat POST remains 501 and no wake consumer, executor,
+  or lifecycle integration was added.
 - [ ] Full 201-route parity, sandbox, MCP/WebSocket behavior, private-Git runtime/publication,
   real sandboxed-agent proof, Windows/Linux UI/package behavior, native chat/wake execution, trusted
   signing, and phone approval remain open. A separate .NET chat access review is active at
-  `/Users/linasjusys/.codex/worktrees/native-chat/harness/proof/tmp/native-chat-access-proof/`.
+  `/tmp/native-chat-access-proof/`. Fresh finish evidence is at `/tmp/native-chat-access-finish-proof/`.
+  The worker reports its BoardView null-selection refresh fix passes full `Desktop.Check`, but it is
+  unintegrated; ChatView regression coverage, group membership fallback, and org-reset cases remain
+  in progress in `/Users/linasjusys/.codex/worktrees/native-chat/harness`.
 
 ## Prior checkpoints (2026-12-05)
 
