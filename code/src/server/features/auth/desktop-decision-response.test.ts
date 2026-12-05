@@ -53,6 +53,7 @@ test("desktop decisions return the same callback fields as JSON or redirect", as
         origin,
         "content-type": "application/json",
         ...(accept ? { accept } : {}),
+        ...(accept ? { "x-harness-browser-session": browser.id } : {}),
       },
       body: "{}",
     });

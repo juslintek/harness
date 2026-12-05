@@ -9,6 +9,24 @@ Keep unverified acceptance items open.
 
 ## Current integration
 
+- The approved Zig chat-read checkpoint now implements channel/member/message reads, existing
+  channel backfill, and immediate org/team/project provisioning. HTTP write routes remain 501.
+  The shared C2 scenario passed 5/5 with 64 assertions on TypeScript and the newly built Zig
+  binary. The pinned Zig 0.17 ReleaseSafe server test root passed 781/781; the fresh ReleaseSafe
+  server build passed. Since the primary binary hash differed from the candidate artifact, current Zig
+  auth/org/board adjacent scenarios also passed 55/55 with 1,257 assertions. The primary binary
+  SHA-256 is recorded with integration logs in `/tmp/harness-chat-read-integration-20261205/`.
+  The direct filtered native runner also emits anonymous import tests, so its aggregate runner count
+  is not reported as feature-test count; the named cursor and backfill tests execute, and the full
+  suite includes both.
+- The approved desktop browser-session API guard is integrated: JSON passkey-options, approve, and
+  deny actions require the browser session id shown to the user; any supplied session header is
+  validated for other Accept values, while legacy non-JSON clients may omit it. Focused desktop
+  auth tests passed 14/14 with 161 expectations; contract freshness passed 4/4 with 36 expectations;
+  TypeScript typecheck, focused Biome, and diff check passed. This binds the API decision to a
+  browser session, not a completed browser sign-in handoff or native callback flow. Full Bun
+  pre-push checks, commit, push, and new-head CI remain pending. Logs:
+  `/tmp/harness-chat-read-integration-20261205/`.
 - The reviewed macOS monitor/session follow-up is integrated from the frozen 12-path source archive;
   the original nine-file slice was already present at the primary base. Fresh pinned Zig 0.17
   ReleaseSafe build passed, and the full Swift suite passed 42/42 against that newly built binary

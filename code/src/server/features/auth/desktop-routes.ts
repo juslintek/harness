@@ -252,6 +252,16 @@ export function desktopAuthRoutes(deps: DesktopAuthDeps): Hono<AuthEnv> {
       postOriginGuard(deps.rp.origin),
       decisionLimit,
       sessionMiddleware(deps.db, deps.rp.origin),
+      async function desktopBrowserSessionPrecondition(c, next) {
+        const browserSessionId = c.req.header("x-harness-browser-session");
+        if (
+          (c.req.header("accept") === "application/json" || browserSessionId !== undefined) &&
+          browserSessionId !== c.get("actor").id
+        ) {
+          return c.json({ error: "forbidden" }, 403);
+        }
+        await next();
+      },
     );
   }
   registerCreateRoute(app, deps);
