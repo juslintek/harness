@@ -28,26 +28,33 @@ export async function listen(
   database: Db,
   harnessHome = "/Users/x/.harness",
 ): Promise<ReturnType<typeof Bun.serve>> {
+  const ready = crypto.randomUUID();
+  const readyPath = `/__test_ready/${ready}`;
   for (let attempt = 0; attempt < 20; attempt++) {
     const own: ReturnType<typeof Bun.serve> = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
-      fetch: (req) =>
-        mcpHandler(
+      fetch: (req) => {
+        if (new URL(req.url).pathname === readyPath) return new Response(ready);
+        return mcpHandler(
           database,
           { onReport: () => {}, harnessHome, tracking: trackingPort },
           own.port as number,
-        )(req),
+        )(req);
+      },
     });
+    let response: Response;
     try {
-      const res = await fetch(`http://127.0.0.1:${own.port}/`, {
-        method: "POST",
+      response = await fetch(`http://127.0.0.1:${own.port}${readyPath}`, {
         keepalive: false,
       });
-      if (res.status === 401) return own;
     } catch {
-      // port unreachable, try another
+      await own.stop(true);
+      continue;
     }
+    if (response.status === 200 && (await response.text()) === ready) return own;
     await own.stop(true);
+    throw new Error("loopback readiness response did not match this MCP fixture");
   }
   throw new Error("no loopback port became reachable");
 }

@@ -4,6 +4,13 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 ## Current evidence (2026-12-05)
 
+- Reviewed MCP test-fixture ownership fix integrated from the exact two-file source archive.
+  Both fixture hosts are explicitly `127.0.0.1`; readiness requires a unique fixture response, and
+  an occupied advertised IPv4 port is covered by a regression test. Focused tests passed 8/8 with
+  13 expectations; targeted Biome passed. The fixture race was reproduced, but the historical
+  competing responder remains unidentified. This is not a production authentication fix. Normal
+  pre-push full backend gate and new-head CI are pending. Logs:
+  `/tmp/harness-mcp-listener-integration-20261205/`.
 - The reviewed macOS monitor/session follow-up is integrated from the exact 12-path frozen source
   archive. Fresh pinned Zig 0.17 ReleaseSafe build passed. Full Swift tests passed 42/42 against the
   fixed binary built from current primary source, with a fresh Swift scratch path (5 HarnessKit,

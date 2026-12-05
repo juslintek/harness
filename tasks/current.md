@@ -20,6 +20,13 @@ Keep unverified acceptance items open.
 
 ## Latest delivery (2026-12-05)
 
+- Reviewed MCP fixture ownership fix integrated from the exact two-file source archive. Both test
+  listeners now bind to `127.0.0.1`; readiness requires a unique fixture response, and an occupied
+  advertised port has a regression test. Focused MCP tests passed 8/8 with 13 expectations and
+  targeted Biome passed. This fixes a reproduced test-fixture address ownership defect; the
+  historical competing responder is unidentified, and this is not evidence of a production auth
+  defect or its cause. Normal pre-push full backend gate, push, and new-head CI remain pending.
+  Logs: `/tmp/harness-mcp-listener-integration-20261205/`.
 - Desktop authorization now has six HTTP routes integrated with schema migration 044. On the
   integrated source, the focused desktop auth/store/passkey/HTTP and contract tests passed 58 tests
   with 1,523 expectations. The contract test confirms the generated 201-route inventory and the six
