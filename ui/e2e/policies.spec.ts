@@ -173,7 +173,7 @@ test("the scope picker switches to a team and writes at that layer", async ({ pa
   await expect(row(page, "autonomy")).toContainText("from task");
 });
 
-test("the first socket open keeps an unsaved policy draft", async ({ page, stack }) => {
+test("a realtime refresh keeps an unsaved policy draft", async ({ page, stack }) => {
   await signIn(page, stack, ADMIN);
   await page.evaluate(async () => {
     await fetch("/api/orgs/acme/teams", {
@@ -231,7 +231,7 @@ test("the first socket open keeps an unsaved policy draft", async ({ page, stack
   await page.getByRole("button", { name: "Save for team" }).click();
   await usePasskey(page);
   await expect(row(page, "hiring.decision")).toContainText("from team");
-  await expect(row(page, "hiring.decision")).toContainText("Human");
+  await expect(row(page, "hiring.decision").locator(".policy-value")).toContainText("A person");
 });
 
 test("a budget is created, shown with its state, edited and deleted after confirming", async ({
