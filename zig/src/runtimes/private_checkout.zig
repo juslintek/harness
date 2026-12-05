@@ -13,6 +13,10 @@ pub const Error = error{
     GitStderrTooLong,
     GitCleanupFailed,
     GitCleanupPending,
+    InvalidFilesystemContext,
+    SourceGitIdentityPending,
+    UntrustedFilesystemEntry,
+    NonemptyTemplate,
 };
 
 const output_limit = 1024 * 1024;
@@ -24,9 +28,10 @@ pub const TrustedGit = struct {
     home: []const u8,
     xdg_config_home: []const u8,
     temp_dir: []const u8,
+    template_dir: []const u8,
 
     pub fn validate(git: TrustedGit) Error!void {
-        const paths = .{ git.executable, git.upload_pack, git.exec_path, git.home, git.xdg_config_home, git.temp_dir };
+        const paths = .{ git.executable, git.upload_pack, git.exec_path, git.home, git.xdg_config_home, git.temp_dir, git.template_dir };
         inline for (paths) |path| {
             validateAbsolutePath(path) catch return error.InvalidTrustedGit;
             if (path.len == 1) return error.InvalidTrustedGit;
@@ -122,6 +127,165 @@ pub const Layout = struct {
     }
 };
 
+pub const FilesystemContextInput = struct {
+    canonical_home: []const u8,
+    source_worktree: []const u8,
+    source_git_dir: ?[]const u8 = null,
+    protected_roots: []const []const u8,
+    owner_id: []const u8,
+    trusted_git: TrustedGit,
+};
+
+pub const CanonicalContext = struct {
+    home: []const u8,
+    source_worktree: []const u8,
+    source_git_dir: ?[]const u8,
+    checkout_path: []const u8,
+    private_git_dir: []const u8,
+    controls_path: []const u8,
+    git_executable: []const u8,
+    upload_pack: []const u8,
+    git_exec_path: []const u8,
+    git_home: []const u8,
+    xdg_config_home: []const u8,
+    temp_dir: []const u8,
+    empty_template: []const u8,
+
+    pub fn deinit(context: CanonicalContext, allocator: std.mem.Allocator) void {
+        inline for (.{ context.home, context.source_worktree, context.checkout_path, context.private_git_dir, context.controls_path, context.git_executable, context.upload_pack, context.git_exec_path, context.git_home, context.xdg_config_home, context.temp_dir, context.empty_template }) |path| allocator.free(path);
+        if (context.source_git_dir) |path| allocator.free(path);
+    }
+};
+
+pub fn canonicalContext(allocator: std.mem.Allocator, io: std.Io, input: FilesystemContextInput) !CanonicalContext {
+    try validateRunId(input.owner_id);
+    try validateAbsolutePath(input.canonical_home);
+    try validateAbsolutePath(input.source_worktree);
+    if (input.source_git_dir) |path| try validateAbsolutePath(path) else return error.SourceGitIdentityPending;
+    try input.trusted_git.validate();
+    inline for (.{ input.trusted_git.exec_path, input.trusted_git.home, input.trusted_git.xdg_config_home, input.trusted_git.temp_dir, input.trusted_git.template_dir }) |path| try requireNoSymlinkComponents(io, path);
+
+    const home = try canonicalExisting(allocator, io, input.canonical_home, .directory, false);
+    errdefer allocator.free(home);
+    const source = try canonicalExisting(allocator, io, input.source_worktree, .directory, false);
+    errdefer allocator.free(source);
+    const source_git = try canonicalExisting(allocator, io, input.source_git_dir.?, .directory, false);
+    errdefer allocator.free(source_git);
+    const git_executable = try canonicalExisting(allocator, io, input.trusted_git.executable, .file, true);
+    errdefer allocator.free(git_executable);
+    const upload_pack = try canonicalExisting(allocator, io, input.trusted_git.upload_pack, .file, true);
+    errdefer allocator.free(upload_pack);
+    const git_exec_path = try canonicalExisting(allocator, io, input.trusted_git.exec_path, .directory, false);
+    errdefer allocator.free(git_exec_path);
+    const git_home = try canonicalExisting(allocator, io, input.trusted_git.home, .directory, false);
+    errdefer allocator.free(git_home);
+    const xdg = try canonicalExisting(allocator, io, input.trusted_git.xdg_config_home, .directory, false);
+    errdefer allocator.free(xdg);
+    const temp = try canonicalExisting(allocator, io, input.trusted_git.temp_dir, .directory, false);
+    errdefer allocator.free(temp);
+    const template = try canonicalExisting(allocator, io, input.trusted_git.template_dir, .directory, false);
+    errdefer allocator.free(template);
+
+    try requireExecutable(io, git_executable);
+    try requireExecutable(io, upload_pack);
+    try requireEmptyDirectory(io, template);
+    var paths = try layout(allocator, home, input.owner_id);
+    errdefer paths.deinit(allocator);
+    try validateDerivedParents(allocator, io, home, paths);
+    const writable = .{ paths.checkout_path, paths.private_git_dir, paths.controls_path };
+    inline for (writable) |path| {
+        if (overlaps(path, source) or overlaps(path, source_git) or overlaps(path, git_exec_path) or overlaps(path, git_home) or overlaps(path, xdg) or overlaps(path, temp) or overlaps(path, template) or overlaps(path, git_executable) or overlaps(path, upload_pack)) return error.OverlappingPaths;
+        for (input.protected_roots) |protected| {
+            try validateAbsolutePath(protected);
+            const canonical = try canonicalExisting(allocator, io, protected, null, false);
+            defer allocator.free(canonical);
+            if (overlaps(path, canonical)) return error.OverlappingPaths;
+        }
+    }
+    return .{
+        .home = home,
+        .source_worktree = source,
+        .source_git_dir = source_git,
+        .checkout_path = paths.checkout_path,
+        .private_git_dir = paths.private_git_dir,
+        .controls_path = paths.controls_path,
+        .git_executable = git_executable,
+        .upload_pack = upload_pack,
+        .git_exec_path = git_exec_path,
+        .git_home = git_home,
+        .xdg_config_home = xdg,
+        .temp_dir = temp,
+        .empty_template = template,
+    };
+}
+
+fn canonicalExisting(allocator: std.mem.Allocator, io: std.Io, path: []const u8, expected: ?std.Io.File.Kind, allow_final_symlink: bool) ![]u8 {
+    const resolved = try std.Io.Dir.realPathFileAbsoluteAlloc(io, path, allocator);
+    defer allocator.free(resolved);
+    if (expected) |kind| {
+        const stat = try std.Io.Dir.cwd().statFile(io, resolved, .{ .follow_symlinks = false });
+        if (stat.kind != kind) return error.UntrustedFilesystemEntry;
+    }
+    _ = allow_final_symlink;
+    try requireNoSymlinkComponents(io, resolved);
+    return allocator.dupe(u8, resolved);
+}
+
+fn requireNoSymlinkComponents(io: std.Io, path: []const u8) !void {
+    var prefix: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    prefix[0] = '/';
+    var prefix_len: usize = 1;
+    var components = std.mem.tokenizeScalar(u8, path[1..], '/');
+    while (components.next()) |component| {
+        if (prefix_len > 1) {
+            if (prefix_len == prefix.len) return error.InvalidPath;
+            prefix[prefix_len] = '/';
+            prefix_len += 1;
+        }
+        if (component.len > prefix.len - prefix_len) return error.InvalidPath;
+        @memcpy(prefix[prefix_len .. prefix_len + component.len], component);
+        prefix_len += component.len;
+        const stat = try std.Io.Dir.cwd().statFile(io, prefix[0..prefix_len], .{ .follow_symlinks = false });
+        if (stat.kind == .sym_link) return error.UntrustedFilesystemEntry;
+    }
+}
+
+fn requireExecutable(io: std.Io, path: []const u8) !void {
+    const stat = try std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false });
+    if (stat.kind != .file or stat.permissions.toMode() & 0o111 == 0) return error.UntrustedFilesystemEntry;
+}
+
+fn requireEmptyDirectory(io: std.Io, path: []const u8) !void {
+    var dir = try std.Io.Dir.openDirAbsolute(io, path, .{ .iterate = true });
+    defer dir.close(io);
+    var iter = dir.iterateAssumeFirstIteration();
+    if (try iter.next(io) != null) return error.NonemptyTemplate;
+}
+
+fn validateDerivedParents(allocator: std.mem.Allocator, io: std.Io, home: []const u8, paths: Layout) !void {
+    for ([_][]const u8{ "worktrees", "private-git" }) |leaf| {
+        const path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ home, leaf });
+        defer allocator.free(path);
+        const stat = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        if (stat.kind != .directory) return error.UntrustedFilesystemEntry;
+        try requireNoSymlinkComponents(io, path);
+    }
+    const owner_worktree = try std.fmt.allocPrint(allocator, "{s}/worktrees/{s}", .{ home, std.fs.path.basename(paths.checkout_path) });
+    defer allocator.free(owner_worktree);
+    const owner_private = try std.fmt.allocPrint(allocator, "{s}/private-git/{s}", .{ home, std.fs.path.basename(paths.checkout_path) });
+    defer allocator.free(owner_private);
+    for ([_][]const u8{ owner_worktree, owner_private, paths.checkout_path, paths.private_git_dir, paths.controls_path }) |path| {
+        _ = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        return error.UntrustedFilesystemEntry;
+    }
+}
+
 pub fn validateRunId(run_id: []const u8) Error!void {
     if (run_id.len != 36) return error.InvalidRunId;
     for (run_id, 0..) |ch, index| {
@@ -197,7 +361,7 @@ test "private checkout: layout frees earlier paths when a later allocation fails
     }
 }
 
-test "private checkout: trusted Git clones with scrubbed client and upload-pack environments" {
+test "private checkout: validates canonical filesystem context before trusted Git clone" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -266,11 +430,80 @@ test "private checkout: trusted Git clones with scrubbed client and upload-pack 
     var git = TrustedGit{
         .executable = client,
         .upload_pack = upload,
-        .exec_path = "/usr/libexec/git-core",
-        .home = root,
-        .xdg_config_home = root,
-        .temp_dir = root,
+        .exec_path = "/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core",
+        .home = tools_dir,
+        .xdg_config_home = tools_dir,
+        .temp_dir = tools_dir,
+        .template_dir = template,
     };
+    const source_git_dir = try std.fmt.allocPrint(allocator, "{s}/.git", .{source});
+    defer allocator.free(source_git_dir);
+    const valid_context = FilesystemContextInput{
+        .canonical_home = root,
+        .source_worktree = source,
+        .source_git_dir = source_git_dir,
+        .protected_roots = &.{},
+        .owner_id = "018e1234-5678-7abc-8def-0123456789ab",
+        .trusted_git = git,
+    };
+    var invalid_context = valid_context;
+    invalid_context.owner_id = "018E1234-5678-7abc-8def-0123456789ab";
+    try std.testing.expectError(error.InvalidRunId, canonicalContext(allocator, io, invalid_context));
+    try expectMissing(tmp.dir, io, "fixture with spaces/trace");
+    var canonical = try canonicalContext(allocator, io, valid_context);
+    defer canonical.deinit(allocator);
+    try std.testing.expectEqualStrings(root, canonical.home);
+    try std.testing.expectEqualStrings(source, canonical.source_worktree);
+    try std.testing.expectEqualStrings(client, canonical.git_executable);
+    try std.testing.expectEqualStrings(upload, canonical.upload_pack);
+    try std.testing.expectEqualStrings(template, canonical.empty_template);
+    try std.testing.expectEqualStrings("/worktrees/018e1234-5678-7abc-8def-0123456789ab", canonical.checkout_path[root.len..]);
+    try std.testing.expect(!overlaps(canonical.checkout_path, canonical.controls_path));
+    try expectMissing(std.Io.Dir.cwd(), io, canonical.checkout_path);
+    const alias = try std.fmt.allocPrint(allocator, "{s}/home-alias", .{base[0..base_len]});
+    defer allocator.free(alias);
+    try std.Io.Dir.symLinkAbsolute(io, root, alias, .{});
+    var alias_context_input = valid_context;
+    alias_context_input.canonical_home = alias;
+    var alias_context = try canonicalContext(allocator, io, alias_context_input);
+    defer alias_context.deinit(allocator);
+    try std.testing.expectEqualStrings(root, alias_context.home);
+    var colliding_context = valid_context;
+    colliding_context.source_worktree = root;
+    try std.testing.expectError(error.OverlappingPaths, canonicalContext(allocator, io, colliding_context));
+    const worktrees = try std.fmt.allocPrint(allocator, "{s}/worktrees", .{root});
+    defer allocator.free(worktrees);
+    try std.Io.Dir.createDirAbsolute(io, worktrees, .default_dir);
+    colliding_context = valid_context;
+    colliding_context.protected_roots = &.{worktrees};
+    try std.testing.expectError(error.OverlappingPaths, canonicalContext(allocator, io, colliding_context));
+    const owner_tree = try std.fmt.allocPrint(allocator, "{s}/worktrees/{s}", .{ root, valid_context.owner_id });
+    defer allocator.free(owner_tree);
+    try std.Io.Dir.symLinkAbsolute(io, source, owner_tree, .{});
+    try std.testing.expectError(error.UntrustedFilesystemEntry, canonicalContext(allocator, io, valid_context));
+    try std.Io.Dir.cwd().deleteFile(io, owner_tree);
+    try tmp.dir.writeFile(io, .{ .sub_path = "fixture with spaces/empty-template/marker", .data = "" });
+    try std.testing.expectError(error.NonemptyTemplate, canonicalContext(allocator, io, valid_context));
+    try tmp.dir.deleteFile(io, "fixture with spaces/empty-template/marker");
+    const executable_alias = try std.fmt.allocPrint(allocator, "{s}/client-alias", .{tools_dir});
+    defer allocator.free(executable_alias);
+    try std.Io.Dir.symLinkAbsolute(io, client, executable_alias, .{});
+    var linked_tool_context = valid_context;
+    linked_tool_context.trusted_git.executable = executable_alias;
+    var resolved_tool_context = try canonicalContext(allocator, io, linked_tool_context);
+    defer resolved_tool_context.deinit(allocator);
+    try std.testing.expectEqualStrings(client, resolved_tool_context.git_executable);
+    var wrong_type_context = valid_context;
+    wrong_type_context.trusted_git.executable = root;
+    try std.testing.expectError(error.UntrustedFilesystemEntry, canonicalContext(allocator, io, wrong_type_context));
+    for (0..40) |fail_index| {
+        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        if (canonicalContext(failing.allocator(), io, valid_context)) |context| {
+            context.deinit(failing.allocator());
+        } else |err| if (err != error.OutOfMemory) return err;
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        try std.testing.expectEqual(failing.allocations, failing.deallocations);
+    }
     var isolated_env = try git.environment(allocator);
     defer isolated_env.deinit();
     try std.testing.expectEqualStrings("0", isolated_env.get("GIT_CONFIG_COUNT").?);

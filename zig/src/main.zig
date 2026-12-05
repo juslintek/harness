@@ -104,6 +104,7 @@ test {
     _ = @import("guard/approvals.zig");
     _ = @import("guard/l2.zig");
     _ = @import("guard/limits.zig");
+    _ = @import("guard/sandbox.zig");
     _ = @import("guard/routes.zig");
     _ = @import("guard/check.zig");
     _ = @import("heartbeat/triggers.zig");
@@ -115,6 +116,7 @@ test {
     _ = @import("mcp/server.zig");
     _ = @import("agents/specs.zig");
     _ = @import("runtimes/process.zig");
+    _ = @import("runtimes/worktree.zig");
     _ = @import("runtimes/checkout_owners.zig");
     _ = @import("runtimes/private_checkout.zig");
     _ = @import("usage/tail.zig");
