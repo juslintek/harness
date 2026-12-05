@@ -2,6 +2,19 @@
 
 Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must end with evidence or an explicit blocker, owner, and next action. Do not call an item complete from a source diff alone.
 
+## Latest verification-fix checkpoint (2026-12-05)
+
+- [x] Integrate the reviewed stronger task-edit capability regression and Android checker failure
+  diagnostics. Fresh valid GET/hash/read sequence and original Save predicate remain; temporary
+  reflection diagnostics are removed. Android output is restricted to child exit codes and safe
+  diagnostic categories. Local real Android checker, shell syntax, ShellCheck, strict fixture TSC,
+  and .NET build results are recorded in `/tmp/harness-verification-fixes-integration-20261205/`.
+- [x] `dotnet build --no-restore` and the second full Desktop.Check run passed; preserve the first
+  run's existing malformed-success-response failure in the logs. Normal commit hook/push, remote
+  equality, PR #12 draft state, and new-head CI remain pending. Previous Android CI failed only the
+  concurrent one-winner assertion; local Mac success is diagnostic plumbing evidence, not a
+  root-cause fix. Keep that failure open until the new CI run.
+
 ## Latest integration checkpoint (journal and native board, pre-push, 2026-12-05)
 
 - [x] Start clean at `81078f650628772b754dfd526978abaa7a5ba44b`, equal to the remote feature head.

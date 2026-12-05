@@ -7,6 +7,31 @@ Commit and push verified changes to `feat/platform-completion-20261204` and draf
 merge `main`, tag, publish, purchase identities, access signing credentials, or deploy production.
 Keep unverified acceptance items open.
 
+## Latest verification-fix checkpoint (2026-12-05)
+
+- The approved native capability-race check and Android signing diagnostic changes are integrated
+  from the exact reviewed sources. The capability check still arms the real task-detail hold,
+  snapshots the read count immediately before refresh, requires a newer GET with a valid edit hash,
+  releases the response, and retains the original loaded-status/disabled-Save predicate. Temporary
+  private-field reflection diagnostics were removed; a timeout reports only editor status and Save
+  enabled state. This is a fixture-capability proof, not a TaskEditor production fix.
+- The Android checker reports both child exit codes and fixed allowlisted diagnostic categories,
+  including a distinct unreadable-log result, without printing raw tool output or paths. Scratch
+  self-checks and the full checker passed locally with a temporary signing directory. This improves
+  CI diagnosis but does not explain or fix the concurrency failure.
+- On the previous pushed head `0e2b1389ba30a638f2ad20aad4669b31c221428f`, native packages CI
+  `47539695041` failed only Android job `145734967171` after release build, at the concurrent
+  one-winner assertion; general CI `47539695077` passed all seven jobs. A new pushed CI run is the
+  next bounded experiment. Do not treat the local macOS checker pass as a root-cause result.
+- `dotnet build --no-restore` passed. The first full Desktop.Check run failed at the existing
+  `native-form-clears-inputs-and-rejects-detached-actions` malformed-success-response assertion;
+  the second full run passed all checks, including the stronger capability scenario. Preserve both
+  outcomes and leave the Android concurrency failure open.
+  Android checker, bash syntax, ShellCheck, and strict fixture TSC logs/exits are under
+  `/tmp/harness-verification-fixes-integration-20261205/`.
+- Local signed APK proof from the separate approved run remains artifact-only and unsigned/published
+  release acceptance stays open. Native Chat paging/picker work is still active separately.
+
 ## Latest integration checkpoint (journal and native board, 2026-12-05)
 
 - The clean integration base was `81078f650628772b754dfd526978abaa7a5ba44b`, equal to

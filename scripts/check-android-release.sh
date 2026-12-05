@@ -8,7 +8,7 @@ real_openssl="$(command -v openssl)"
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/harness-android-release-check.XXXXXX")"
-trap 'printf "Android release check files retained at %s\n" "$scratch" >&2' EXIT
+trap 'printf "Android release check files retained in a private temporary directory.\n" >&2' EXIT
 digest() {
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | awk '{ print $1 }'
@@ -16,8 +16,70 @@ digest() {
     sha256sum "$1" | awk '{ print $1 }'
   fi
 }
+report_concurrent_sign_failure() {
+  local first_status="$1" second_status="$2" first_log="$3" second_log="$4" process log categories category
+  printf 'Concurrent signing exit statuses: first=%s second=%s\n' "$first_status" "$second_status" >&2
+  for process in first second; do
+    if [[ "$process" == first ]]; then log="$first_log"; else log="$second_log"; fi
+    if categories="$(awk '
+      {
+        line = tolower($0)
+        if (line ~ /(^|[^[:alnum:]])killed([^[:alnum:]]|$)|terminated|signal[[:space:]]+9/) found[1] = 1
+        if (line ~ /outofmemoryerror|out of memory|could not reserve enough space/) found[2] = 1
+        if (line ~ /exception in thread|java\.[[:alnum:]_.]+exception|error occurred during initialization of vm/) found[3] = 1
+        if (line ~ /another android signing operation is active or needs recovery/) found[4] = 1
+        if (line ~ /refusing to overwrite apk or checksum/) found[5] = 1
+        if (line ~ /apk signer certificate does not match the configured android release key/) found[6] = 1
+        if (line ~ /permission denied|operation not permitted/) found[7] = 1
+        if (line ~ /no space left on device|disk quota exceeded/) found[8] = 1
+        if (line ~ /apksigner[^[:cntrl:]]*(failed|error)|failed to sign/) found[9] = 1
+      }
+      END {
+        if (found[1]) print "process termination"
+        if (found[2]) print "JVM memory failure"
+        if (found[3]) print "JVM exception"
+        if (found[4]) print "lock contention or recovery required"
+        if (found[5]) print "output overwrite refusal"
+        if (found[6]) print "signer certificate mismatch"
+        if (found[7]) print "permission failure"
+        if (found[8]) print "disk capacity failure"
+        if (found[9]) print "apksigner failure"
+        if (!found[1] && !found[2] && !found[3] && !found[4] && !found[5] && !found[6] && !found[7] && !found[8] && !found[9]) print "no allowlisted diagnostic matched"
+      }
+    ' "$log" 2>/dev/null)"; then
+      :
+    else
+      categories='diagnostics could not be read'
+    fi
+    while IFS= read -r category; do
+      printf 'Concurrent signing %s diagnostic: %s\n' "$process" "$category" >&2
+    done <<< "$categories"
+  done
+}
 
 mkdir -p "$scratch/concurrent"
+printf 'Killed\nException in thread "main" java.lang.IllegalStateException: /private/test/password\njava.lang.OutOfMemoryError: Java heap space\n' > "$scratch/diagnostic-first.log"
+printf 'Another Android signing operation is active or needs recovery: /Users/test/release.apk.lock\nPermission denied: /private/test/keystore\n' > "$scratch/diagnostic-second.log"
+diagnostic_output="$(report_concurrent_sign_failure 137 1 "$scratch/diagnostic-first.log" "$scratch/diagnostic-second.log" 2>&1)"
+expected_diagnostic_output="$(cat <<'EOF'
+Concurrent signing exit statuses: first=137 second=1
+Concurrent signing first diagnostic: process termination
+Concurrent signing first diagnostic: JVM memory failure
+Concurrent signing first diagnostic: JVM exception
+Concurrent signing second diagnostic: lock contention or recovery required
+Concurrent signing second diagnostic: permission failure
+EOF
+)"
+[[ "$diagnostic_output" == "$expected_diagnostic_output" ]] || { printf 'Concurrent signing failure diagnostics did not match the safe allowlist output.\n' >&2; exit 1; }
+missing_diagnostic_output="$(report_concurrent_sign_failure 1 1 "$scratch/diagnostic-missing.log" "$scratch/diagnostic-second.log" 2>&1)"
+expected_missing_diagnostic_output="$(cat <<'EOF'
+Concurrent signing exit statuses: first=1 second=1
+Concurrent signing first diagnostic: diagnostics could not be read
+Concurrent signing second diagnostic: lock contention or recovery required
+Concurrent signing second diagnostic: permission failure
+EOF
+)"
+[[ "$missing_diagnostic_output" == "$expected_missing_diagnostic_output" ]] || { printf 'Unreadable concurrency diagnostics did not report a safe read failure.\n' >&2; exit 1; }
 export HARNESS_ANDROID_SIGNING_DIR="$scratch/concurrent/android"
 "$repo/scripts/android-release.sh" create-key > "$scratch/create-1.log" 2>&1 &
 first_pid=$!
@@ -386,6 +448,7 @@ if wait "$first_pid"; then first_status=0; else first_status=$?; fi
 if wait "$second_pid"; then second_status=0; else second_status=$?; fi
 if ! { [[ $first_status -eq 0 && $second_status -ne 0 ]] || [[ $first_status -ne 0 && $second_status -eq 0 ]]; }; then
   printf 'Concurrent signing to one output did not have exactly one winner.\n' >&2
+  report_concurrent_sign_failure "$first_status" "$second_status" "$scratch/concurrent-sign-1.log" "$scratch/concurrent-sign-2.log"
   exit 1
 fi
 [[ -f "$scratch/signing/concurrent.apk" && -f "$scratch/signing/concurrent.apk.sha256" ]]
