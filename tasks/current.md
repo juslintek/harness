@@ -20,6 +20,7 @@ Keep unverified acceptance items open.
 
 ## Latest delivery (2026-12-05)
 
+- Desktop lock fixture coordination fix is integrated from the content-only reviewed archive. The child writer atomically publishes readiness, waits until the parent enters the real transaction, expires the browser session while holding SQLite’s real write lock, then releases it after expiry. The test verifies the session was live before the operation, confirms transaction entry, checks redemption/approval remain rejected and authorization rows stay unchanged, and requires the writer to exit successfully. Three separate focused file runs passed 2/2 tests and 11 expectations each; the combined lock/repository/migration run passed 11 tests and 75 expectations. Normal pre-push gates are pending. This proves the fixture reaches the intended lock-wait race and correct authorization behavior, not the precise cause of the earlier CI failure. Proof: `/tmp/desktop-lock-coordination-proof/PROOF.md`; safe one-file archive SHA-256 `7a680deee17b14f58e7f1dcb3d0fba2d4336a69e23d6d381f7af2ac494f1a073`.
 - Zig realtime stress fixture EINTR handling and failure diagnostics are integrated from the
   reviewed one-file archive. Interrupted `poll` retries against its original two-second monotonic
   deadline and connection completion requires `POLLOUT` plus `SO_ERROR == 0`. Existing publisher

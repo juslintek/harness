@@ -145,6 +145,7 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 ## Wave 5: integrated evidence and delivery
 
+- [x] Desktop lock fixture coordination: parent observes its real transaction entry before the child expires the browser session under SQLite’s write lock; the focused fixture run passes. Broader backend gate, push, and new-head CI evidence are recorded in `tasks/current.md` as they complete.
 - [ ] Run full project gates on the integrated checkout and record exact output and environment.
 - [ ] Run Zig format, ReleaseSafe tests, static scan, route inventory, and full shared conformance.
 - [ ] Verify installed packages on every available OS and platform; keep unavailable host checks explicit.
