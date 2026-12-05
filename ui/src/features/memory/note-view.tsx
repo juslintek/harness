@@ -64,6 +64,7 @@ export function NoteView(props: {
   id: string;
   topic: string;
   onDeleted: () => void;
+  onSaved: () => void;
 }): JSX.Element {
   const slug = props.detail.org.slug;
   const [editing, setEditing] = createSignal(false);
@@ -188,6 +189,7 @@ export function NoteView(props: {
                   onSaved={() => {
                     setEditing(false);
                     void reload();
+                    props.onSaved();
                   }}
                 />
               </Show>

@@ -86,6 +86,20 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
   packages CI `47460042704` passed all seven jobs on `f399eec` and produced unsigned artifacts.
   Focused local logs: `/tmp/harness-desktop-auth-http-integration-20261205/`.
 
+## Desktop browser-auth backend prerequisite
+
+- [x] JSON desktop decisions return the redirect payload with HTTP 200 when requested as JSON;
+  browser OIDC resume uses a one-use origin-bound pending ID; route/cache-version changes are in the
+  shared generated contract. Reviewed source archive SHA-256:
+  `978045aba2c7bc821276a6c88c3f66dda555562bd678cdf91454a27e554b7e79`.
+- [x] UI lint/typecheck/unit tests/build passed; full E2E passed 153/153. Actual canonical root
+  responses from Bun with built UI, Bun embedded fallback, Vite dev, and Vite preview each returned
+  200 HTML with frame, referrer, and CSP headers. Direct embedded `/_app` is unverified. Evidence:
+  `/tmp/harness-browser-backend-integration-20261205/`.
+- [ ] Implement Windows/Linux sign-in with native widgets. Browser consent, native callbacks, full
+  account sign-in, and direct `/_app` security headers remain unverified. Do not treat this backend
+  checkpoint as desktop UI completion.
+
 ## Private Git storage checkpoint
 
 - [x] Storage contract: migration 043, owner attempt mapping, monotonic revisions, publication generations, stale-stage/finish/readiness rejection, and operation-specific SQLite return snapshots are integrated in `f8b624e`.
@@ -121,7 +135,7 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 ## Wave 3: Zig full parity and desktop completion
 
-- [ ] Zig: reconcile contract inventory and implement all 195 method/path rows, schemas, statuses, and authorization behaviors.
+- [ ] Zig: reconcile contract inventory and implement all 201 method/path rows, schemas, statuses, and authorization behaviors.
 - [ ] Zig: complete MCP and WebSocket parity; verify no route forwards to TypeScript.
 - [ ] Zig: accounts and router slices follow TypeScript source and `working-docs/plans/multi-account.md` dependencies.
 - [ ] Zig: budgets and usage; memory; reach and federation; deploy and update are implemented and covered by matching scenarios.

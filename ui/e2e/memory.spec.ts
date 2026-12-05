@@ -47,6 +47,7 @@ test.describe("memory", () => {
     await expect(page.getByRole("heading", { name: "deploy" })).toBeVisible();
     await expect(page.getByText("Run the deploy script.")).toBeVisible();
     await expect(page.getByRole("list", { name: "Notes" })).toContainText("how-to/deploy.md");
+    await expect(page.getByText("1 notes", { exact: true })).toBeVisible();
     await expect(page.getByText("No other note links here.")).toBeVisible();
     if (SHOTS) {
       await page.screenshot({ path: `${SHOTS}/memory-1440-light.png` });

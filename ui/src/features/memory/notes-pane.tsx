@@ -200,6 +200,8 @@ export function NotesPane(props: {
               detail={props.detail}
               onClose={() => setCreating(false)}
               onCreated={(id) => {
+                void list.reload();
+                void facets.reload();
                 setCreating(false);
                 location.hash = notesHash(slug(), id);
               }}
@@ -212,6 +214,10 @@ export function NotesPane(props: {
                 id={id}
                 topic={props.topic}
                 onDeleted={() => {
+                  void list.reload();
+                  void facets.reload();
+                }}
+                onSaved={() => {
                   void list.reload();
                   void facets.reload();
                 }}

@@ -20,6 +20,22 @@ Keep unverified acceptance items open.
 
 ## Latest delivery (2026-12-05)
 
+- Desktop browser-auth backend prerequisite is integrated from the reviewed 17-file content archive
+  (SHA-256 `978045aba2c7bc821276a6c88c3f66dda555562bd678cdf91454a27e554b7e79`), plus the approved
+  Vite middleware typing correction. JSON desktop decisions return the redirect payload with HTTP
+  200 when requested as JSON, browser OIDC resume uses a one-use origin-bound pending ID, and the
+  shared generated contract includes the routes and cache versions. Candidate focused auth/store/
+  OIDC/UI-dist tests passed 54 tests; the final UI check passed lint (320 files), typecheck, 32 tests
+  with 91 expectations, and build. Full UI E2E passed 153/153. Actual canonical root requests to
+  Bun with built UI, Bun embedded fallback, Vite dev, and Vite preview each returned 200 HTML with
+  `frame-ancestors 'none'`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`. Logs and
+  numeric exits: `/tmp/harness-browser-backend-integration-20261205/`. Direct embedded `/_app` was
+  not checked, so its frame/referrer headers remain unverified. This is backend prerequisite work;
+  native Windows/Linux clients still need native widgets, and browser consent, native callbacks,
+  and full account sign-in remain open. CI after this push is pending. The preceding general CI run
+  `47493360470` failed the memory-create list refresh E2E; this delivery includes that refresh and
+  the passing full E2E rerun. Native packages run `47493360467` passed all seven jobs before this
+  delivery.
 - Desktop lock fixture coordination fix is integrated from the content-only reviewed archive. The child writer atomically publishes readiness, waits until the parent enters the real transaction, expires the browser session while holding SQLite’s real write lock, then releases it after expiry. The test verifies the session was live before the operation, confirms transaction entry, checks redemption/approval remain rejected and authorization rows stay unchanged, and requires the writer to exit successfully. Three separate focused file runs passed 2/2 tests and 11 expectations each; the combined lock/repository/migration run passed 11 tests and 75 expectations. Normal pre-push gates are pending. This proves the fixture reaches the intended lock-wait race and correct authorization behavior, not the precise cause of the earlier CI failure. Proof: `/tmp/desktop-lock-coordination-proof/PROOF.md`; safe one-file archive SHA-256 `7a680deee17b14f58e7f1dcb3d0fba2d4336a69e23d6d381f7af2ac494f1a073`.
 - Zig realtime stress fixture EINTR handling and failure diagnostics are integrated from the
   reviewed one-file archive. Interrupted `poll` retries against its original two-second monotonic
@@ -144,7 +160,7 @@ prove a Windows/Linux GUI install; check PR workflows separately for CI status.
 
 ## Remaining work
 
-- Zig's 195-route contract parity, sandbox, MCP/WebSocket, and full shared conformance remain open.
+- Zig's 201-route contract parity, sandbox, MCP/WebSocket, and full shared conformance remain open.
 - Windows/Linux app-window behavior, browser sign-in, chat, admin, and target-OS package checks
   remain open.
 - Private Git checkout/runtime integration, live publication and recovery, SRT regression, and
