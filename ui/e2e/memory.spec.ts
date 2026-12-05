@@ -265,15 +265,19 @@ test.describe("memory", () => {
   test("a failed list load shows the error and Retry loads it", async ({ page, stack }) => {
     await signIn(page, stack, ADA);
     let broken = true;
-    await page.route("**/api/orgs/acme/memory/notes?*", (route) => {
+    let failedLoads = 0;
+    await page.route("**/api/orgs/acme/memory/notes?*", async (route) => {
       if (!broken) return route.continue();
-      return route.fulfill({ status: 500, json: { error: "index is locked" } });
+      await route.fulfill({ status: 500, json: { error: "index is locked" } });
+      failedLoads++;
     });
     await page.goto("/#/o/acme/memory");
     await expect(page.getByRole("alert")).toContainText("index is locked");
+    await expect.poll(() => failedLoads).toBe(2);
     broken = false;
     await page.getByRole("button", { name: "Retry" }).click();
     await expect(page.getByText("No notes yet")).toBeVisible();
+    expect(failedLoads).toBe(2);
   });
 
   test("a missing note says so, and an unknown org is not found", async ({ page, stack }) => {

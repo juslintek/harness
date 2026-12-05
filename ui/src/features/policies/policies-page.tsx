@@ -29,15 +29,22 @@ function Effective(props: { detail: OrgDetail; scope: Scope }): JSX.Element {
     <>
       <FormError message={list.error()} />
       <ul class="card-list">
-        <For each={list.data()}>
-          {(item) => (
-            <PolicyRow
-              item={item}
-              scope={props.scope}
-              slug={slug()}
-              onChanged={() => void list.reload()}
-            />
-          )}
+        <For each={list.data()?.map((item) => item.key)}>
+          {(key) => {
+            const item = () => list.data()?.find((entry) => entry.key === key);
+            return (
+              <Show when={item()}>
+                {(current) => (
+                  <PolicyRow
+                    item={current()}
+                    scope={props.scope}
+                    slug={slug()}
+                    onChanged={() => void list.reload()}
+                  />
+                )}
+              </Show>
+            );
+          }}
         </For>
       </ul>
     </>

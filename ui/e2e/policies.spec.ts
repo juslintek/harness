@@ -173,6 +173,67 @@ test("the scope picker switches to a team and writes at that layer", async ({ pa
   await expect(row(page, "autonomy")).toContainText("from task");
 });
 
+test("the first socket open keeps an unsaved policy draft", async ({ page, stack }) => {
+  await signIn(page, stack, ADMIN);
+  await page.evaluate(async () => {
+    await fetch("/api/orgs/acme/teams", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Platform" }),
+    });
+  });
+  let policyLoads = 0;
+  page.on("response", (response) => {
+    if (new URL(response.url()).pathname === "/api/orgs/acme/policies") policyLoads++;
+  });
+  await page.routeWebSocket("**/ws?topic=*", (socket) => {
+    socket.connectToServer();
+  });
+  let holdNextPolicyLoad = false;
+  let resumePolicyLoad: (() => void) | undefined;
+  let policyLoadStarted: (() => void) | undefined;
+  const pendingPolicyLoad = new Promise<void>((resolve) => {
+    policyLoadStarted = resolve;
+  });
+  await page.route("**/api/orgs/acme/policies*", async (route) => {
+    if (!holdNextPolicyLoad) return route.continue();
+    holdNextPolicyLoad = false;
+    policyLoadStarted?.();
+    await new Promise<void>((resolve) => {
+      resumePolicyLoad = resolve;
+    });
+    await route.continue();
+  });
+  await page.goto("/#/o/acme/policies");
+  await expect(row(page, "hiring.decision")).toBeVisible();
+  await page.getByLabel("Apply to", { exact: true }).selectOption("team");
+  await expect(page.getByLabel("Team", { exact: true })).toContainText("Platform");
+  await expect.poll(() => policyLoads).toBeGreaterThanOrEqual(3);
+  const input = page.getByLabel("Who decides hires for this team");
+  await page.getByRole("button", { name: "Edit Who decides hires" }).click();
+  await input.selectOption("human");
+  holdNextPolicyLoad = true;
+  await page.evaluate(async () => {
+    const response = await fetch("/api/orgs/acme/memory/notes", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        scope: "org",
+        rel: `e2e/policy-draft-${Date.now()}.md`,
+        body: "This write publishes an org memory update for the open policy page.",
+      }),
+    });
+    if (!response.ok) throw new Error(`Memory write failed: ${response.status}`);
+  });
+  await pendingPolicyLoad;
+  resumePolicyLoad?.();
+  await expect(input).toHaveValue("human");
+  await page.getByRole("button", { name: "Save for team" }).click();
+  await usePasskey(page);
+  await expect(row(page, "hiring.decision")).toContainText("from team");
+  await expect(row(page, "hiring.decision")).toContainText("Human");
+});
+
 test("a budget is created, shown with its state, edited and deleted after confirming", async ({
   page,
   stack,
