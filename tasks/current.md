@@ -24,15 +24,17 @@ Keep unverified acceptance items open.
   (SHA-256 `978045aba2c7bc821276a6c88c3f66dda555562bd678cdf91454a27e554b7e79`), plus the approved
   Vite middleware typing correction. JSON desktop decisions return the redirect payload with HTTP
   200 when requested as JSON, browser OIDC resume uses a one-use origin-bound pending ID, and the
-  shared generated contract includes the routes and cache versions. Candidate focused auth/store/
+  shared generated contract includes the decision response schema; related cache versions were
+  updated in the service workers. Candidate focused auth/store/
   OIDC/UI-dist tests passed 54 tests; the final UI check passed lint (320 files), typecheck, 32 tests
   with 91 expectations, and build. Full UI E2E passed 153/153. Actual canonical root requests to
   Bun with built UI, Bun embedded fallback, Vite dev, and Vite preview each returned 200 HTML with
   `frame-ancestors 'none'`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`. Logs and
   numeric exits: `/tmp/harness-browser-backend-integration-20261205/`. Direct embedded `/_app` was
   not checked, so its frame/referrer headers remain unverified. This is backend prerequisite work;
-  native Windows/Linux clients still need native widgets, and browser consent, native callbacks,
-  and full account sign-in remain open. CI after this push is pending. The preceding general CI run
+  native Windows/Linux clients use native widgets, and completing the browser sign-in handoff,
+  consent, and native callback flow remains open. CI after this push is pending. The preceding
+  general CI run
   `47493360470` failed the memory-create list refresh E2E; this delivery includes that refresh and
   the passing full E2E rerun. Native packages run `47493360467` passed all seven jobs before this
   delivery.
