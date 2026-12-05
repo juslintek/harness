@@ -173,7 +173,7 @@ const wrappedApp = new Proxy(app, {
         return response;
       }
       if (request.method === "GET" && /^\/api\/tasks\/[^/]+$/.test(url.pathname)) {
-        taskDetailReadCount++;
+        const readId = ++taskDetailReadCount;
         if (failNextTaskDetailRead) {
           failNextTaskDetailRead = false;
           if (holdTaskDetailReadsAfterFailure) {
@@ -205,13 +205,14 @@ const wrappedApp = new Proxy(app, {
           const detail = await response.clone().json() as Record<string, unknown>;
           if (mode === "omit") delete detail.editHash;
           else detail.editHash = mode === "wrong-type" ? 42 : "not-a-sha256-hash";
-          process.stdout.write(`${JSON.stringify({ type: "task-edit-hash-modified", path: url.pathname, mode })}\n`);
+          process.stdout.write(`${JSON.stringify({ type: "task-edit-hash-modified", path: url.pathname, mode, readId })}\n`);
           return Response.json(detail, { status: response.status });
         }
         if (holdNextTaskDetailResponse || holdTaskDetailResponsesFor === url.pathname) {
           holdNextTaskDetailResponse = false;
           const requestId = ++nextTaskDetailResponseId;
-          process.stdout.write(`${JSON.stringify({ type: "held-task-detail-response", path: url.pathname, requestId, readCount: taskDetailReadCount })}\n`);
+          const detail = response.ok ? await response.clone().json() as Record<string, unknown> : null;
+          process.stdout.write(`${JSON.stringify({ type: "held-task-detail-response", path: url.pathname, requestId, readId, readCount: taskDetailReadCount, status: response.status, hasValidEditHash: detail !== null && typeof detail.editHash === "string" && /^[a-f0-9]{64}$/i.test(detail.editHash) })}\n`);
           await new Promise<void>((resolve) => { heldTaskDetailResponses.set(requestId, { path: url.pathname, release: resolve }); });
           process.stdout.write(`${JSON.stringify({ type: "released-task-detail-response", path: url.pathname, requestId })}\n`);
         }

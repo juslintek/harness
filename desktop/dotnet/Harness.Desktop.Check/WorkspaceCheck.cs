@@ -347,9 +347,29 @@ static class WorkspaceCheck
                 "a later refresh replaced the hashless reload compatibility message or enabled Save");
             fixture.Send("restore-task-edit-hash");
             fixture.WaitFor("task-edit-hash-restored");
+            fixture.Send("hold-task-detail-responses", editorTask.Id);
+            fixture.WaitForPumping("armed-task-detail-responses",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+            var detailReadsBeforeCapabilityRestore = fixture.Snapshot().TaskDetailReads;
             Click(window, "Refresh tasks");
-            Wait(() => editorStatus.Text == "Task fields loaded from the server." && !editorSave.IsEnabled,
-                "restoring valid capability after explicit reload unexpectedly re-enabled a clean draft");
+            var restoredCapabilityRead = fixture.WaitForPumping("held-task-detail-response",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}" &&
+                    message.GetProperty("readId").GetInt32() > detailReadsBeforeCapabilityRestore);
+            Expect(restoredCapabilityRead.GetProperty("hasValidEditHash").GetBoolean(),
+                $"the task detail refresh after restoring edit-hash support returned no valid capability: {restoredCapabilityRead}");
+            fixture.Send("release-task-detail-responses", editorTask.Id);
+            fixture.WaitForPumping("released-task-detail-responses",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}" &&
+                    message.GetProperty("count").GetInt32() > 0);
+            try
+            {
+                Wait(() => editorStatus.Text == "Task fields loaded from the server." && !editorSave.IsEnabled,
+                    "restoring valid capability after explicit reload unexpectedly re-enabled a clean draft");
+            }
+            catch (TimeoutException error)
+            {
+                throw new TimeoutException($"{error.Message}; status={editorStatus.Text}; saveEnabled={editorSave.IsEnabled}", error);
+            }
 
             fixture.Send("fail-next-task-detail-read-and-hold-retry");
             fixture.WaitFor("task-detail-read-failure-armed");
