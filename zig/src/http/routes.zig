@@ -24,6 +24,7 @@ const board = @import("../board/routes.zig");
 const runtimes = @import("../runtimes/manager.zig");
 const ws = @import("ws.zig");
 const Hub = @import("../realtime/hub.zig").Hub;
+const task_triage = @import("../router/service.zig").Service;
 
 pub const Method = policy.Method;
 pub const Policy = policy.Policy;
@@ -47,6 +48,8 @@ pub const Services = struct {
     hub: ?*Hub = null,
     /// The run manager; null in tests and server modes that do not start runtimes.
     manager: ?*runtimes.Manager = null,
+    /// The per-home asynchronous task triage worker.
+    triage: ?*task_triage = null,
     /// HARNESS_HOME as expanded by the configuration; the approval routes refuse what touches it.
     home: []const u8 = "",
 };
@@ -189,7 +192,7 @@ pub const table = [_]Route{
     .{ .method = .POST, .path = "/api/projects/:id/grants", .handler = orgs.grant, .policy = .{ .session = true, .step_up = true, .origin = true } },
     .{ .method = .GET, .path = "/api/projects/:id/members", .handler = board.listMembers, .policy = .{ .session = true } },
     .{ .method = .GET, .path = "/api/projects/:id/tasks", .handler = board.listTasks, .policy = .{ .session = true } },
-    row(.POST, "/api/projects/:id/tasks", .{ .session = true, .origin = true }),
+    .{ .method = .POST, .path = "/api/projects/:id/tasks", .handler = board.createTask, .policy = .{ .session = true, .origin = true } },
     .{ .method = .GET, .path = "/api/quota", .handler = usage_routes.getQuota, .policy = .{ .session = true, .admin = true } },
     .{ .method = .POST, .path = "/api/quota", .handler = usage_routes.postQuota, .policy = .{ .session = true, .admin = true, .origin = true } },
     row(.GET, "/api/router/registry", .{ .session = true, .admin = true }),
@@ -201,9 +204,9 @@ pub const table = [_]Route{
     .{ .method = .POST, .path = "/api/runs/:id/kill", .handler = runtime_routes.kill, .policy = .{ .session = true, .admin = true, .step_up = true, .origin = true } },
     .{ .method = .GET, .path = "/api/search", .handler = logs_api.search, .policy = .{ .session = true, .admin = true } },
     .{ .method = .GET, .path = "/api/tasks/:id", .handler = board.taskDetail, .policy = .{ .session = true } },
-    row(.PATCH, "/api/tasks/:id", .{ .session = true, .origin = true }),
+    .{ .method = .PATCH, .path = "/api/tasks/:id", .handler = board.patchTask, .policy = .{ .session = true, .origin = true } },
     row(.POST, "/api/tasks/:id/checkout", .{ .session = true, .origin = true }),
-    row(.POST, "/api/tasks/:id/comments", .{ .session = true, .origin = true }),
+    .{ .method = .POST, .path = "/api/tasks/:id/comments", .handler = board.createComment, .policy = .{ .session = true, .origin = true } },
     row(.DELETE, "/api/tasks/:id/deps", .{ .session = true, .origin = true }),
     row(.POST, "/api/tasks/:id/deps", .{ .session = true, .origin = true }),
     row(.POST, "/api/tasks/:id/move", .{ .session = true, .origin = true }),

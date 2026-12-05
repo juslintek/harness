@@ -15,12 +15,12 @@ Keep unverified acceptance items open.
   files. The final `bun run check` passed 2,365 tests with 0 failures and 9,011 expectations across
   324 files; both SQLite fault paths were reproduced and their retry behavior is covered. Focused C2
   board-write/effects conformance passed 15/15 tests and 140/140 expectations on TypeScript.
-- The Zig heartbeat cap-log OOM boundary fix and restored per-member rolling-hour assertion remain
-  uncommitted in the Zig worktree pending fresh review. The native test build reports 765/765 tests
-  passed in its main test artifact; the standalone build passed 8/8 steps. The same two C2
-  board-write/effects scenarios passed 15/15 tests and 140/140 expectations against the final Zig
-  binary. Full contract parity remains open. Native Task 3 editor work is unmerged, with three new
-  review fixes still underway.
+- The integrated Zig slice adds board writes, committed heartbeat effects, and queued task triage.
+  Fresh review fixes the SQLite writer-lock timestamp race and waits for triage completion in the
+  conformance assertions. The candidate passed 779/779 ReleaseSafe server tests, a fresh
+  ReleaseSafe build, and the three C2 board suites on TypeScript and Zig (16/16 tests, 167
+  expectations each). Full Zig contract parity and sandbox execution remain open. Native Task 3
+  field editing is integrated in `4f310c73`; target-OS GUI proof remains open.
 
 The primary checkout is `/Users/linasjusys/harness` on `feat/platform-completion-20261204`. The
 bounded Zig board-read slice is integrated in commit `e2b56e19` (`feat: add Zig board read routes`):
@@ -49,8 +49,11 @@ The delivery push completed at `4ee56d3d`; local and remote feature heads matche
 remains a draft. The normal pre-push hook passed its selected Android, iOS, and protected-branch
 checks. `deps`, `dup`, `knip`, `size`, `test`, and `typecheck` were skipped because the push had no
 matching files, so they are not backend gate evidence. Fresh CI runs `47412168186` (general) and
-`47412167926` (native packages) were queued for this head. Local .NET integration proof is recorded
-above and remains separate from those workflows.
+`47412167926` (native packages) were queued for this earlier head. Later general CI run
+`47451135016` and native packages run `47451135003` each passed all seven jobs on remote feature
+head `50b0414e`; both produced unsigned artifacts and predate the current Zig integration. Check
+CI again after the new push. Local .NET integration proof is recorded above and remains separate
+from those workflows.
 
 At the clean feature base `be81808d`, both GitHub workflows had all seven jobs successful. Native
 Task 3 field editing is integrated in `4f310c73`. On that integrated head, Desktop and

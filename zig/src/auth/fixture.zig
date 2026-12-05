@@ -27,6 +27,7 @@ pub const Fixture = struct {
 
     pub fn destroy(self: *Fixture) void {
         self.app.withLock({}, uninstall);
+        self.app.deinit();
         self.db.close();
         self.gpa.destroy(self);
     }

@@ -249,8 +249,26 @@ test "laya: bodies that fail the zod schema are bad_body" {
         ,
         \\{"model":"x","answers":{"d":{"type":"noul","noul":"0.3"}}}
         ,
+        \\{"model":"x","answers":{"d":{"type":"noul","noul":1e309}}}
+        ,
+        \\{"model":"x","answers":{"d":{"type":"noul","noul":-1e309}}}
+        ,
+        \\{"model":"x","answers":{"s":{"type":"score","probabilities":{"0":-1e309}}}}
+        ,
     };
     for (bad) |body| try expectFailed(.bad_body, &.{.{ .body = body }}, 1500);
+}
+
+test "laya: finite numbers remain accepted by every answer field" {
+    const stub = try Stub.start(&.{.{ .body =
+        \\{"model":"x","answers":{"d":{"type":"noul","noul":-1},"s":{"type":"score","score":1.25,"probabilities":{"0":1e308}}}}
+    }});
+    defer stub.stop();
+    var res = try decideAgainst(stub, 1500);
+    defer res.deinit();
+    try std.testing.expectEqual(@as(f64, -1), res.ok.get("d").?.noul);
+    try std.testing.expectEqual(@as(f64, 1.25), res.ok.get("s").?.score.score.?);
+    try std.testing.expectEqual(@as(f64, 1e308), res.ok.get("s").?.score.probabilities[0].p);
 }
 
 test "laya: duplicate keys keep the last value and a missing score is null" {

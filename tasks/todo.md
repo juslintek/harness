@@ -2,7 +2,16 @@
 
 Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must end with evidence or an explicit blocker, owner, and next action. Do not call an item complete from a source diff alone.
 
-## Current evidence (2026-12-04)
+## Current evidence (2026-12-05)
+
+- Zig board writes, committed task effects, and asynchronous triage are integrated on the feature
+  branch. Review fixes ensure patch timestamps are sampled after SQLite grants the writer lock and
+  triage assertions wait for the in-process prior transaction. Candidate verification passed 779/779
+  ReleaseSafe server tests, a fresh ReleaseSafe server build, and the three C2 board scenarios on
+  both TypeScript and Zig (16/16 tests, 167 expectations per target). TypeScript typecheck, targeted
+  Biome, Zig formatting, and `git diff --check` passed. Full Zig parity, sandbox, MCP/WebSocket, and
+  installed-runtime proof remain open. Full command output is in
+  `/tmp/zig-board-review-fixes-20261205/verification-current-final.log`.
 
 - Integrated Zig board-read slice: commit `e2b56e19` adds `GET /api/projects/:id/tasks`,
   `/members`, `/deps`, and `GET /api/tasks/:id`, resolving project scope before SQLite queries.
@@ -16,12 +25,11 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
   all seven jobs successful. Backend conditional task edits are integrated in `392abe18`; the
   lease-test timing fix is `2983dfba`. The observational full gate passed 2,362 tests and 8,996
   expectations across 323 files, but a prior normal full gate had one unexplained MCP 401. The
-  required normal uninstrumented pre-push hooks still need to run; the Task 3 native editor UI is
-  not implemented. Evidence: `/tmp/native-task-edit-contract-logs/auth-observed-valid-001/`.
-- Native workspace checkpoint 1 remains read-only org/project/task UI and API foundation. Avalonia
-  checks ran headless on macOS; Windows/Linux window behavior, native board action controls,
-  realtime UI, chat, admin, and browser passkey/OIDC remain open. Prior native and macOS evidence is
-  recorded below; it does not prove target-OS behavior.
+  normal uninstrumented pre-push hooks still need to run for new changes. Evidence:
+  `/tmp/native-task-edit-contract-logs/auth-observed-valid-001/`.
+- Historical headless checks cover the integrated native actions/realtime (`48469c84`) and field
+  editor (`4f310c73`) on macOS. Windows/Linux window behavior, chat, admin, and browser passkey/OIDC
+  remain open; headless results do not prove target-OS behavior.
 - Installed-package task/sandbox proof, full Zig conformance, private checkout/runtime integration,
   live publication/recovery, SRT regression, and quiescent legacy worktree adoption remain open.
   Signing infrastructure and trusted Apple/Windows identities also remain unavailable.
@@ -50,6 +58,7 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 ## Wave 2: Zig foundations and desktop UI foundation
 
 - [x] Bounded Zig board-read slice: project tasks, members and dependencies plus task detail; fresh project-scope check, repository tests, and shared HTTP scenario pass for TypeScript and Zig. Full Zig parity remains open.
+- [x] Zig board writes/effects/triage slice: task create, conditional edit, comments, committed heartbeat effects, and asynchronous estimates; reviewed SQLite timestamp and triage ordering regressions have deterministic coverage. ReleaseSafe tests and focused C2 scenarios pass on both TypeScript and Zig; full parity and sandbox remain open.
 - [ ] Zig owner: implement sandbox parity and tests without loosening guard policy.
 - [ ] Zig owner: implement board/chat foundation and MCP/WebSocket semantics required by the contract.
 - [ ] Zig owner: add shared conformance scenarios and prove TS passes while Zig's initial failure is meaningful.
@@ -75,9 +84,10 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 - [x] Native release preparation checkpoint: add the unsigned package workflow, manual main-only signed preflight, Android signing/recovery helper and check, macOS bundle runtime check, and signing prerequisites. Source review passed; normal commit hooks passed. Android APK signing/recovery/concurrency and .NET 10.0.403 Release publishes for win-x64/linux-x64/linux-arm64 have local evidence; universal macOS Swift/Zig/UI build and fresh-HOME health/shutdown check passed. Android testing used disposable keys; no production signing key was accessed.
 - [ ] Signed CI remains blocked on a restricted `harness-signing` runner group and protected `native-signing` environment, plus Apple Developer ID/notarization and Apple Distribution identities/provisioning profile, and a trusted Windows Authenticode identity. Owner: repository owner; next action: configure these external prerequisites, then run signed mode from `main` and verify the resulting signatures. No credentials or identities are configured in this checkpoint.
-- [ ] Await PR #12 CI runs `47412168186` and `47412167926` for head `4ee56d3d`; the PR remains a
-  draft. Successful previous-head runs `47392845564` and `47392845514` predate native Task 2. The
-  earlier TypeScript shutdown failure in `47317292709` is historical; its fix is included.
+- [ ] Check PR #12 CI after pushing this integration; the PR remains a draft. General CI run
+  `47451135016` and native packages run `47451135003` each passed all seven jobs on the preceding
+  feature head `50b0414e` with unsigned artifacts, so they predate this delivery. The earlier
+  TypeScript shutdown failure in `47317292709` is historical; its fix is included.
 - [ ] Android: build native package; document private local signing-key generation and verify signature without exposing key material.
 - [ ] iOS: prepare native package workflow and document required Apple identity/enrollment; trusted signature remains blocked until supplied.
 - [ ] macOS: prepare native release workflow and verify trusted signature/notarization when Apple identity is available.

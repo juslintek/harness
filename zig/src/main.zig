@@ -107,6 +107,9 @@ test {
     _ = @import("guard/check.zig");
     _ = @import("heartbeat/triggers.zig");
     _ = @import("laya/client.zig");
+    _ = @import("laya/task.zig");
+    _ = @import("router/service_test.zig");
+    _ = @import("tracking/estimates.zig");
     _ = @import("mcp/server.zig");
     _ = @import("agents/specs.zig");
     _ = @import("runtimes/process.zig");
