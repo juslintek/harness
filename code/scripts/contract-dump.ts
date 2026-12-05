@@ -61,7 +61,10 @@ function policyOf(chain: Row[], row: Row): object {
     loopback: LOOPBACK_PATHS.has(row.path),
     orgAdmin: has("requireOrgAdmin"),
     // Mutations need Origin through mutationOriginGuard; /ws is a GET that needs it too.
-    origin: has("originGuard") || (!SAFE_METHODS.has(row.method) && has("mutationOriginGuard")),
+    origin:
+      has("originGuard") ||
+      (!SAFE_METHODS.has(row.method) &&
+        (has("mutationOriginGuard") || has("desktopPostOriginGuard"))),
     public: !has("sessionMiddleware"),
     rateLimited: has("rateLimit"),
     session: has("sessionMiddleware"),

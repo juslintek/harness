@@ -15,7 +15,12 @@ function clientKey(c: Context, trustProxy: boolean): string {
 }
 
 // In memory on purpose: a restart resets the counters, and the throttle only has to slow guessing.
-export function rateLimit(limit: number, windowMs: number, trustProxy = false): MiddlewareHandler {
+export function rateLimit(
+  limit: number,
+  windowMs: number,
+  trustProxy = false,
+  error = "too many attempts",
+): MiddlewareHandler {
   const hits = new Map<string, { count: number; resetAt: number }>();
   return async function rateLimit(c, next) {
     const address = clientKey(c, trustProxy);
@@ -30,7 +35,7 @@ export function rateLimit(limit: number, windowMs: number, trustProxy = false): 
     hits.set(address, entry);
     if (entry.count > limit) {
       c.header("retry-after", String(Math.ceil((entry.resetAt - now) / 1000)));
-      return c.json({ error: "too many attempts" }, 429);
+      return c.json({ error }, 429);
     }
     await next();
   };

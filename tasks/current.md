@@ -20,16 +20,20 @@ Keep unverified acceptance items open.
 
 ## Latest delivery (2026-12-05)
 
-- The desktop authorization store is integrated with schema migration 044. The focused store/auth
-  suite passed 32 tests and 1,148 expectations; contract checks passed 3 tests and 33 expectations.
-  The three C2 board scenarios passed 16 tests and 167 expectations on both TypeScript and the
-  freshly built Zig server. Zig ReleaseSafe tests passed 948 total (779 server tests), and the
-  corpus fixture binary passed 75 tests directly. This proves store and migration integration
-  only; HTTP routes, real WebAuthn user verification, and browser/native sign-in remain open.
-  Full logs are in `/tmp/harness-desktop-auth-integration-20261205/`.
-- Before this delivery, general CI run `47460042689` and native packages run `47460042704` each
-  passed all seven jobs on `f399eec`; both produced unsigned artifacts and predate the auth store.
-  CI for the new commit is pending.
+- Desktop authorization now has six HTTP routes integrated with schema migration 044. On the
+  integrated source, the focused desktop auth/store/passkey/HTTP and contract tests passed 58 tests
+  with 1,523 expectations. The contract test confirms the generated 201-route inventory and the six
+  desktop routes; mutating desktop routes require the actual Origin guard and step-up enforces the
+  user-verification policy. These tests do not prove a real authenticator/browser ceremony, browser
+  consent/resume, native callbacks, or end-to-end account sign-in. Logs for this integration are in
+  `/tmp/harness-desktop-auth-http-integration-20261205/`.
+- The earlier store/migration validation remains separate: 32 focused auth/store tests with 1,148
+  expectations; three C2 board scenarios passed 16 tests/167 expectations on TypeScript and freshly
+  built Zig; Zig ReleaseSafe passed 948 tests (779 server), and its corpus fixture passed 75 tests.
+  These historical counts are not rerun by the HTTP slice.
+- Earlier general CI `47460042689` and native packages CI `47460042704` each passed all seven jobs
+  on `f399eec`; both produced unsigned artifacts and predate the desktop auth store. CI for the
+  current integration commit is pending.
 - TypeScript task effects are integrated in `c466c974` across the six approved board/heartbeat
   files. The final `bun run check` passed 2,365 tests with 0 failures and 9,011 expectations across
   324 files; both SQLite fault paths were reproduced and their retry behavior is covered. Focused C2

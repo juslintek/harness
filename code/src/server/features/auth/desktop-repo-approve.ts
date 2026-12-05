@@ -5,6 +5,7 @@ import {
   type DesktopFailure,
   type DesktopResult,
   immediate,
+  liveApprovedDecisionBelongsTo,
   randomValue,
   type VerifiedDesktopStepUp,
   validOrigin,
@@ -73,7 +74,10 @@ function approvePending(
         WHERE id = ? AND origin = ? AND status = 'pending' AND expires_at > ?`,
     )
     .get(requestId, origin, now);
-  if (!row) return "unavailable";
+  if (!row)
+    return liveApprovedDecisionBelongsTo(db, origin, requestId, browserSessionId, now)
+      ? "conflict"
+      : "unavailable";
   const browser = activeSession(db, browserSessionId, now);
   if (!browser) return "forbidden";
   const failure =

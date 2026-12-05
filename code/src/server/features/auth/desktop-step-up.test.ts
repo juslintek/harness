@@ -112,6 +112,16 @@ test("approval checks the immutable proof binding and consumed replacement chall
       33_000,
     ).ok,
   ).toBe(true);
+  expect(
+    approveDesktopAuthorization(
+      fixture.db,
+      ORIGIN,
+      fixture.requestId,
+      fixture.browser.id,
+      proof,
+      33_000,
+    ),
+  ).toMatchObject({ ok: false, error: "conflict" });
 });
 
 test("step-up redemption changes only target freshness and requires the exact cookie", () => {

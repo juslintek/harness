@@ -8,6 +8,7 @@ import {
   type DesktopFailure,
   type DesktopResult,
   immediate,
+  liveApprovedDecisionBelongsTo,
   pendingAuthorization,
   s256,
   validOrigin,
@@ -117,7 +118,10 @@ export function denyDesktopAuthorization(
   return immediate(db, (): DesktopResult<{ state: string; callbackUri: string }> => {
     const transactionNow = now ?? Date.now();
     const row = pendingAuthorization(db, origin, requestId, transactionNow);
-    if (!row) return { ok: false, error: "unavailable" };
+    if (!row)
+      return liveApprovedDecisionBelongsTo(db, origin, requestId, browserSessionId, transactionNow)
+        ? { ok: false, error: "conflict" }
+        : { ok: false, error: "unavailable" };
     const failure = denialFailure(db, row, browserSessionId, transactionNow);
     if (failure) return { ok: false, error: failure };
     const deleted = db

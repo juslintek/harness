@@ -223,6 +223,17 @@ export function finishLogin(
   return verifyAssertion(db, rp, challengeId, "login", null, response);
 }
 
+export async function verifyStepUpAssertion(
+  db: Database,
+  rp: Rp,
+  userId: string,
+  challengeId: string,
+  response: AuthenticationResponseJSON,
+): Promise<{ ok: true; verifiedAt: number } | Failure> {
+  const result = await verifyAssertion(db, rp, challengeId, "step_up", userId, response);
+  return result.ok ? { ok: true, verifiedAt: Date.now() } : result;
+}
+
 export async function finishStepUp(
   db: Database,
   rp: Rp,
@@ -231,9 +242,9 @@ export async function finishStepUp(
   challengeId: string,
   response: AuthenticationResponseJSON,
 ): Promise<{ ok: true } | Failure> {
-  const result = await verifyAssertion(db, rp, challengeId, "step_up", userId, response);
+  const result = await verifyStepUpAssertion(db, rp, userId, challengeId, response);
   if (!result.ok) return result;
-  const now = Date.now();
+  const now = result.verifiedAt;
   const updated = db
     .query(
       `UPDATE sessions SET step_up_at = ?

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 const randomValue = z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/);
 const challenge = z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/);
+export const desktopRequestId: z.ZodString = randomValue;
 const callbackUri = z.string().refine((value) => {
   const match = /^http:\/\/(127\.0\.0\.1|\[::1\]):([0-9]+)\/desktop\/callback$/.exec(value);
   if (!match?.[2]) return false;
@@ -23,6 +24,7 @@ export type DesktopRedeemBody = {
   state: string;
   callbackUri: string;
 };
+export type DesktopStepUpBody = { challengeId: string; response: unknown };
 export type DesktopAuthorizationDescription = { purpose: DesktopPurpose; expiresAt: number };
 export type DesktopAuthorizationCreated = {
   requestId: string;
@@ -48,6 +50,17 @@ export const desktopRedeemBody: z.ZodType<DesktopRedeemBody> = z
     codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
     state: randomValue,
     callbackUri,
+  })
+  .strict();
+
+export const desktopEmptyBody: z.ZodType<Record<string, never>> = z.object({}).strict();
+
+export const desktopStepUpBody: z.ZodType<DesktopStepUpBody> = z
+  .object({
+    challengeId: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+    response: z.unknown(),
   })
   .strict();
 

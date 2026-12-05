@@ -2,7 +2,10 @@ import type { Database } from "bun:sqlite";
 import type { DesktopCreateBody, DesktopPurpose } from "../../../shared/desktop-auth";
 import { safeEqual } from "./admin";
 import { approveDesktopAuthorization as approveAuthorization } from "./desktop-repo-approve";
-import { bindDesktopChallenge as bindChallenge } from "./desktop-repo-challenges";
+import {
+  bindDesktopChallenge as bindChallenge,
+  captureDesktopStepUpBinding as captureStepUpBinding,
+} from "./desktop-repo-challenges";
 import {
   activeSession,
   callbackAllowed,
@@ -10,6 +13,7 @@ import {
   type DesktopInitiator,
   type DesktopResult,
   immediate,
+  liveApprovedDecisionBelongsTo,
   pruneExpired,
   randomValue,
   validOrigin,
@@ -17,6 +21,7 @@ import {
 import { sha256Hex } from "./sessions";
 
 export const approveDesktopAuthorization: typeof approveAuthorization = approveAuthorization;
+export const captureDesktopStepUpBinding: typeof captureStepUpBinding = captureStepUpBinding;
 
 const REQUEST_TTL_MS = 5 * 60 * 1000;
 const MAX_ACTIVE_REQUESTS = 1000;
@@ -70,6 +75,29 @@ function createPendingAuthorization(
 
 export function pruneDesktopAuthorizations(db: Database, now?: number): number {
   return immediate(db, () => pruneExpired(db, now ?? Date.now()));
+}
+
+export function desktopDecisionPurpose(
+  db: Database,
+  origin: string,
+  requestId: string,
+  browserSessionId: string,
+  now?: number,
+): DesktopPurpose | "conflict" | null {
+  if (!validOrigin(origin)) return null;
+  return immediate(db, () => {
+    const transactionNow = now ?? Date.now();
+    const pending = db
+      .query<{ purpose: DesktopPurpose }, [string, string, number]>(
+        `SELECT purpose FROM desktop_authorizations
+        WHERE id = ? AND origin = ? AND status = 'pending' AND expires_at > ?`,
+      )
+      .get(requestId, origin, transactionNow);
+    if (pending) return pending.purpose;
+    return liveApprovedDecisionBelongsTo(db, origin, requestId, browserSessionId, transactionNow)
+      ? "conflict"
+      : null;
+  });
 }
 
 export function createDesktopAuthorization(

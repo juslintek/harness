@@ -43,6 +43,12 @@ export interface AuthorizationRow {
   status: "pending" | "approved";
 }
 
+interface ApprovedDecisionRow {
+  purpose: DesktopPurpose;
+  target_session_id: string | null;
+  browser_session_id: string | null;
+}
+
 export interface LiveSession {
   id: string;
   user_id: string;
@@ -93,6 +99,27 @@ export function activeSession(db: Database, id: string, now: number): LiveSessio
       )
       .get(id, now) ?? null
   );
+}
+
+export function liveApprovedDecisionBelongsTo(
+  db: Database,
+  origin: string,
+  requestId: string,
+  browserSessionId: string,
+  now: number,
+): boolean {
+  const row = db
+    .query<ApprovedDecisionRow, [string, string, number]>(
+      `SELECT purpose, target_session_id, browser_session_id FROM desktop_authorizations
+        WHERE id = ? AND origin = ? AND status = 'approved' AND expires_at > ?`,
+    )
+    .get(requestId, origin, now);
+  if (!row || row.browser_session_id !== browserSessionId) return false;
+  const browser = activeSession(db, browserSessionId, now);
+  if (!browser) return false;
+  if (row.purpose === "login") return true;
+  const target = row.target_session_id ? activeSession(db, row.target_session_id, now) : null;
+  return Boolean(target && target.id !== browser.id && target.user_id === browser.user_id);
 }
 
 export function pendingAuthorization(

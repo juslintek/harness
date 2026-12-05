@@ -15,6 +15,7 @@ import {
   requireInstanceAdmin,
   sessionMiddleware,
 } from "./features/auth/api";
+import { desktopAuthRoutes, desktopResponsePolicy } from "./features/auth/desktop-routes";
 import { publicAuthRoutes } from "./features/auth/routes";
 import { accountRoutes } from "./features/auth/routes-account";
 import { boardRoutes } from "./features/board/routes";
@@ -256,6 +257,7 @@ export function createApp(deps: AppDeps): Hono {
   const { db } = deps;
   const app = new Hono();
   app.use(secureHeaders());
+  app.use("/api/auth/desktop/*", desktopResponsePolicy);
   // The browser entry on the loopback IP cannot sign in (WebAuthn refuses IP RP IDs), so send it on.
   app.get("/", (c, next) =>
     c.req.header("host") === `127.0.0.1:${deps.port}` ? c.redirect(deps.rp.origin) : next(),
@@ -272,6 +274,7 @@ export function createApp(deps: AppDeps): Hono {
   mountMcp(app, deps);
   app.route("/api/guard/hook", guardHook(db));
   mountOauth(app, deps);
+  app.route("/api/auth/desktop", desktopAuthRoutes(deps));
   app.use("/api/*", mutationOriginGuard(deps.rp.origin));
   app.route(
     "/api/auth",

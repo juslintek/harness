@@ -49,11 +49,15 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
   contract tests passed 3/3 with 33 expectations. The three C2 board scenarios passed 16/16 with
   167 expectations on both TypeScript and the freshly built Zig server. Zig ReleaseSafe tests passed
   948 total, including 779 server tests; the corpus fixture binary passed 75 tests directly.
-- [ ] HTTP routes, real WebAuthn user verification, browser/native sign-in and end-to-end account
-  flow remain open. Store evidence does not complete these gates.
-- [ ] CI for the new integration commit is pending. Before it, general CI `47460042689` and native
-  packages CI `47460042704` each passed all seven jobs on `f399eec`; both produced unsigned
-  artifacts. Local logs: `/tmp/harness-desktop-auth-integration-20261205/`.
+- [x] Six desktop authorization HTTP routes, Origin/Host policy, browser-session binding, approval,
+  denial, redemption and step-up are integrated. Focused store/auth/passkey/HTTP and contract tests
+  passed 58 tests with 1,523 expectations; the generated contract has 201 routes. This is API and
+  isolated-store evidence only.
+- [ ] A real authenticator/browser ceremony, browser consent/resume, native callbacks, and full
+  account sign-in remain open. Route tests verify the user-verification policy only.
+- [ ] CI for the HTTP integration commit is pending. Earlier general CI `47460042689` and native
+  packages CI `47460042704` passed all seven jobs on `f399eec` and produced unsigned artifacts.
+  Focused local logs: `/tmp/harness-desktop-auth-http-integration-20261205/`.
 
 ## Private Git storage checkpoint
 

@@ -31,7 +31,8 @@ function bindPendingChallenge(
     .get(challengeId, now);
   if (!browser || !target || browser.id === target.id || browser.user_id !== target.user_id)
     return "forbidden";
-  if (!challenge || challenge.user_id !== target.user_id) return "invalid_input";
+  if (!challenge) return "invalid_input";
+  if (challenge.user_id !== target.user_id) return "forbidden";
   const update = db
     .query(
       `UPDATE desktop_authorizations
@@ -63,4 +64,53 @@ export function bindDesktopChallenge(
       : "unavailable";
   });
   return result ? { ok: false, error: result } : { ok: true, value: null };
+}
+
+export interface DesktopStepUpBinding {
+  requestId: string;
+  origin: string;
+  browserSessionId: string;
+  targetSessionId: string;
+  challengeId: string;
+  userId: string;
+}
+
+export function captureDesktopStepUpBinding(
+  db: Database,
+  origin: string,
+  requestId: string,
+  browserSessionId: string,
+  now?: number,
+): DesktopResult<DesktopStepUpBinding> {
+  if (!validOrigin(origin)) return { ok: false, error: "unavailable" };
+  return immediate(db, (): DesktopResult<DesktopStepUpBinding> => {
+    const transactionNow = now ?? Date.now();
+    const row = pendingAuthorization(db, origin, requestId, transactionNow);
+    if (!row) return { ok: false, error: "unavailable" };
+    if (row.purpose !== "step_up" || !row.target_session_id || !row.challenge_id) {
+      return { ok: false, error: "invalid_input" };
+    }
+    const browser = activeSession(db, browserSessionId, transactionNow);
+    const target = activeSession(db, row.target_session_id, transactionNow);
+    if (
+      !browser ||
+      !target ||
+      browser.id === target.id ||
+      browser.user_id !== target.user_id ||
+      row.browser_session_id !== browser.id
+    ) {
+      return { ok: false, error: "forbidden" };
+    }
+    return {
+      ok: true,
+      value: {
+        requestId: row.id,
+        origin: row.origin,
+        browserSessionId: browser.id,
+        targetSessionId: target.id,
+        challengeId: row.challenge_id,
+        userId: target.user_id,
+      },
+    };
+  });
 }

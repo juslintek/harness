@@ -173,6 +173,20 @@
       "type": "object"
     }
   },
+  "desktopEmptyBody": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
   "desktopPurpose": {
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -275,6 +289,52 @@
       },
       "required": [
         "ok"
+      ],
+      "type": "object"
+    }
+  },
+  "desktopRequestId": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+      "type": "string"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+      "type": "string"
+    }
+  },
+  "desktopStepUpBody": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "challengeId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "response": {}
+      },
+      "required": [
+        "challengeId",
+        "response"
+      ],
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "challengeId": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "response": {}
+      },
+      "required": [
+        "challengeId",
+        "response"
       ],
       "type": "object"
     }

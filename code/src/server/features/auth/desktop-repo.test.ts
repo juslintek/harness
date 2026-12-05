@@ -6,6 +6,7 @@ import {
   pendingDesktopDescription,
 } from "./desktop-repo";
 import { CALLBACK, createInput, ORIGIN, setup, stateValue, VERIFIER } from "./desktop-test-kit";
+import { createSession } from "./sessions";
 
 test("create is origin bound and public description contains no protocol secrets", () => {
   const { db } = setup();
@@ -87,7 +88,7 @@ test("callback validation rejects raw URI aliases and issuer host despite port d
 });
 
 function approvedLogin() {
-  const { db, browser } = setup();
+  const { db, browser, userId } = setup();
   const created = createDesktopAuthorization(db, ORIGIN, createInput(), {}, 10_000);
   if (!created.ok) throw new Error("request was not created");
   const approved = approveDesktopAuthorization(
@@ -103,6 +104,7 @@ function approvedLogin() {
   return {
     db,
     browser,
+    userId,
     requestId: created.value.requestId,
     grant: {
       code: approved.value.code,
@@ -167,7 +169,50 @@ test("invalid login grants and present cookies do not consume the authorization"
   });
   expect(
     approveDesktopAuthorization(db, ORIGIN, requestId, browser.id, null, 11_000),
-  ).toMatchObject({ ok: false, error: "unavailable" });
+  ).toMatchObject({ ok: false, error: "conflict" });
+});
+
+test("a competing final approval returns conflict for the same live browser", () => {
+  const { db, browser, requestId } = approvedLogin();
+  expect(approveDesktopAuthorization(db, ORIGIN, requestId, browser.id, null, 12_000)).toEqual({
+    ok: false,
+    error: "conflict",
+  });
+});
+
+test("deny distinguishes a live approved decision from unavailable grants", () => {
+  const owned = approvedLogin();
+  expect(
+    denyDesktopAuthorization(owned.db, ORIGIN, owned.requestId, owned.browser.id, 12_000),
+  ).toEqual({ ok: false, error: "conflict" });
+  expect(redeemDesktopAuthorization(owned.db, ORIGIN, owned.grant, null, "Native", 12_000).ok).toBe(
+    true,
+  );
+
+  const wrongBrowser = approvedLogin();
+  const otherBrowser = createSession(wrongBrowser.db, wrongBrowser.userId, "recovery", "Browser");
+  expect(
+    denyDesktopAuthorization(
+      wrongBrowser.db,
+      ORIGIN,
+      wrongBrowser.requestId,
+      otherBrowser.id,
+      12_000,
+    ),
+  ).toEqual({ ok: false, error: "unavailable" });
+
+  const consumed = approvedLogin();
+  expect(
+    redeemDesktopAuthorization(consumed.db, ORIGIN, consumed.grant, null, "Native", 12_000).ok,
+  ).toBe(true);
+  expect(
+    denyDesktopAuthorization(consumed.db, ORIGIN, consumed.requestId, consumed.browser.id, 12_001),
+  ).toEqual({ ok: false, error: "unavailable" });
+
+  const expired = approvedLogin();
+  expect(
+    denyDesktopAuthorization(expired.db, ORIGIN, expired.requestId, expired.browser.id, 71_000),
+  ).toEqual({ ok: false, error: "unavailable" });
 });
 
 test("login exchange creates a fresh session and consumes the grant", () => {
