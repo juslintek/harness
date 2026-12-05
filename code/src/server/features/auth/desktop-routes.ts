@@ -10,6 +10,7 @@ import {
   desktopRequestId,
   desktopStepUpBody,
 } from "../../../shared/desktop-auth";
+import { callbackRedirect } from "./desktop-decision-response";
 import { denyDesktopAuthorization, redeemDesktopAuthorization } from "./desktop-redeem-repo";
 import {
   approveDesktopAuthorization,
@@ -94,17 +95,6 @@ function storeError(
     return c.json({ error: "invalid_grant" }, 400);
   }
   return c.json({ error: "invalid_body" }, 400);
-}
-
-function callbackRedirect(
-  c: Context,
-  value: { callbackUri: string; state: string; code?: string },
-): Response {
-  const callback = new URL(value.callbackUri);
-  if (value.code) callback.searchParams.set("code", value.code);
-  else callback.searchParams.set("error", "access_denied");
-  callback.searchParams.set("state", value.state);
-  return c.redirect(callback.toString(), 302);
 }
 
 function registerCreateRoute(app: Hono<AuthEnv>, deps: DesktopAuthDeps): void {

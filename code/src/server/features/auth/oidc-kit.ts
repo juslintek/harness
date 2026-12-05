@@ -38,7 +38,7 @@ interface OidcKit {
   sessionCookie: (res: Response) => string;
   providerId: string;
   adminHeaders: Record<string, string>;
-  begin: () => Promise<Begun>;
+  begin: (desktopRequestId?: string) => Promise<Begun>;
   finish: (b: Begun, cookie?: string) => Response | Promise<Response>;
   refusedLogin: () => Promise<void>;
 }
@@ -84,9 +84,12 @@ const countRows = (db: Database, table: "users" | "sessions"): number =>
   db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${table}`).get()?.n ?? 0;
 
 // Plays the browser: start, follow the provider's redirect, return what the callback would see.
-async function beginLogin(get: Get, providerId: string): Promise<Begun> {
-  const start = await get(`/api/auth/oidc/${providerId}/start`);
+async function beginLogin(get: Get, providerId: string, desktopRequestId?: string): Promise<Begun> {
+  const query = desktopRequestId ? `?desktopRequestId=${encodeURIComponent(desktopRequestId)}` : "";
+  const start = await get(`/api/auth/oidc/${providerId}/start${query}`);
   expect(start.status).toBe(302);
+  expect(start.headers.get("cache-control")).toBe("no-store");
+  expect(start.headers.get("referrer-policy")).toBe("no-referrer");
   const cookie = (start.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
   const authorize = await fetch(start.headers.get("location") ?? "", { redirect: "manual" });
   const back = new URL(authorize.headers.get("location") ?? "");
@@ -130,7 +133,7 @@ export function makeOidcKit(): OidcKit {
     sessionCookie,
     providerId: "",
     adminHeaders: {},
-    begin: () => beginLogin(get, kit.providerId),
+    begin: (desktopRequestId) => beginLogin(get, kit.providerId, desktopRequestId),
     finish: (b, cookie = b.cookie) => get(b.callback, { cookie }),
     async refusedLogin() {
       const users = countRows(db, "users");

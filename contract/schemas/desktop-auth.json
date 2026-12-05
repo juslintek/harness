@@ -173,6 +173,36 @@
       "type": "object"
     }
   },
+  "desktopDecisionResponse": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "redirect": {
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "redirect"
+      ],
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "redirect": {
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "redirect"
+      ],
+      "type": "object"
+    }
+  },
   "desktopEmptyBody": {
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

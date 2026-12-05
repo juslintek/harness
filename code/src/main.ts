@@ -44,7 +44,7 @@ import { createOriginApp } from "./server/origin-app";
 import { isCompiledBinary, resolveUiDist } from "./server/packaged";
 import { closeRealtimeSockets, type WsData, websocket, wireRealtime } from "./server/realtime";
 import { drainStops } from "./server/shutdown";
-import { staticResponse } from "./server/ui-dist";
+import { documentSecurityHeaders, staticResponse } from "./server/ui-dist";
 import { version } from "./server/version";
 import indexHtml from "./web/index.html";
 
@@ -188,7 +188,7 @@ async function startServer(): Promise<void> {
       if (asset) return asset;
       const entry = pathname === "/";
       if (entry && req.headers.get("host") !== `127.0.0.1:${srv.port}`) {
-        return fetch(new URL("/_app", srv.url));
+        return documentSecurityHeaders(await fetch(new URL("/_app", srv.url)));
       }
       return app.fetch(req, { server: srv });
     },

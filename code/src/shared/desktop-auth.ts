@@ -31,6 +31,7 @@ export type DesktopAuthorizationCreated = {
   authorizationUrl: string;
   expiresAt: number;
 };
+export type DesktopDecisionResponse = { redirect: string };
 
 export const desktopPurpose: z.ZodType<DesktopPurpose> = z.enum(["login", "step_up"]);
 
@@ -77,3 +78,7 @@ export const desktopAuthorizationCreated: z.ZodType<DesktopAuthorizationCreated>
   .strict();
 
 export const desktopRedeemed: z.ZodType<{ ok: true }> = z.object({ ok: z.literal(true) }).strict();
+
+export const desktopDecisionResponse: z.ZodType<DesktopDecisionResponse> = z
+  .object({ redirect: z.string().url() })
+  .strict();

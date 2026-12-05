@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import type { ProxyOptions } from "vite";
+import type { Connect, Plugin, ProxyOptions } from "vite";
 import { defineConfig } from "vite";
 import solid from "vite-plugin-solid";
 
@@ -28,8 +28,40 @@ const proxy = {
 
 const here = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
 
+const documentHeaders = {
+  "Content-Security-Policy": "frame-ancestors 'none'",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+};
+
+function shellHeaders(): Plugin {
+  const apply: Connect.NextHandleFunction = (req, res, next) => {
+    if (req.url?.split("?", 1)[0] === "/") {
+      const current = res.getHeader("Content-Security-Policy");
+      const directives = (Array.isArray(current) ? current.join("; ") : String(current ?? ""))
+        .split(";")
+        .map((directive) => directive.trim())
+        .filter((directive) => directive && !/^frame-ancestors\b/i.test(directive));
+      directives.push("frame-ancestors 'none'");
+      res.setHeader("Content-Security-Policy", directives.join("; "));
+      res.setHeader("X-Frame-Options", documentHeaders["X-Frame-Options"]);
+      res.setHeader("Referrer-Policy", documentHeaders["Referrer-Policy"]);
+    }
+    next();
+  };
+  return {
+    name: "shell-document-security-headers",
+    configureServer(server: { middlewares: { use: (fn: typeof apply) => void } }) {
+      server.middlewares.use(apply);
+    },
+    configurePreviewServer(server: { middlewares: { use: (fn: typeof apply) => void } }) {
+      server.middlewares.use(apply);
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [solid()],
+  plugins: [shellHeaders(), solid()],
   resolve: {
     alias: {
       // The shared schemas live in code/ and import "zod" from there; one copy keeps the bundle small
