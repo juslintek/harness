@@ -63,6 +63,7 @@ pub fn build(b: *std.Build) void {
     sibling.addOption(usize, "migration_count", addMigrations(b, server_mod));
     server_mod.addOptions("build_options", sibling);
     server_mod.addAnonymousImport("mcp_tools_json", .{ .root_source_file = b.path("../contract/mcp-tools.json") });
+    server_mod.addCSourceFile(.{ .file = b.path("src/runtimes/raw_process.c") });
     addVendoredC(b, server_mod);
 
     const hook_mod = b.createModule(.{

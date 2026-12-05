@@ -1,5 +1,13 @@
 # Current goal checkpoint
 
+## Raw process foundation checkpoint (2026-12-06)
+
+- The root-reviewed raw process and private local Git foundation is integrated in the seven-file allowlist. It remains an unwired lexical/layout and local-clone primitive: no production caller, canonical tool/path/template ownership, filesystem publication, SRT/admission, or actual sandboxed-agent execution is claimed. Native POST/runs remains gated and Zig chat-message POST remains 501.
+- Pinned Zig 0.17.0 hash was verified. Formatting, raw process 13/13, private checkout 18/18, ACP filter, process filter, build check, and full `ReleaseSafe` suite (821/821) passed. Exact commands, logs, numeric exits, and compiler hash are in `/tmp/harness-raw-process-integration-20261206/`. Full-suite diagnostics are preserved in its log; its exit was 0.
+- The approved review chain closed the child-owner lifetime, bounded cleanup, captured-output completeness, wait-consumed retry state, and reader-group join findings. Linux ARM64 private-checkout proof remains limited to the recorded VM evidence. No Windows GUI or safe-FS launch result is claimed; Windows proof preparation is separate and still open.
+- Before this integration, local/tracking/remote all matched `06102ce9e1c2d819b26dbd6f49fb7be3ec97b677`; general CI `47575579064` and native packages CI `47575579073` both completed successfully. PR #12 remains OPEN/DRAFT. The run-list E2E lifecycle and previous push were recorded before publication in `/tmp/harness-resume.md`.
+- Platform gates remain open: full 201-route Zig parity, native POST/wake runtime, filesystem owner/ref/config/reuse/publication, SRT and actual sandboxed agents, Windows GUI/package behavior, native auth callbacks, trusted identities/signing, and phone approval.
+
 ## Runs late-approval E2E checkpoint (2026-12-06)
 
 - The CI trace for general run `47570471773` (failed UI job `145831889431`, 173/174) showed the run POST succeeding and the run already present as Active while its real fake ACP agent was held before requesting approval. The later pending-approval GET had no identifiable component initiator in the trace. The exact race remains unproven; this adds deterministic lifecycle coverage, not a product-code fix.

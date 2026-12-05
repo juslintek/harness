@@ -1,9 +1,17 @@
 # Platform completion checklist
 
+## Raw process foundation checkpoint (2026-12-06)
+
+- [x] Integrate the reviewed seven-file raw process/private local Git foundation. Pinned Zig 0.17.0 formatting, raw 13/13, private checkout 18/18, ACP and process filters, build check, and full `ReleaseSafe` 821/821 passed. Logs and numeric exits: `/tmp/harness-raw-process-integration-20261206/`.
+- [ ] Keep the slice unwired until canonical tool/path/template ownership, target-config policy, filesystem owner/ref/ready/reuse/publication, SRT/admission, and actual sandboxed-agent execution are implemented and proven. Do not treat this foundation as full native execution.
+- [ ] Windows GUI/package proof and safe-FS launch behavior remain open; current Windows work is preparation only. Owner: platform integration; next action: complete and inspect the separate Windows proof before claiming launch behavior.
+- [ ] Full 201-route Zig parity, native chat-message POST/wake runtime, browser-auth callbacks, trusted Apple/Windows identities and signing, and phone approval remain open.
+- [x] Prior run-list E2E integration commit/push lifecycle was confirmed in `/tmp/harness-resume.md` with matching external refs; the new raw-foundation publication is tracked by this checkpoint.
+
 ## Runs late-approval E2E checkpoint (2026-12-06)
 
 - [x] Integrate the controlled real-process late-approval lifecycle E2E, including owned-marker recovery after earlier assertion failures. Focused E2E 1/1, full UI E2E 174/174, UI check, full backend check (2,417 tests/10,589 expectations), focused ACP/manager tests (43/43), fake-agent Biome, and diff check passed. Evidence: `/tmp/harness-runs-group-integration-20261205/`.
-- [ ] Run normal commit hook and one authorized push; record exact SHA, equality, PR #12 draft state and new CI handles in both checkpoint notes and `/tmp/harness-resume.md`.
+- [x] The run-list E2E commit/push lifecycle was already completed and its pre-publication checkpoint recorded in `/tmp/harness-resume.md`; its external refs and CI were verified before this raw-foundation integration.
 - The CI trace for general run `47570471773` (failed UI job `145831889431`, 173/174) showed the run POST succeeding and the run already present as Active while its real fake ACP agent was held before requesting approval. The later pending-approval GET had no identifiable component initiator in the trace. The exact race remains unproven; this adds deterministic lifecycle coverage, not a product-code fix.
 - The runs-list E2E removes an owned marker, starts the actual fake ACP process, returns to the mounted list, asserts Active and the original run ID, releases the marker, then retains the Waiting, ID, prompt, Review command link, and navigation assertions. `waitForFile` fails at 30 seconds. `afterEach` restores only the owned marker if an earlier assertion failed before release, without masking that failure.
 - Approved candidate helper/spec sources were hash-checked before copying. The full UI E2E, `ui` checks, focused browser case, ACP/manager real-runtime tests, fake-agent lint, final diff, commit and push are being verified for this integration. Evidence directory: `/tmp/harness-runs-group-integration-20261205/`.

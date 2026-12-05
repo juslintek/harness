@@ -116,6 +116,7 @@ test {
     _ = @import("agents/specs.zig");
     _ = @import("runtimes/process.zig");
     _ = @import("runtimes/checkout_owners.zig");
+    _ = @import("runtimes/private_checkout.zig");
     _ = @import("usage/tail.zig");
     _ = @import("usage/boot.zig");
 }
