@@ -4,9 +4,15 @@ import SwiftUI
 struct RunsView: View {
     let client: APIClient
     @Binding var selection: String?
+    @Binding var stopLatch: RunStopLatch
+    let sessionGeneration: UInt64
+    let sessionIdentity: String
+    let canActNow: () -> Bool
+    let onAuthorizationFailure: (APIError) async -> Void
 
     @State private var runs: [Run] = []
     @State private var phase = Phase.loading
+    @State private var loadGate = MonitorLoadGate()
 
     private var summary: String {
         let active = runs.filter(\.isLive).count
@@ -39,7 +45,10 @@ struct RunsView: View {
         }
         .inspector(isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } })) {
             if let selection {
-                RunDetailView(client: client, runId: selection) { await load() }
+                RunDetailView(client: client, runId: selection, sessionGeneration: sessionGeneration,
+                              sessionIdentity: sessionIdentity,
+                              canActNow: canActNow, onAuthorizationFailure: onAuthorizationFailure,
+                              stopLatch: $stopLatch) { await load() }
                     .id(selection)
                     .inspectorColumnWidth(min: 320, ideal: 440, max: 700)
             }
@@ -52,16 +61,26 @@ struct RunsView: View {
         }
         .task {
             await load()
-            await client.watch(topic: "runs") { _ in await load() }
+            await client.watch(topic: "runs", onEvent: { _ in await load() }, onDisconnect: { await load() })
         }
     }
 
     private func load() async {
+        let request = loadGate.begin(sessionGeneration: sessionGeneration)
         do {
-            runs = try await client.runs()
+            let fetched = try await client.runs()
+            guard loadGate.authorize(request, currentSessionGeneration: sessionGeneration), canActNow() else { return }
+            runs = fetched
             phase = .ready
+        } catch let failure as APIError where failure == .unauthorized || failure == .forbidden {
+            guard loadGate.deny(request, currentSessionGeneration: sessionGeneration), canActNow() else { return }
+            runs = []
+            phase = Phase(failure)
+            await onAuthorizationFailure(failure)
         } catch {
-            if !Task.isCancelled { phase = Phase(error) }
+            guard !Task.isCancelled,
+                  loadGate.accepts(request, currentSessionGeneration: sessionGeneration), canActNow() else { return }
+            phase = Phase(error)
         }
     }
 }
@@ -69,6 +88,11 @@ struct RunsView: View {
 struct RunDetailView: View {
     let client: APIClient
     let runId: String
+    let sessionGeneration: UInt64
+    let sessionIdentity: String
+    let canActNow: () -> Bool
+    let onAuthorizationFailure: (APIError) async -> Void
+    @Binding var stopLatch: RunStopLatch
     /// Called after a kill so the list behind the inspector updates.
     let changed: () async -> Void
 
@@ -79,6 +103,17 @@ struct RunDetailView: View {
     @State private var confirmStop = false
     @State private var stopError: APIError?
     @State private var stopping = false
+    @State private var actionUnavailable = false
+    @State private var loadGate = MonitorLoadGate()
+
+    private var stopUnavailable: Bool {
+        actionUnavailable || stopLatch.isLatched(runID: runId, sessionIdentity: sessionIdentity)
+    }
+
+    private var canStop: Bool {
+        MonitorActionPolicy.canStop(run, snapshotCurrent: refreshError == nil && !stopUnavailable,
+                                    authorized: canActNow(), busy: stopping)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -87,9 +122,8 @@ struct RunDetailView: View {
                     Text(runLabel(run.id)).font(.title3.monospaced()).help(run.id).textSelection(.enabled)
                     StatusBadge(word: run.state)
                     Spacer()
-                    if run.isLive && refreshError == nil {
-                        Button("Stop run", role: .destructive) { confirmStop = true }
-                            .disabled(stopping)
+                    if canStop {
+                        Button("Stop run", role: .destructive) { beginStopConfirmation() }
                     }
                 }
                 if let refreshError {
@@ -136,43 +170,74 @@ struct RunDetailView: View {
         }
         .task {
             await load()
-            await client.watch(topic: "run:\(runId)") { _ in await load() }
+            await client.watch(topic: "run:\(runId)", onEvent: { _ in await load() }, onDisconnect: { await load() })
         }
     }
 
     /// Fetches only the events after the last rowid held, so a frame costs one small request.
     private func load() async {
+        let request = loadGate.begin(sessionGeneration: sessionGeneration)
+        let after = events.last?.rowid ?? 0
         do {
-            let detail = try await client.run(id: runId, after: events.last?.rowid ?? 0)
+            let detail = try await client.run(id: runId, after: after)
+            guard loadGate.authorize(request, currentSessionGeneration: sessionGeneration), canActNow() else { return }
             run = detail.run
             let known = Set(events.map(\.rowid))
             events += detail.events.filter { !known.contains($0.rowid) }
+            actionUnavailable = stopLatch.isUnavailable(detail.run, sessionIdentity: sessionIdentity)
             refreshError = nil
             phase = .ready
+        } catch let failure as APIError where failure == .unauthorized || failure == .forbidden {
+            guard loadGate.deny(request, currentSessionGeneration: sessionGeneration) else { return }
+            run = nil
+            events = []
+            phase = Phase(failure)
+            confirmStop = false
+            await onAuthorizationFailure(failure)
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled, loadGate.accepts(request, currentSessionGeneration: sessionGeneration), canActNow() {
                 if run == nil {
                     phase = Phase(error)
                 } else {
                     refreshError = error.localizedDescription
+                    confirmStop = false
                 }
             }
         }
     }
 
     private func stop() async {
+        guard canStop else { return }
         stopping = true
         stopError = nil
         defer { stopping = false }
         do {
             try await client.killRun(id: runId)
+            guard canActNow() else { return }
+            stopLatch.acknowledge(runID: runId, sessionIdentity: sessionIdentity)
+            actionUnavailable = true
+            confirmStop = false
+            loadGate.invalidate()
             await load()
             await changed()
         } catch let error as APIError {
             stopError = error
+            if error == .unauthorized || error == .forbidden { await onAuthorizationFailure(error) }
+            if case .server(404, _) = error {
+                stopLatch.acknowledge(runID: runId, sessionIdentity: sessionIdentity)
+                actionUnavailable = true
+                loadGate.invalidate()
+                await load()
+                await changed()
+            }
         } catch {
             stopError = .transport(error.localizedDescription)
         }
+    }
+
+    private func beginStopConfirmation() {
+        guard canStop else { return }
+        confirmStop = true
     }
 }
 

@@ -95,6 +95,9 @@ struct SignInView: View {
             if let error {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
             }
+            if let message = model.errorMessage {
+                Text(message).foregroundStyle(.red).textSelection(.enabled)
+            }
             HStack {
                 if codeSent {
                     Button("Use Another Email") { codeSent = false; code = ""; error = nil }
@@ -137,13 +140,22 @@ struct SignInView: View {
 
     private func verify() {
         guard !busy, !code.isEmpty, let client = model.client else { return }
-        run {
+        let generation = model.sessionGeneration
+        busy = true
+        error = nil
+        Task {
             do {
                 _ = try await client.verify(email: email, code: code)
+                guard model.isCurrent(client, generation: generation) else { busy = false; return }
+                await model.refresh(ifCurrent: client, generation: generation)
             } catch APIError.unauthorized {
-                throw APIError.server(status: 401, code: "wrong or expired code")
+                guard model.isCurrent(client, generation: generation) else { busy = false; return }
+                error = "Server error 401: wrong or expired code"
+            } catch {
+                guard model.isCurrent(client, generation: generation) else { busy = false; return }
+                self.error = error.localizedDescription
             }
-            await model.refresh()
+            busy = false
         }
     }
 
@@ -157,31 +169,59 @@ struct SignInView: View {
     }
 }
 
-private enum Pane: Hashable { case account, backend, chat, runs, approvals, board(String) }
+enum Pane: Hashable { case account, backend, chat, runs, approvals, board(String) }
+enum MonitorPane: Hashable { case approvals, runs }
+
+struct MonitorSelectionState {
+    var pane: Pane?
+    var runSelection: String?
+
+    mutating func clearMonitorSelection(_ monitor: MonitorPane? = nil) {
+        if monitor == nil || monitor == .runs { runSelection = nil }
+        if (monitor == nil && (pane == .runs || pane == .approvals)) ||
+            (monitor == .approvals && pane == .approvals) ||
+            (monitor == .runs && pane == .runs) {
+            pane = nil
+        }
+    }
+}
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
-    @State private var pane: Pane?
+    @State private var monitorSelection = MonitorSelectionState(pane: nil, runSelection: nil)
     @State private var orgSlug: String?
     @State private var projects: [Project] = []
     @State private var projectsPhase = Phase.loading
     @State private var projectsOrgSlug: String?
     @State private var showNewOrg = false
     @State private var showNewProject = false
-    @State private var runSelection: String?
     @State private var approvals: [Approval] = []
     @State private var approvalsPhase = Phase.loading
+    @State private var approvalActionSnapshot = ApprovalActionSnapshot()
+    @State private var approvalsLoadGate = MonitorLoadGate()
+    @State private var deniedMonitors: Set<MonitorPane> = []
+    @State private var runStopLatch = RunStopLatch()
 
     private var isInstanceAdmin: Bool { model.me?.user.instanceAdmin == true }
     /// The same gate as the server's: an instance admin, or an owner or admin of any org.
     private var canDecide: Bool { isInstanceAdmin || model.orgs.contains { $0.role == "owner" || $0.role == "admin" } }
     private var waitingCount: Int { approvals.filter { $0.isWaiting() }.count }
 
+    private var pane: Pane? {
+        get { monitorSelection.pane }
+        nonmutating set { monitorSelection.pane = newValue }
+    }
+
+    private var runSelection: String? {
+        get { monitorSelection.runSelection }
+        nonmutating set { monitorSelection.runSelection = newValue }
+    }
+
     private var org: Org? { model.orgs.first { $0.slug == orgSlug } ?? model.orgs.first }
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $pane) {
+            List(selection: Binding(get: { pane }, set: { pane = $0 })) {
                 Section("Work") {
                     ForEach(projects) { project in
                         Label(project.name, systemImage: "rectangle.3.group").tag(Pane.board(project.id))
@@ -195,12 +235,12 @@ struct MainView: View {
                         Button("Retry") { Task { await loadProjects() } }
                     }
                 }
-                if canDecide || isInstanceAdmin {
+                if canOpenMonitor(.approvals) || canOpenMonitor(.runs) {
                     Section("Monitor") {
-                        if canDecide {
+                        if canOpenMonitor(.approvals) {
                             Label("Approvals", systemImage: "checkmark.shield").badge(waitingCount).tag(Pane.approvals)
                         }
-                        if isInstanceAdmin { Label("Runs", systemImage: "play.circle").tag(Pane.runs) }
+                        if canOpenMonitor(.runs) { Label("Runs", systemImage: "play.circle").tag(Pane.runs) }
                     }
                 }
                 Section {
@@ -236,21 +276,30 @@ struct MainView: View {
             detail
         }
         .task(id: org?.id) { await loadProjects() }
-        .task(id: canDecide) {
-            guard canDecide, let client = model.client else { return }
+        .task(id: "\(model.sessionGeneration):\(canDecide):\(deniedMonitors.contains(.approvals))") {
+            guard canDecide, !deniedMonitors.contains(.approvals), let client = model.client else { return }
             await loadApprovals()
             if isInstanceAdmin {
-                await client.watch(topic: "approvals") { _ in await loadApprovals() }
+                await client.watch(topic: "approvals", onEvent: { _ in await loadApprovals() }, onDisconnect: { await loadApprovals() })
             } else {
                 // Only instance admins may subscribe to the approvals topic, so an org admin polls.
                 while (try? await Task.sleep(for: .seconds(15))) != nil { await loadApprovals() }
             }
         }
+        .onChange(of: model.sessionGeneration) { _, _ in
+            clearMonitorState()
+            if !canDecide {
+                deniedMonitors.remove(.approvals)
+            }
+            if !isInstanceAdmin {
+                deniedMonitors.remove(.runs)
+            }
+        }
         .sheet(isPresented: $showNewOrg) {
             TwoFieldSheet(title: "New Organisation", first: "Name", second: "Slug (lowercase letters, digits, - and _)") { name, slug in
                 guard let client = model.client else { return }
-                let created = try await client.createOrg(name: name, slug: slug)
-                await model.refresh()
+                let generation = model.sessionGeneration
+                let created = try await model.createOrg(name: name, slug: slug, client: client, generation: generation)
                 orgSlug = created.slug
             }
         }
@@ -275,11 +324,42 @@ struct MainView: View {
                 ContentUnavailableView("Select an organisation", systemImage: "building.2")
             }
         case .runs:
-            if let client = model.client { RunsView(client: client, selection: $runSelection) }
+            if let client = model.client, canOpenMonitor(.runs) {
+                let generation = model.sessionGeneration
+                let sessionIdentity = "\(ObjectIdentifier(client)):\(model.me?.session.id ?? "")"
+                RunsView(client: client, selection: Binding(get: { runSelection }, set: { runSelection = $0 }),
+                         stopLatch: $runStopLatch, sessionGeneration: generation, sessionIdentity: sessionIdentity,
+                         canActNow: { model.client === client && model.sessionGeneration == generation && model.me?.user.instanceAdmin == true && !deniedMonitors.contains(.runs) },
+                         onAuthorizationFailure: { failure in await monitorAuthorizationFailed(failure, monitor: .runs, client: client, generation: generation) })
+                    .id(generation)
+            } else {
+                ContentUnavailableView("Runs require an instance admin session", systemImage: "lock.shield")
+            }
         case .approvals:
-            if let client = model.client {
-                ApprovalsView(client: client, approvals: approvals, phase: approvalsPhase, reload: loadApprovals,
+            if let client = model.client, canOpenMonitor(.approvals) {
+                let generation = model.sessionGeneration
+                ApprovalsView(client: client, approvals: approvals, phase: approvalsPhase,
+                              actionsEnabled: approvalsPhase == .ready && approvalActionSnapshot.isCurrent && canOpenMonitor(.approvals),
+                              canActNow: { model.client === client && model.sessionGeneration == generation && canOpenMonitor(.approvals) },
+                              reload: loadApprovals,
+                              applyDecision: { decided in
+                                  guard model.client === client, model.sessionGeneration == generation else { return }
+                                  approvalsLoadGate.invalidate()
+                                  approvalActionSnapshot.applyDecision(decided)
+                                  if let index = approvals.firstIndex(where: { $0.id == decided.id }) { approvals[index] = decided }
+                              },
+                              invalidateSnapshot: { status in
+                                  guard model.client === client, model.sessionGeneration == generation else { return }
+                                  guard approvalActionSnapshot.invalidateAfterConflict(status: status) else { return }
+                                  approvalsLoadGate.invalidate()
+                                  approvalsPhase = .loading
+                              },
+                              resolveApproval: { id in approvalActionSnapshot.resolve(id) },
+                              onAuthorizationFailure: { failure in await monitorAuthorizationFailed(failure, monitor: .approvals, client: client, generation: generation) },
                               openRun: isInstanceAdmin ? { runSelection = $0; pane = .runs } : nil)
+                    .id(generation)
+            } else {
+                ContentUnavailableView("Approvals require an authorized monitor session", systemImage: "lock.shield")
             }
         case .board(let id):
             if let client = model.client, let org, let project = projects.first(where: { $0.id == id }) {
@@ -288,7 +368,21 @@ struct MainView: View {
                 ContentUnavailableView("Select a project", systemImage: "rectangle.3.group")
             }
         case nil:
-            if model.orgs.isEmpty {
+            if !deniedMonitors.isEmpty {
+                ContentUnavailableView {
+                    Label("Monitor access was refused", systemImage: "lock.shield")
+                } description: {
+                    Text("The backend denied this monitor request. Check the current account and try again.")
+                } actions: {
+                    Button("Check account and retry") {
+                        Task {
+                            await model.refresh()
+                            deniedMonitors.removeAll()
+                            if canDecide { await loadApprovals() }
+                        }
+                    }
+                }
+            } else if model.orgs.isEmpty {
                 ContentUnavailableView {
                     Label("No organisation yet", systemImage: "building.2")
                 } actions: {
@@ -307,13 +401,78 @@ struct MainView: View {
     }
 
     private func loadApprovals() async {
-        guard let client = model.client else { return }
-        do {
-            approvals = try await client.approvals()
-            approvalsPhase = .ready
-        } catch {
-            if !Task.isCancelled { approvalsPhase = Phase(error) }
+        guard !deniedMonitors.contains(.approvals), canDecide, let client = model.client else {
+            approvals = []
+            return
         }
+        let request = approvalsLoadGate.begin(sessionGeneration: model.sessionGeneration)
+        do {
+            let fetched = try await client.approvals()
+            guard model.client === client,
+                  approvalsLoadGate.authorize(request, currentSessionGeneration: model.sessionGeneration) else { return }
+            approvals = fetched
+            approvalActionSnapshot.confirm(fetched)
+            approvalsPhase = .ready
+            deniedMonitors.remove(.approvals)
+        } catch let failure as APIError where failure == .unauthorized || failure == .forbidden {
+            guard model.client === client,
+                  approvalsLoadGate.deny(request, currentSessionGeneration: model.sessionGeneration) else { return }
+            if failure == .unauthorized {
+                clearMonitorState()
+                deniedMonitors = [.approvals, .runs]
+            } else {
+                approvalActionSnapshot.invalidate()
+                approvals = []
+                approvalsPhase = Phase(failure)
+                clearMonitorSelection(.approvals)
+                deniedMonitors.insert(.approvals)
+            }
+            await model.refresh()
+        } catch {
+            guard !Task.isCancelled, model.client === client,
+                  approvalsLoadGate.accepts(request, currentSessionGeneration: model.sessionGeneration) else { return }
+            approvalActionSnapshot.invalidate()
+            approvalsPhase = Phase(error)
+        }
+    }
+
+    private func canOpenMonitor(_ monitor: MonitorPane) -> Bool {
+        guard !deniedMonitors.contains(monitor) else { return false }
+        switch monitor {
+        case .approvals: return canDecide
+        case .runs: return isInstanceAdmin
+        }
+    }
+
+    private func clearMonitorSelection(_ monitor: MonitorPane? = nil) {
+        monitorSelection.clearMonitorSelection(monitor)
+    }
+
+    private func clearMonitorState() {
+        approvalsLoadGate.invalidate()
+        approvalActionSnapshot.invalidate()
+        approvals = []
+        approvalsPhase = .loading
+        clearMonitorSelection()
+    }
+
+    private func monitorAuthorizationFailed(_ failure: APIError, monitor: MonitorPane, client: APIClient, generation: UInt64) async {
+        guard model.client === client, model.sessionGeneration == generation else { return }
+        if failure == .unauthorized {
+            clearMonitorState()
+            deniedMonitors = [.approvals, .runs]
+        } else {
+            deniedMonitors.insert(monitor)
+            if monitor == .approvals {
+                approvalsLoadGate.invalidate()
+                approvalActionSnapshot.invalidate()
+                approvals = []
+                approvalsPhase = Phase(failure)
+            }
+            if monitor == .runs { runSelection = nil }
+            clearMonitorSelection(monitor)
+        }
+        await model.refresh()
     }
 
     private func loadProjects() async {

@@ -7,7 +7,7 @@ let package = Package(
     targets: [
         .target(name: "HarnessKit"),
         .executableTarget(name: "HarnessMac", dependencies: ["HarnessKit"]),
-        .testTarget(name: "HarnessKitTests", dependencies: ["HarnessKit"]),
+        .testTarget(name: "HarnessKitTests", dependencies: ["HarnessKit", "HarnessMac"]),
     ],
     swiftLanguageModes: [.v6]
 )

@@ -45,6 +45,9 @@ email-code session never has; the app shows that and offers "Open in Browser" (`
 `/#/approvals/<id>`). The browser has its own session, so it needs a passkey sign-in there. Native passkey
 and OIDC sign-in remain unfinished. There is no New Run for the same reason.
 
+Monitor data is cleared when the backend confirms that a session or role is no longer authorized. A
+temporary refresh failure keeps the last snapshot visible as read-only data with a retry message.
+
 Not done: Now screen, Memory, Logs, Usage, Hiring, Policies, Settings, chat @mentions, message editing,
 starting a DM, picking members for a new group, DM names shown as the other person, an `.app` bundle
 with the binary in `Contents/Resources`,

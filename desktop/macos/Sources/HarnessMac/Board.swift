@@ -294,8 +294,10 @@ struct TwoFieldSheet: View {
                 Button("Create") {
                     busy = true
                     Task {
-                        do { try await create(firstValue, secondValue); dismiss() } catch { self.error = error.localizedDescription }
-                        busy = false
+                        defer { busy = false }
+                        do { try await create(firstValue, secondValue); dismiss() }
+                        catch is CancellationError { return }
+                        catch { self.error = error.localizedDescription }
                     }
                 }
                 .keyboardShortcut(.defaultAction)

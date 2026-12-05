@@ -4,6 +4,14 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 ## Current evidence (2026-12-05)
 
+- The reviewed macOS monitor/session follow-up is integrated from the exact 12-path frozen source
+  archive. Fresh pinned Zig 0.17 ReleaseSafe build passed. Full Swift tests passed 42/42 against the
+  fixed binary built from current primary source, with a fresh Swift scratch path (5 HarnessKit,
+  11 MonitorLoadGate, 26 TypeScript server tests). Binary SHA-256 and test/build logs are in
+  `/tmp/harness-macos-monitor-integration-20261205/current-zig-proof/`. This is headless proof;
+  window/VoiceOver, installed app, native authentication, signing, and target-OS interaction remain
+  open. New-head hooks/CI are still pending.
+
 - Zig board writes, committed task effects, and asynchronous triage are integrated on the feature
   branch. Review fixes ensure patch timestamps are sampled after SQLite grants the writer lock and
   triage assertions wait for the in-process prior transaction. Candidate verification passed 779/779

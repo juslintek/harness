@@ -410,8 +410,12 @@ public final class APIClient: Sendable {
 
     /// Keeps a WebSocket on `topic` until the task is cancelled, reconnecting with a delay that doubles
     /// from 1 s to 30 s. `onEvent` gets `nil` each time a connection opens and the frame text for each
-    /// frame, so callers refetch on both.
-    public func watch(topic: String, onEvent: @Sendable (String?) async -> Void) async {
+    /// frame, so callers refetch on both. Disconnects let monitor views revalidate their session.
+    public func watch(
+        topic: String,
+        onEvent: @Sendable (String?) async -> Void,
+        onDisconnect: @Sendable () async -> Void = {}
+    ) async {
         var delay = 1.0
         while !Task.isCancelled {
             guard let url = URL(string: "ws" + origin.dropFirst(4) + "/ws?topic=" + (topic.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? topic)) else { return }
@@ -424,7 +428,8 @@ public final class APIClient: Sendable {
                 if await ping(socket) {
                     delay = 1
                     await onEvent(nil)
-                    while let message = try? await socket.receive() {
+                    while !Task.isCancelled {
+                        guard let message = try? await socket.receive() else { break }
                         if case .string(let text) = message { await onEvent(text) }
                     }
                 }
@@ -432,6 +437,8 @@ public final class APIClient: Sendable {
                 socket.cancel(with: .goingAway, reason: nil)
             }
             socket.cancel(with: .goingAway, reason: nil)
+            guard !Task.isCancelled else { return }
+            await onDisconnect()
             if (try? await Task.sleep(for: .seconds(delay))) == nil { return }
             delay = min(delay * 2, 30)
         }

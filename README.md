@@ -46,7 +46,7 @@ Most coding agent harnesses are either single-user CLI/IDE wrappers (running wit
 | `ui/` | Redesigned SolidJS web frontend + Playwright e2e suite | Active / Primary UI |
 | `ios/` | Native SwiftUI iOS client (`Harness.xcodeproj` via `xcodegen`) | Built & tested in CI |
 | `android/` | Native Kotlin/Gradle Android client | Built & tested in CI |
-| `desktop/macos/` | Native SwiftUI macOS shell | Partial (board & chat; no runs/approvals/signing yet) |
+| `desktop/macos/` | Native SwiftUI macOS shell | Partial (board, chat, runs and approvals; signing and passkey/OIDC sign-in remain open) |
 | `desktop/dotnet/` | Shared C# client (`Harness.Core`) for future Windows/Linux desktop apps | Core client only |
 | `zig/` | Zig 0.17.0 port of the server | Partial port (core + select slices; most subcommands stubbed) |
 | `tools/push-relay/` | Push notification relay for mobile clients | Active |
@@ -154,7 +154,7 @@ See [docs/distribution.md](docs/distribution.md) for SSH/Tailscale deployment, E
 ### Known gaps before public distribution
 
 1. **Zig backend preview and sandboxing**: [zig/src/http/routes.zig](zig/src/http/routes.zig) includes project-scoped board reads, task create/edit/comments, committed task effects, and asynchronous triage estimates. Focused TypeScript/Zig conformance covers those board scenarios. The last route inventory recorded 55 handlers and 143 of 195 contract routes missing before these slices; those totals have not been recalculated. Zig still lacks an `srt` sandbox builder, so `POST /api/runs` returns `503 sandbox unavailable` outside `HARNESS_TEST=1`; use the default TypeScript/Bun release for full functionality.
-2. **Unsigned desktop/mobile & incomplete secondary ports**: Android release APKs, iOS IPAs, and macOS `.app`/`.dmg` builds (which still bundle the Zig preview backend) are unsigned/unnotarized in CI; `desktop/macos/` lacks runs, approvals, and passkey/OIDC sign-in; `desktop/dotnet/` has a native authenticated workspace with task create, field editing, subtask, move, comment, checkout release, dependency controls, and one-shot realtime updates with visible fallback refresh. Passkey/OIDC sign-in remains open.
+2. **Unsigned desktop/mobile & incomplete secondary ports**: Android release APKs, iOS IPAs, and macOS `.app`/`.dmg` builds (which still bundle the Zig preview backend) are unsigned/unnotarized in CI; `desktop/macos/` has native runs and approvals but still needs passkey/OIDC sign-in; `desktop/dotnet/` has a native authenticated workspace with task create, field editing, subtask, move, comment, checkout release, dependency controls, and one-shot realtime updates with visible fallback refresh. Passkey/OIDC sign-in remains open.
 3. **Host prerequisites for live runs**: On Linux, sandboxed agent runs require `bubblewrap` (`bwrap`), `socat`, and `rg` (`ripgrep`) installed on the host. Live `claude` / `codex` runs require the corresponding vendor CLI logged in on the host.
 
 ## Verification & Tests

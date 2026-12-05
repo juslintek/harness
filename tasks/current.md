@@ -9,6 +9,15 @@ Keep unverified acceptance items open.
 
 ## Current integration
 
+- The reviewed macOS monitor/session follow-up is integrated from the frozen 12-path source archive;
+  the original nine-file slice was already present at the primary base. Fresh pinned Zig 0.17
+  ReleaseSafe build passed, and the full Swift suite passed 42/42 against that newly built binary
+  from a fresh scratch path (5 HarnessKit, 11 MonitorLoadGate, 26 TypeScript server tests).
+  Binary SHA-256 and full log: `/tmp/harness-macos-monitor-integration-20261205/current-zig-proof/`.
+  This covers headless code paths only. Native window/VoiceOver, installed app, trusted signing,
+  native authentication, and full combined SQL044 native packaging proof remain open. The new push
+  and CI are pending; prior CI runs are not evidence for this head.
+
 ## Latest delivery (2026-12-05)
 
 - The desktop authorization store is integrated with schema migration 044. The focused store/auth

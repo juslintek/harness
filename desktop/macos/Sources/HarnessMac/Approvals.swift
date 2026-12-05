@@ -2,11 +2,47 @@ import AppKit
 import HarnessKit
 import SwiftUI
 
+struct ApprovalActionSnapshot {
+    private var rows: [String: Approval] = [:]
+    private(set) var isCurrent = false
+
+    mutating func confirm(_ approvals: [Approval]) {
+        rows = Dictionary(uniqueKeysWithValues: approvals.map { ($0.id, $0) })
+        isCurrent = true
+    }
+
+    mutating func invalidate() {
+        isCurrent = false
+    }
+
+    mutating func invalidateAfterConflict(status: Int) -> Bool {
+        guard status == 404 || status == 409 else { return false }
+        invalidate()
+        return true
+    }
+
+    mutating func applyDecision(_ approval: Approval) {
+        rows[approval.id] = approval
+        invalidate()
+    }
+
+    func resolve(_ id: String) -> Approval? {
+        guard isCurrent else { return nil }
+        return rows[id]
+    }
+}
+
 struct ApprovalsView: View {
     let client: APIClient
     let approvals: [Approval]
     let phase: Phase
+    let actionsEnabled: Bool
+    let canActNow: () -> Bool
     let reload: () async -> Void
+    let applyDecision: (Approval) -> Void
+    let invalidateSnapshot: (Int) -> Void
+    let resolveApproval: (String) -> Approval?
+    let onAuthorizationFailure: (APIError) async -> Void
     /// nil when the user cannot open runs (only instance admins can).
     let openRun: ((String) -> Void)?
 
@@ -59,7 +95,10 @@ struct ApprovalsView: View {
         .padding()
         .inspector(isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } })) {
             if let selection, let approval = approvals.first(where: { $0.id == selection }) {
-                ApprovalDetail(client: client, approval: approval, reload: reload, openRun: openRun)
+                ApprovalDetail(client: client, approval: approval, actionsEnabled: actionsEnabled,
+                               phase: phase, canActNow: canActNow, reload: reload, applyDecision: applyDecision,
+                               invalidateSnapshot: invalidateSnapshot, resolveApproval: resolveApproval,
+                               onAuthorizationFailure: onAuthorizationFailure, openRun: openRun)
                     .id(approval.id)
                     .inspectorColumnWidth(min: 300, ideal: 380, max: 600)
             }
@@ -90,54 +129,78 @@ struct ApprovalsView: View {
 private struct ApprovalDetail: View {
     let client: APIClient
     let approval: Approval
+    let actionsEnabled: Bool
+    let phase: Phase
+    let canActNow: () -> Bool
     let reload: () async -> Void
+    let applyDecision: (Approval) -> Void
+    let invalidateSnapshot: (Int) -> Void
+    let resolveApproval: (String) -> Approval?
+    let onAuthorizationFailure: (APIError) async -> Void
     let openRun: ((String) -> Void)?
 
     @State private var busy = false
     @State private var error: APIError?
     @State private var result: String?
+    @State private var decidedApproval: Approval?
+
+    private var currentApproval: Approval { decidedApproval ?? resolveApproval(approval.id) ?? approval }
+    private var canDecideNow: Bool {
+        guard let current = resolveApproval(approval.id) else { return false }
+        return MonitorActionPolicy.canDecide(current, snapshotCurrent: actionsEnabled,
+                                      authorized: canActNow(), busy: busy)
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(approval.id).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                    StatusBadge(word: approval.isWaiting() ? "waiting for you" : (approval.status == "pending" ? "expired" : approval.status))
+                    Text(currentApproval.id).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    StatusBadge(word: currentApproval.isWaiting() ? "waiting for you" : (currentApproval.status == "pending" ? "expired" : currentApproval.status))
                 }
-                Text(approval.reason ?? "The guard needs a decision.")
-                Text(approval.command)
+                Text(currentApproval.reason ?? "The guard needs a decision.")
+                Text(currentApproval.command)
                     .font(.system(.body, design: .monospaced))
                     .textSelection(.enabled)
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                if case .failed(let message) = phase {
+                    HStack {
+                        Notice(title: "Approval data may be out of date", message: message, isError: true)
+                        Button("Retry") { Task { await reload() } }
+                    }
+                }
                 HStack {
                     Button("Copy") {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(approval.command, forType: .string)
+                        NSPasteboard.general.setString(currentApproval.command, forType: .string)
                     }
                     if let openRun {
                         Button("Open run \(runLabel(approval.runId))") { openRun(approval.runId) }
                     }
                 }
-                if approval.isWaiting() {
-                    Text("Expires at \(approval.expires.formatted(date: .omitted, time: .standard))")
+                if currentApproval.isWaiting() {
+                    Text("Expires at \(currentApproval.expires.formatted(date: .omitted, time: .standard))")
                         .font(.callout).foregroundStyle(.secondary)
                     HStack {
                         Button("Deny") { Task { await decide(false) } }
                         Button("Approve command") { Task { await decide(true) } }
                             .buttonStyle(.borderedProminent)
                     }
-                    .disabled(busy)
+                    .disabled(!canDecideNow)
+                    if !actionsEnabled {
+                        Text("Refresh the monitor before deciding.").font(.caption).foregroundStyle(.secondary)
+                    }
                     Text("Deciding asks for a passkey check, which this app cannot do yet.")
                         .font(.caption).foregroundStyle(.secondary)
-                } else if let decided = approval.decided {
-                    Text("\(approval.status.capitalized) by \(approval.decidedBy ?? "unknown") at \(decided.formatted(date: .omitted, time: .standard))")
+                } else if let decided = currentApproval.decided {
+                    Text("\(currentApproval.status.capitalized) by \(currentApproval.decidedBy ?? "unknown") at \(decided.formatted(date: .omitted, time: .standard))")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if let result { Notice(title: result) }
                 if let error {
-                    if error == .stepUpRequired, let url = URL(string: "\(client.origin)/#/approvals/\(approval.id)") {
+                    if error == .stepUpRequired, let url = URL(string: "\(client.origin)/#/approvals/\(currentApproval.id)") {
                         StepUpNotice(url: url)
                     } else if case .instanceAdminRequired(let reason) = error {
                         Notice(title: "Only an instance admin can decide this one",
@@ -152,17 +215,25 @@ private struct ApprovalDetail: View {
     }
 
     private func decide(_ approve: Bool) async {
+        guard canDecideNow, let current = resolveApproval(approval.id), current.isWaiting() else { return }
         busy = true
         error = nil
         defer { busy = false }
         do {
-            let decided = try await client.decideApproval(id: approval.id, approve: approve)
+            let decided = try await client.decideApproval(id: current.id, approve: approve)
+            decidedApproval = decided
+            applyDecision(decided)
             result = "\(decided.status.capitalized) \(decided.command)"
             await reload()
         } catch let failure as APIError {
             error = failure
-            // A 409 means someone else decided first; the list should show that.
-            if case .server(409, _) = failure { await reload() }
+            if failure == .unauthorized || failure == .forbidden {
+                await onAuthorizationFailure(failure)
+            } else if case .server(let status, _) = failure, status == 404 || status == 409 {
+                result = nil
+                invalidateSnapshot(status)
+                await reload()
+            }
         } catch {
             self.error = .transport(error.localizedDescription)
         }

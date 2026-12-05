@@ -1,5 +1,6 @@
 import Foundation
 import HarnessKit
+@testable import HarnessMac
 import XCTest
 
 private struct MissingBinary: Error, CustomStringConvertible {
@@ -186,7 +187,198 @@ final class HarnessKitTests: XCTestCase {
 
 private actor Events {
     private(set) var items: [String?] = []
+    private(set) var disconnects = 0
     func add(_ item: String?) { items.append(item) }
+    func disconnected() { disconnects += 1 }
+}
+
+@MainActor
+final class MonitorLoadGateTests: XCTestCase {
+    func testNewestMonitorResponseWinsAndSessionChangesRejectOldResponse() {
+        let gate = MonitorLoadGate()
+        let first = gate.begin(sessionGeneration: 4)
+        let second = gate.begin(sessionGeneration: 4)
+
+        XCTAssertFalse(gate.accepts(first, currentSessionGeneration: 4))
+        XCTAssertTrue(gate.accepts(second, currentSessionGeneration: 4))
+
+        let beforeLogout = gate.begin(sessionGeneration: 4)
+        XCTAssertFalse(gate.accepts(beforeLogout, currentSessionGeneration: 5))
+    }
+
+    func testInvalidatingAfterSuccessfulMutationRejectsEarlierListResponse() {
+        let gate = MonitorLoadGate()
+        let pendingSnapshot = gate.begin(sessionGeneration: 2)
+
+        gate.invalidate()
+        let decidedSnapshot = gate.begin(sessionGeneration: 2)
+
+        XCTAssertFalse(gate.accepts(pendingSnapshot, currentSessionGeneration: 2))
+        XCTAssertTrue(gate.accepts(decidedSnapshot, currentSessionGeneration: 2))
+    }
+
+    func testCurrentSessionDenialInvalidatesNewerPendingRequestUntilFreshAuthorization() {
+        let gate = MonitorLoadGate()
+        let denied = gate.begin(sessionGeneration: 7)
+        let newerPending = gate.begin(sessionGeneration: 7)
+
+        XCTAssertTrue(gate.deny(denied, currentSessionGeneration: 7))
+        XCTAssertFalse(gate.authorize(newerPending, currentSessionGeneration: 7))
+
+        let fresh = gate.begin(sessionGeneration: 7)
+        XCTAssertTrue(gate.authorize(fresh, currentSessionGeneration: 7))
+        XCTAssertFalse(gate.deny(denied, currentSessionGeneration: 7))
+    }
+
+    func testNewerConfirmedAuthorizationSupersedesLateDenial() {
+        let gate = MonitorLoadGate()
+        let denied = gate.begin(sessionGeneration: 8)
+        let authorized = gate.begin(sessionGeneration: 8)
+
+        XCTAssertTrue(gate.authorize(authorized, currentSessionGeneration: 8))
+        XCTAssertFalse(gate.deny(denied, currentSessionGeneration: 8))
+    }
+
+    func testRunsDenialFromOldSessionCannotInvalidateCurrentSelectionOrResponse() {
+        let gate = MonitorLoadGate()
+        let oldRequest = gate.begin(sessionGeneration: 8)
+        let currentRequest = gate.begin(sessionGeneration: 9)
+        let selection = MonitorSelectionState(pane: .runs, runSelection: "new-run")
+        let runs = ["new-run"]
+
+        XCTAssertFalse(gate.deny(oldRequest, currentSessionGeneration: 9))
+        XCTAssertTrue(gate.authorize(currentRequest, currentSessionGeneration: 9))
+        XCTAssertEqual(selection.pane, .runs)
+        XCTAssertEqual(selection.runSelection, "new-run")
+        XCTAssertEqual(runs, ["new-run"])
+    }
+
+    func testAcceptedStopsStayRunAndSessionScopedUntilEachRunTerminates() throws {
+        var latch = RunStopLatch()
+        let runA = try JSONDecoder().decode(Run.self, from: Data("""
+        {"id":"r","memberId":null,"agentId":"fake","model":null,"repo":"/r","branch":null,"prompt":"wait","state":"running","reason":null,"createdAt":1,"startedAt":2,"endedAt":null,"inputTokens":0,"outputTokens":0}
+        """.utf8))
+        let terminalA = try JSONDecoder().decode(Run.self, from: Data("""
+        {"id":"r","memberId":null,"agentId":"fake","model":null,"repo":"/r","branch":null,"prompt":"wait","state":"killed","reason":null,"createdAt":1,"startedAt":2,"endedAt":3,"inputTokens":0,"outputTokens":0}
+        """.utf8))
+        let runB = try JSONDecoder().decode(Run.self, from: Data("""
+        {"id":"b","memberId":null,"agentId":"fake","model":null,"repo":"/r","branch":null,"prompt":"wait","state":"running","reason":null,"createdAt":1,"startedAt":2,"endedAt":null,"inputTokens":0,"outputTokens":0}
+        """.utf8))
+        let sameSessionAfterRefresh = "client:session-1"
+
+        latch.acknowledge(runID: runA.id, sessionIdentity: sameSessionAfterRefresh)
+        latch.acknowledge(runID: runB.id, sessionIdentity: sameSessionAfterRefresh)
+        XCTAssertTrue(latch.isUnavailable(runA, sessionIdentity: sameSessionAfterRefresh))
+        XCTAssertTrue(latch.isUnavailable(runB, sessionIdentity: sameSessionAfterRefresh))
+        XCTAssertTrue(latch.isLatched(runID: runA.id, sessionIdentity: sameSessionAfterRefresh))
+        XCTAssertFalse(MonitorActionPolicy.canStop(runA, snapshotCurrent: !latch.isLatched(runID: runA.id, sessionIdentity: sameSessionAfterRefresh), authorized: true, busy: false))
+
+        XCTAssertTrue(latch.isUnavailable(terminalA, sessionIdentity: sameSessionAfterRefresh))
+        XCTAssertFalse(latch.isLatched(runID: runA.id, sessionIdentity: sameSessionAfterRefresh))
+        XCTAssertTrue(latch.isLatched(runID: runB.id, sessionIdentity: sameSessionAfterRefresh))
+        XCTAssertFalse(MonitorActionPolicy.canStop(terminalA, snapshotCurrent: true, authorized: true, busy: false))
+
+        XCTAssertTrue(latch.isUnavailable(runB, sessionIdentity: sameSessionAfterRefresh))
+        XCTAssertFalse(latch.isUnavailable(runB, sessionIdentity: "client:other-session"))
+    }
+
+    func testMonitorSelectionResetPreservesOtherPanesAndClearsAffectedMonitor() {
+        for pane in [Pane.account, .chat, .board("p")] {
+            var selection = MonitorSelectionState(pane: pane, runSelection: "r")
+            selection.clearMonitorSelection()
+            XCTAssertEqual(selection.pane, pane)
+            XCTAssertNil(selection.runSelection)
+        }
+
+        var runs = MonitorSelectionState(pane: .runs, runSelection: "r")
+        runs.clearMonitorSelection(.runs)
+        XCTAssertNil(runs.pane)
+        XCTAssertNil(runs.runSelection)
+
+        var approvals = MonitorSelectionState(pane: .approvals, runSelection: nil)
+        approvals.clearMonitorSelection(.approvals)
+        XCTAssertNil(approvals.pane)
+    }
+
+    func testDecisionConflictsInvalidateApprovalActionsUntilConfirmedReload() throws {
+        let expiry = Int(Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000)
+        let pending = try JSONDecoder().decode(Approval.self, from: Data("""
+        {"id":"a","runId":"r","command":"git push","reason":null,"status":"pending","decidedBy":null,"createdAt":0,"expiresAt":\(expiry),"decidedAt":null}
+        """.utf8))
+        var snapshot = ApprovalActionSnapshot()
+
+        for status in [404, 409] {
+            snapshot.confirm([pending])
+            XCTAssertNotNil(snapshot.resolve(pending.id))
+            XCTAssertTrue(snapshot.invalidateAfterConflict(status: status))
+            XCTAssertFalse(snapshot.isCurrent)
+            XCTAssertNil(snapshot.resolve(pending.id), "stale row stayed actionable after HTTP \(status)")
+            XCTAssertFalse(snapshot.invalidateAfterConflict(status: 503))
+            XCTAssertNil(snapshot.resolve(pending.id), "failed or superseded reload restored the old row")
+        }
+
+        snapshot.confirm([pending])
+        XCTAssertNotNil(snapshot.resolve(pending.id), "a confirmed reload should make its current row available")
+    }
+
+    func testFailedApprovalReloadInvalidatesQueuedDecisionButKeepsDisplayedRows() async throws {
+        let expiry = Int(Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000)
+        let pending = try JSONDecoder().decode(Approval.self, from: Data("""
+        {"id":"a","runId":"r","command":"git push","reason":null,"status":"pending","decidedBy":null,"createdAt":0,"expiresAt":\(expiry),"decidedAt":null}
+        """.utf8))
+        var snapshot = ApprovalActionSnapshot()
+        let displayedRows = [pending]
+        snapshot.confirm(displayedRows)
+        let actionsEnabled = snapshot.isCurrent
+        var posts = 0
+        let queuedDecision = Task {
+            guard actionsEnabled,
+                  let current = snapshot.resolve(pending.id), current.isWaiting() else { return }
+            posts += 1
+        }
+
+        snapshot.invalidate()
+        await queuedDecision.value
+
+        XCTAssertEqual(posts, 0)
+        XCTAssertEqual(displayedRows, [pending])
+        XCTAssertNil(snapshot.resolve(pending.id))
+    }
+
+    func testApprovalActionRequiresCurrentAuthorizedUnexpiredPendingRow() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let expiry = Int(now.timeIntervalSince1970 * 1000) + 60_000
+        let pending = try JSONDecoder().decode(Approval.self, from: Data("""
+        {"id":"a","runId":"r","command":"git push","reason":null,"status":"pending","decidedBy":null,"createdAt":0,"expiresAt":\(expiry),"decidedAt":null}
+        """.utf8))
+        let decided = try JSONDecoder().decode(Approval.self, from: Data("""
+        {"id":"a","runId":"r","command":"git push","reason":null,"status":"approved","decidedBy":"user:u","createdAt":0,"expiresAt":\(expiry),"decidedAt":1}
+        """.utf8))
+
+        XCTAssertTrue(MonitorActionPolicy.canDecide(pending, snapshotCurrent: true, authorized: true, busy: false, now: now))
+        XCTAssertFalse(MonitorActionPolicy.canDecide(pending, snapshotCurrent: false, authorized: true, busy: false, now: now))
+        XCTAssertFalse(MonitorActionPolicy.canDecide(pending, snapshotCurrent: true, authorized: false, busy: false, now: now))
+        XCTAssertFalse(MonitorActionPolicy.canDecide(pending, snapshotCurrent: true, authorized: true, busy: true, now: now))
+        XCTAssertFalse(MonitorActionPolicy.canDecide(decided, snapshotCurrent: true, authorized: true, busy: false, now: now))
+        XCTAssertFalse(MonitorActionPolicy.canDecide(pending, snapshotCurrent: true, authorized: true, busy: false,
+                                                    now: Date(timeIntervalSince1970: Double(pending.expiresAt) / 1000 + 1)))
+    }
+
+    func testRunStopRequiresCurrentAuthorizedLiveRun() throws {
+        let running = try JSONDecoder().decode(Run.self, from: Data("""
+        {"id":"r","memberId":null,"agentId":"fake","model":null,"repo":"/r","branch":null,"prompt":"wait","state":"running","reason":null,"createdAt":1,"startedAt":2,"endedAt":null,"inputTokens":0,"outputTokens":0}
+        """.utf8))
+        let finished = try JSONDecoder().decode(Run.self, from: Data("""
+        {"id":"r","memberId":null,"agentId":"fake","model":null,"repo":"/r","branch":null,"prompt":"wait","state":"killed","reason":null,"createdAt":1,"startedAt":2,"endedAt":3,"inputTokens":0,"outputTokens":0}
+        """.utf8))
+
+        XCTAssertTrue(MonitorActionPolicy.canStop(running, snapshotCurrent: true, authorized: true, busy: false))
+        XCTAssertFalse(MonitorActionPolicy.canStop(running, snapshotCurrent: false, authorized: true, busy: false))
+        XCTAssertFalse(MonitorActionPolicy.canStop(running, snapshotCurrent: true, authorized: false, busy: false))
+        XCTAssertFalse(MonitorActionPolicy.canStop(running, snapshotCurrent: true, authorized: true, busy: true))
+        XCTAssertFalse(MonitorActionPolicy.canStop(finished, snapshotCurrent: true, authorized: true, busy: false))
+        XCTAssertFalse(MonitorActionPolicy.canStop(nil, snapshotCurrent: true, authorized: true, busy: false))
+    }
 }
 
 /// Runs against the real TypeScript server. Users and sessions are written into harness.db by
@@ -197,6 +389,13 @@ final class TSServerTests: XCTestCase {
         let userId: String
         let cookie: String
         let repo: String
+    }
+
+    private struct SessionRaceState: Decodable {
+        let logoutEntered: Bool
+        let revokeEntered: Bool
+        let orgEntered: Bool
+        let orgCreateCount: Int
     }
 
     private func fail(_ message: String) -> Error {
@@ -252,6 +451,42 @@ final class TSServerTests: XCTestCase {
         return (backend, client, seed)
     }
 
+    private func startSessionRaceServer(mode: String) async throws -> (backend: BackendProcess, client: APIClient) {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let serverDir = packageRoot.appendingPathComponent("../../code").standardized
+        let baseLaunch = try BackendLaunch.bun(serverDir: serverDir, developmentConsoleCodes: true)
+        let script = packageRoot.appendingPathComponent("Tests/support/session-race.ts")
+        let launch = BackendLaunch(executable: baseLaunch.executable, arguments: [script.path], directory: serverDir,
+                                  environment: ["SESSION_RACE_MODE": mode], emailCodeDeliveryMode: .developmentConsole)
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("harness-session-race-\(UUID().uuidString)")
+        let backend = BackendProcess(home: home, launch: launch)
+        addTeardownBlock { @MainActor in
+            _ = backend.stop()
+            try? FileManager.default.removeItem(at: home)
+        }
+        await backend.start()
+        guard case .running(let port) = backend.state else {
+            throw fail("session race server not running: \(backend.state)\n\(backend.log.suffix(15).joined(separator: "\n"))")
+        }
+        let client = APIClient(port: port)
+        client.installSessionCookie("harness_session=old")
+        return (backend, client)
+    }
+
+    private func sessionRaceState(port: Int) async throws -> SessionRaceState {
+        let url = URL(string: "http://127.0.0.1:\(port)/control/state")!
+        let (data, _) = try await URLSession.shared.data(from: url)
+        return try JSONDecoder().decode(SessionRaceState.self, from: data)
+    }
+
+    private func releaseSessionRaceGate(_ name: String, port: Int) async throws {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/control/release-\(name)")!)
+        request.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
     func testServerStartsAndIsHealthy() async throws {
         let (backend, client, _) = try await startServer()
         let health = try await client.health()
@@ -259,6 +494,185 @@ final class TSServerTests: XCTestCase {
         XCTAssertEqual(backend.health, health)
         let me = try await client.me()
         XCTAssertTrue(me.orgs.isEmpty)
+    }
+
+    func testRepeatedBootPreservesSignedInClient() async throws {
+        let (backend, client, _) = try await startServer()
+        let model = AppModel(backend: backend, client: client)
+        await model.refresh()
+        let account = try XCTUnwrap(model.me)
+        await model.boot()
+        XCTAssertTrue(model.client === client)
+        XCTAssertEqual(model.me, account)
+        let retainedClient = try XCTUnwrap(model.client)
+        let retainedAccount = try await retainedClient.me()
+        XCTAssertEqual(retainedAccount, account)
+    }
+
+    func testOrganizationCreationSurvivesItsAuthenticatedMeRefresh() async throws {
+        let (backend, client, _) = try await startServer()
+        let model = AppModel(backend: backend, client: client)
+        await model.refresh()
+        let sessionID = try XCTUnwrap(model.me?.session.id)
+        let generation = model.sessionGeneration
+
+        let created = try await model.createOrg(name: "Created", slug: "created", client: client, generation: generation)
+
+        XCTAssertTrue(model.client === client)
+        XCTAssertEqual(model.me?.session.id, sessionID)
+        XCTAssertNotEqual(model.sessionGeneration, generation)
+        XCTAssertTrue(model.me?.orgs.contains(where: { $0.id == created.id }) == true)
+    }
+
+    func testStaleOrganizationCreateIsRejectedBeforePost() async throws {
+        let (backend, client) = try await startSessionRaceServer(mode: "failed-logout")
+        let model = AppModel(backend: backend, client: client)
+        await model.refresh()
+        let generation = model.sessionGeneration
+        await model.signOut()
+
+        do {
+            _ = try await model.createOrg(name: "Old", slug: "old", client: client, generation: generation)
+            XCTFail("stale organization create succeeded")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        let port = try XCTUnwrap(portOf(backend) == 0 ? nil : portOf(backend))
+        let state = try await sessionRaceState(port: port)
+        XCTAssertEqual(state.orgCreateCount, 0)
+    }
+
+    func testCreatedOrganizationRefreshFailureRemainsVisible() async throws {
+        let (backend, client) = try await startSessionRaceServer(mode: "org-refresh-failure")
+        let model = AppModel(backend: backend, client: client)
+        await model.refresh()
+        let sessionID = try XCTUnwrap(model.me?.session.id)
+        let generation = model.sessionGeneration
+        let port = try XCTUnwrap(portOf(backend) == 0 ? nil : portOf(backend))
+
+        do {
+            _ = try await model.createOrg(name: "Created", slug: "created", client: client, generation: generation)
+            XCTFail("refresh failure after create was hidden")
+        } catch {
+            XCTAssertFalse(error is CancellationError)
+            XCTAssertTrue(error.localizedDescription.contains("created"))
+            XCTAssertTrue(error.localizedDescription.contains("refresh"))
+        }
+        XCTAssertTrue(model.client === client)
+        XCTAssertEqual(model.me?.session.id, sessionID)
+        let state = try await sessionRaceState(port: port)
+        XCTAssertEqual(state.orgCreateCount, 1)
+    }
+
+    func testStaleOrganizationConflictIsCancelledAfterSessionChanges() async throws {
+        let (backend, client) = try await startSessionRaceServer(mode: "held-org-conflict")
+        let model = AppModel(backend: backend, client: client)
+        await model.refresh()
+        let generation = model.sessionGeneration
+        let port = try XCTUnwrap(portOf(backend) == 0 ? nil : portOf(backend))
+        let create = Task { try await model.createOrg(name: "Old", slug: "old", client: client, generation: generation) }
+        try await waitFor("held organization create") { try await self.sessionRaceState(port: port).orgEntered }
+
+        await model.signOut()
+        try await releaseSessionRaceGate("org", port: port)
+
+        do {
+            _ = try await create.value
+            XCTFail("stale organization create succeeded")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+
+    func testCurrentOrganizationConflictRemainsVisibleToSheet() async throws {
+        let (backend, client) = try await startSessionRaceServer(mode: "org-conflict")
+        let model = AppModel(backend: backend, client: client)
+        await model.refresh()
+
+        do {
+            _ = try await model.createOrg(name: "Duplicate", slug: "duplicate", client: client,
+                                          generation: model.sessionGeneration)
+            XCTFail("current organization conflict was hidden")
+        } catch {
+            XCTAssertEqual(error as? APIError, .server(status: 409, code: "conflict"))
+        }
+    }
+
+    func testAppModelSignOutReplacesTheEphemeralClientAndAllowsAFreshSession() async throws {
+        let (backend, oldClient, _) = try await startServer()
+        let email = try await oldClient.me().user.email
+        let model = AppModel(backend: backend, client: oldClient)
+        await model.refresh()
+        XCTAssertEqual(model.me?.user.email, email)
+        let oldGeneration = model.sessionGeneration
+
+        let signOut = Task { await model.signOut() }
+        for _ in 0..<100 where model.client === oldClient {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(model.isCurrent(oldClient, generation: oldGeneration))
+        let newClient = try XCTUnwrap(model.client)
+        XCTAssertFalse(newClient === oldClient)
+        await signOut.value
+
+        do {
+            _ = try await newClient.me()
+            XCTFail("new ephemeral client inherited the signed-out cookie")
+        } catch {
+            XCTAssertEqual(error as? APIError, .unauthorized)
+        }
+
+        try await newClient.requestCode(email: email)
+        let marker = "email code for \(email): "
+        try await waitFor("fresh sign-in code") { backend.log.contains { $0.contains(marker) } }
+        let line = try XCTUnwrap(backend.log.last { $0.contains(marker) })
+        let code = String(line[try XCTUnwrap(line.range(of: marker)).upperBound...]).trimmingCharacters(in: .whitespaces)
+        _ = try await newClient.verify(email: email, code: code)
+        await model.refresh(ifCurrent: newClient, generation: model.sessionGeneration)
+        XCTAssertEqual(model.me?.user.email, email)
+    }
+
+    func testLateRevokeAfterFailedSignOutCannotRefreshTheOldSession() async throws {
+        let (backend, oldClient) = try await startSessionRaceServer(mode: "failed-logout")
+        let model = AppModel(backend: backend, client: oldClient)
+        await model.refresh()
+        XCTAssertNotNil(model.me)
+        let rows = try await oldClient.sessions()
+        let session = try XCTUnwrap(rows.first)
+        let port = try XCTUnwrap(portOf(backend) == 0 ? nil : portOf(backend))
+
+        let revoke = Task { await model.revoke(session) }
+        try await waitFor("held revoke request") { try await self.sessionRaceState(port: port).revokeEntered }
+        await model.signOut()
+        XCTAssertNil(model.me)
+        XCTAssertFalse(model.client === oldClient)
+
+        try await releaseSessionRaceGate("revoke", port: port)
+        await revoke.value
+        XCTAssertNil(model.me, "late account response restored a workspace after local sign-out")
+    }
+
+    func testDelayedLogoutCookieCannotClearTheNextSignIn() async throws {
+        let (backend, oldClient) = try await startSessionRaceServer(mode: "held-logout")
+        let model = AppModel(backend: backend, client: oldClient)
+        await model.refresh()
+        XCTAssertNotNil(model.me)
+        let port = try XCTUnwrap(portOf(backend) == 0 ? nil : portOf(backend))
+
+        let signOut = Task { await model.signOut() }
+        try await waitFor("held logout response") { try await self.sessionRaceState(port: port).logoutEntered }
+        let freshClient = try XCTUnwrap(model.client)
+        XCTAssertFalse(freshClient === oldClient)
+        try await freshClient.requestCode(email: "fresh@example.com")
+        _ = try await freshClient.verify(email: "fresh@example.com", code: "123456")
+        await model.refresh(ifCurrent: freshClient, generation: model.sessionGeneration)
+        XCTAssertEqual(model.me?.user.email, "session-race@example.com")
+
+        try await releaseSessionRaceGate("logout", port: port)
+        await signOut.value
+        let freshMe = try await freshClient.me()
+        XCTAssertEqual(freshMe.user.email, "session-race@example.com")
+        XCTAssertEqual(model.me?.user.email, "session-race@example.com")
     }
 
     func testSignInCodeReachesTheBackendLog() async throws {
@@ -493,6 +907,37 @@ final class TSServerTests: XCTestCase {
         XCTAssertTrue(framed, "no frame within 5 s after creating a task")
         let frames = await events.items.compactMap { $0 }
         XCTAssertFalse(frames.isEmpty, "only the open event arrived, no frame")
+    }
+
+    func testRevokedSessionClosesMonitorSocketAndSignalsDisconnect() async throws {
+        let (_, client, seed) = try await startServer()
+        let revoker = APIClient(port: try XCTUnwrap(URL(string: client.origin)?.port))
+        revoker.installSessionCookie(seed.cookie)
+        let events = Events()
+        let watcher = Task {
+            await client.watch(topic: "approvals", onEvent: { await events.add($0) }, onDisconnect: { await events.disconnected() })
+        }
+        defer { watcher.cancel() }
+
+        for _ in 0..<100 where await events.items.isEmpty {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let openedCount = await events.items.count
+        XCTAssertEqual(openedCount, 1, "monitor socket did not open")
+
+        try await revoker.logout()
+
+        for _ in 0..<100 where await events.disconnects == 0 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let disconnectCount = await events.disconnects
+        XCTAssertGreaterThan(disconnectCount, 0, "revoked session did not signal the monitor watcher")
+        do {
+            _ = try await client.approvals()
+            XCTFail("revoked monitor session still listed approvals")
+        } catch {
+            XCTAssertEqual(error as? APIError, .unauthorized)
+        }
     }
 
     func testPathValuesStayInsideTheirSegment() async throws {
