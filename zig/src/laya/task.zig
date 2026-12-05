@@ -10,17 +10,7 @@ const Allocator = std.mem.Allocator;
 const max_text_units = 1500;
 const minimum_probability = 0.5;
 
-const JsonText = struct {
-    units: []const u16,
-
-    pub fn jsonStringify(self: JsonText, jw: anytype) !void {
-        try jw.beginWriteRaw();
-        try log_text.writeJsonString(jw.writer, self.units);
-        jw.endWriteRaw();
-    }
-};
-
-const State = struct { text: JsonText };
+const State = struct { text: log_text.JsonText };
 
 const difficulty_criteria = [_]client_mod.Criterion{
     .{ .key = "easy", .text = "a small, well understood change" },

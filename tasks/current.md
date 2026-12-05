@@ -7,12 +7,12 @@ Commit and push verified changes to `feat/platform-completion-20261204` and draf
 merge `main`, tag, publish, purchase identities, access signing credentials, or deploy production.
 Keep unverified acceptance items open.
 
-## Current integration (pre-push refresh, 2026-12-05)
+## Current integration (native helper prerequisites, pre-push, 2026-12-05)
 
-- The clean starting head was `87693b55574175b83fd16ae5b5db0560ef555bbb`, matching
-  `origin/feat/platform-completion-20261204`. General CI `47523261727` and native packages CI
-  `47523261841` each passed all seven jobs there and produced unsigned artifacts. This combined
-  head has not been pushed yet; its CI and the PR #12 draft state need live verification after push.
+- The clean starting head was `c4b52c62d25b89a6d6db5649961d54c3c85ef9b9`, matching
+  `origin/feat/platform-completion-20261204`. General CI `47530044116` and native packages CI
+  `47530044023` passed all seven jobs there and produced unsigned artifacts. CI for this helper
+  integration and the PR #12 draft state need live verification after push.
 - The reviewed embedded Preact desktop-consent slice is integrated across its 18 approved files,
   including the Solid auth ownership/timer fixes. The browser consent tests cover both UI shells;
   default Solid E2E passed 174/174, and embedded Preact consent E2E passed 21/21 against the
@@ -27,13 +27,22 @@ Keep unverified acceptance items open.
   roots; the fresh ReleaseSafe build passed 8/8 steps. Binary SHA-256:
   `996c31bca2116ba684e204a8ae0ca8e36a44a6042c9cfc3c759d173d38c1189e`. This is storage only: the
   native wake consumer is absent and `POST /api/channels/:id/messages` remains 501.
-- Integration logs and exact command exits are in `/tmp/harness-preact-wake-integration-20261205/`.
-  The pre-push hook, push, and CI for the combined head are pending at this checkpoint.
+- The reviewed chat message data helpers are integrated in `zig/src/chat/parse.zig` and
+  `zig/src/chat/repo.zig`; the reviewed wake triage helper and shared JSON text wrapper are in
+  `zig/src/laya/wake.zig`, `zig/src/laya/task.zig`, and `zig/src/logs/text.zig`, with a test-only
+  import in `zig/src/main.zig`. The combined ReleaseSafe server test runner passed 796/796 and the
+  fresh ReleaseSafe build passed 8/8. Binary SHA-256:
+  `47bfd50b82f1caf25df7bac5d11afc5625c29235e0f6c3efee7821594009cff8`. Owned-file formatting
+  passed. The repository-wide formatter attempt only reported eight cached `zig-pkg` files. Exact
+  logs and exits: `/tmp/harness-message-helper-integration-20261205/`.
+- These are unwired prerequisites only. The message POST remains 501; there is no native wake
+  consumer, launch preparation, executor, or lifecycle integration. The separate .NET chat access
+  review remains in `/Users/linasjusys/.codex/worktrees/native-chat/harness/proof/tmp/native-chat-access-proof/`.
+- The normal pre-push hook and push are pending. New-head CI and PR #12 draft state need verification.
 - Remaining platform work includes the seventh chat HTTP route, full 201-route Zig parity,
   sandbox/MCP/WebSocket parity, private-Git runtime/publication, real sandboxed-agent proof,
   Windows/Linux app-window and installed-package behavior, native chat/wake execution, trusted
-  signing, and phone approval. The separate native chat message candidate remains isolated; review
-  its parser, repository/tests, and send/copy path placement before treating it as integrated.
+  signing, and phone approval. Full message HTTP publication and native wake execution remain open.
 
 ## Earlier integrated checkpoints (2026-12-05)
 

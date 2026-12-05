@@ -2,26 +2,28 @@
 
 Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must end with evidence or an explicit blocker, owner, and next action. Do not call an item complete from a source diff alone.
 
-## Current integration checkpoint (pre-push refresh, 2026-12-05)
+## Current integration checkpoint (native helper prerequisites, pre-push, 2026-12-05)
 
-- [x] Start clean at `87693b55574175b83fd16ae5b5db0560ef555bbb`, equal to the remote feature head.
-  General CI `47523261727` and native packages CI `47523261841` passed all seven jobs on that base
-  with unsigned artifacts. Combined-head CI is pending.
+- [x] Start clean at `c4b52c62d25b89a6d6db5649961d54c3c85ef9b9`, equal to the remote feature head.
+  General CI `47530044116` and native packages CI `47530044023` passed all seven jobs on that base
+  with unsigned artifacts. New-head CI is pending.
 - [x] Integrate the approved embedded Preact consent and Solid account ownership/timer fixes.
   `cd ui && bun run check` passed. Full default Solid E2E passed 174/174. Embedded Preact consent
   E2E passed 21/21 against `/_bun/client/index-000000004513bd38.js`, SHA-256
   `b524797820615c5fe4c9800dc76322c26bf4f9c434bf4f2092138d64291b516f`. Native callbacks,
   physical authenticator behavior, and native account sign-in remain unproved.
-- [x] Integrate the native wake storage prerequisite. Pinned Zig 0.17.0 ReleaseSafe tests passed
-  784/784 across configured roots, and the fresh ReleaseSafe build passed 8/8 steps. Binary SHA-256:
-  `996c31bca2116ba684e204a8ae0ca8e36a44a6042c9cfc3c759d173d38c1189e`. The native wake consumer
-  is absent and `POST /api/channels/:id/messages` remains 501.
-- [ ] Normal pre-push hook, commit/push, and CI for the combined head are pending as of this
-  checkpoint. Evidence and exact command exits: `/tmp/harness-preact-wake-integration-20261205/`.
+- [x] Integrate the approved native chat message data helpers and unwired wake triage helper.
+  Pinned Zig 0.17.0 ReleaseSafe server tests passed 796/796; the fresh ReleaseSafe build passed
+  8/8. Binary SHA-256: `47bfd50b82f1caf25df7bac5d11afc5625c29235e0f6c3efee7821594009cff8`.
+  Formatting passed for the six owned sources. The repository-wide formatter attempt reported only
+  eight cached `zig-pkg` files; it did not report an owned source. Exact logs and exits:
+  `/tmp/harness-message-helper-integration-20261205/`.
+- [ ] Normal pre-push hook, commit/push, and CI for the new head are pending. The chat POST remains
+  501 and no wake consumer, executor, or lifecycle integration was added.
 - [ ] Full 201-route parity, sandbox, MCP/WebSocket behavior, private-Git runtime/publication,
   real sandboxed-agent proof, Windows/Linux UI/package behavior, native chat/wake execution, trusted
-  signing, and phone approval remain open. The native chat message candidate stays isolated pending
-  review of parser, repository/tests, and send/copy placement.
+  signing, and phone approval remain open. A separate .NET chat access review is active at
+  `/Users/linasjusys/.codex/worktrees/native-chat/harness/proof/tmp/native-chat-access-proof/`.
 
 ## Prior checkpoints (2026-12-05)
 
