@@ -163,6 +163,16 @@ pub fn writeJsonString(w: *std.Io.Writer, units: []const u16) std.Io.Writer.Erro
     try w.writeByte('"');
 }
 
+pub const JsonText = struct {
+    units: []const u16,
+
+    pub fn jsonStringify(self: JsonText, jw: anytype) !void {
+        try jw.beginWriteRaw();
+        try writeJsonString(jw.writer, self.units);
+        jw.endWriteRaw();
+    }
+};
+
 test "logs/text: lone surrogates and control characters are escaped like JSON.stringify" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();

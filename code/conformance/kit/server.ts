@@ -135,6 +135,29 @@ async function waitForPort(
   }
 }
 
+async function waitForHealth(
+  proc: Bun.Subprocess,
+  port: number,
+  fail: (why: string) => Promise<never>,
+): Promise<void> {
+  const deadline = Date.now() + STARTUP_MS;
+  let lastError: unknown = "no health response";
+  while (Date.now() < deadline) {
+    if (proc.exitCode !== null) return fail(`exited with ${proc.exitCode}`);
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        signal: AbortSignal.timeout(1000),
+      });
+      if (response.ok && ((await response.json()) as { ok?: unknown }).ok === true) return;
+      lastError = `health returned ${response.status}`;
+    } catch (err) {
+      lastError = err;
+    }
+    await Bun.sleep(25);
+  }
+  return fail(`did not answer /api/health within ${STARTUP_MS} ms: ${String(lastError)}`);
+}
+
 export async function boot(opts: BootOpts = {}): Promise<Booted> {
   const target = opts.target ?? targetFromEnv();
   const { argv, cwd } = commandFor(target, { ...process.env, ...opts.env });
@@ -171,6 +194,10 @@ export async function boot(opts: BootOpts = {}): Promise<Booted> {
     }
   };
   const port = await waitForPort(proc, out, async (why) => {
+    await stop();
+    throw new Error(`${target} server ${why}\nstdout:\n${out.text}\nstderr:\n${err.text}`);
+  });
+  await waitForHealth(proc, port, async (why) => {
     await stop();
     throw new Error(`${target} server ${why}\nstdout:\n${out.text}\nstderr:\n${err.text}`);
   });

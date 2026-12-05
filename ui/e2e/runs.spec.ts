@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Page } from "@playwright/test";
@@ -12,14 +12,13 @@ const ADMIN = { email: "ada@acme.example", name: "Ada", admin: true };
 
 // The server only takes a stub agent when it runs in test mode, so the whole spec starts its
 // servers that way. The agent talks, asks to push (the guard answers "ask"), then waits to be killed.
-const script = [{ say: "reading the limiter tests" }, { ask: { command: PUSH } }, { hang: true }];
 const bun = execFileSync("which", ["bun"], { encoding: "utf8" }).trim();
 const spec = {
   id: "fake",
   name: "Fake agent",
   lane: "acp",
   bin: bun,
-  args: [FAKE_AGENT, JSON.stringify(script), "ui-e2e-runs"],
+  args: [FAKE_AGENT, "[]", "ui-e2e-runs"],
   versionArgs: [bun, "--version"],
   loginProbe: null,
   loginArgs: null,
@@ -32,12 +31,25 @@ const spec = {
 };
 
 let repo = "";
+let approvalGate = "";
 const saved = { test: process.env.HARNESS_TEST, agents: process.env.HARNESS_TEST_AGENTS };
 
 test.beforeAll(() => {
   process.env.HARNESS_TEST = "1";
-  process.env.HARNESS_TEST_AGENTS = JSON.stringify([spec]);
   repo = realpathSync(mkdtempSync(join(tmpdir(), "harness-ui-runs-")));
+  approvalGate = join(repo, "approval-gate");
+  writeFileSync(approvalGate, "");
+  spec.args = [
+    FAKE_AGENT,
+    JSON.stringify([
+      { say: "reading the limiter tests" },
+      { waitForFile: approvalGate },
+      { ask: { command: PUSH } },
+      { hang: true },
+    ]),
+    "ui-e2e-runs",
+  ];
+  process.env.HARNESS_TEST_AGENTS = JSON.stringify([spec]);
   const git = (...args: string[]): void => {
     execFileSync("git", ["-c", "user.name=ui", "-c", "user.email=ui@example.test", ...args], {
       cwd: repo,
@@ -57,6 +69,10 @@ test.afterAll(() => {
     else process.env[key] = value;
   }
   rmSync(repo, { recursive: true, force: true });
+});
+
+test.afterEach(() => {
+  if (!existsSync(approvalGate)) writeFileSync(approvalGate, "");
 });
 
 // The passkey sign-in does not count as a step-up, so the first dangerous action asks for one.
@@ -122,10 +138,14 @@ test("the runs list starts empty, then lists a run in its group with real links"
   await page.keyboard.press("Escape");
   await expect(drawer).toBeHidden();
 
+  unlinkSync(approvalGate);
   const id = await startRun(page);
   await expect(page.getByRole("heading", { name: id, exact: true })).toBeVisible();
   await page.getByRole("heading", { level: 1 }).getByRole("link", { name: "Runs" }).click();
   const list = page.getByRole("region", { name: "Runs" });
+  await expect(list.getByRole("heading", { name: /^Active/ })).toBeVisible();
+  await expect(list.getByRole("link", { name: id })).toBeVisible();
+  writeFileSync(approvalGate, "");
   await expect(list.getByRole("heading", { name: /^Waiting for you/ })).toBeVisible();
   await expect(list.getByText("waiting for you", { exact: true })).toBeVisible();
   await expect(list.getByRole("link", { name: id })).toHaveAttribute("href", `#/runs/${id}`);

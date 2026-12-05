@@ -38,12 +38,9 @@ export function createLoad<T>(
   // url() is read synchronously inside reload, so a changing path reruns this effect.
   createEffect(() => void reload());
   for (const topic of topics) {
-    // The socket's first open only repeats the fetch above; later opens catch what was missed.
-    let opened = false;
     createTopic(topic, (frame) => {
       if (frame === null) {
-        if (opened) void reload();
-        opened = true;
+        void reload();
       } else if (accept(frame)) void reload();
     });
   }

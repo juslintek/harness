@@ -55,6 +55,8 @@ struct BoardView: View {
             }
             .padding()
         }
+        .opacity(phase == .ready ? 1 : 0)
+        .accessibilityHidden(phase != .ready)
         .overlay {
             if phase != .ready {
                 PhaseView(phase: phase) { Task { await load() } }
@@ -73,6 +75,7 @@ struct BoardView: View {
         .toolbar {
             Button("New Task", systemImage: "plus") { showNewTask = true }
                 .keyboardShortcut("n")
+                .disabled(phase == .unavailable)
             Button("Refresh", systemImage: "arrow.clockwise") { Task { await load() } }
                 .keyboardShortcut("r")
         }
@@ -291,8 +294,10 @@ struct TwoFieldSheet: View {
                 Button("Create") {
                     busy = true
                     Task {
-                        do { try await create(firstValue, secondValue); dismiss() } catch { self.error = error.localizedDescription }
-                        busy = false
+                        defer { busy = false }
+                        do { try await create(firstValue, secondValue); dismiss() }
+                        catch is CancellationError { return }
+                        catch { self.error = error.localizedDescription }
                     }
                 }
                 .keyboardShortcut(.defaultAction)

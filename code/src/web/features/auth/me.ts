@@ -4,11 +4,13 @@ import { api } from "../../api";
 import { takeReturn } from "../../return-hash";
 
 export interface Me {
+  session: { id: string };
   user: { id: string; email: string; name: string; instanceAdmin: boolean };
   orgs: { id: string; slug: string; name: string; role: string }[];
 }
 
 const meSchema: z.ZodType<Me> = z.object({
+  session: z.object({ id: z.string() }),
   user: z.object({
     id: z.string(),
     email: z.string(),
@@ -30,12 +32,39 @@ export const isViewerIn = (m: Me | null, slug: string): boolean =>
 export const ignored: z.ZodType<unknown> = z.unknown();
 
 export const me: Signal<Me | null> = signal<Me | null>(null);
+let refreshGeneration = 0;
 
-export async function refreshMe(): Promise<void> {
-  me.value = await api("/api/auth/me", meSchema);
+export interface RefreshMeOptions {
+  isCurrent?: () => boolean;
+  publishIsCurrent?: (current: Me) => boolean;
+  requestIsCurrent?: () => boolean;
+  redirectUnauthorized?: boolean;
+}
+
+export async function refreshMe(options?: RefreshMeOptions): Promise<Me | null> {
+  if (options?.isCurrent?.() === false) return null;
+  const generation = ++refreshGeneration;
+  const isCurrent = () => generation === refreshGeneration && options?.isCurrent?.() !== false;
+  const requestIsCurrent =
+    options?.redirectUnauthorized === false
+      ? () => false
+      : () =>
+          generation === refreshGeneration &&
+          (options?.requestIsCurrent ?? options?.isCurrent)?.() !== false;
+  const current = await api("/api/auth/me", meSchema, {
+    ...(requestIsCurrent === undefined ? {} : { isCurrent: requestIsCurrent }),
+  });
+  if (!isCurrent() || options?.publishIsCurrent?.(current) === false) return null;
+  me.value = current;
+  return current;
+}
+
+export function clearMe(): void {
+  refreshGeneration += 1;
+  me.value = null;
 }
 
 export async function leaveLogin(): Promise<void> {
-  await refreshMe();
+  clearMe();
   location.hash = takeReturn();
 }

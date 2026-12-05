@@ -166,7 +166,18 @@ const Peer = struct {
             // An interrupted connect carries on in the kernel; wait until the socket is writable.
             if (std.posix.errno(rc) != .INTR) return error.ConnectFailed;
             var fds = [1]std.c.pollfd{.{ .fd = fd, .events = std.c.POLL.OUT, .revents = 0 }};
-            if (std.c.poll(&fds, 1, 2000) != 1) return error.ConnectFailed;
+            const deadline = std.Io.Clock.awake.now(testing.io).toMilliseconds() + 2000;
+            while (true) {
+                const remaining = deadline - std.Io.Clock.awake.now(testing.io).toMilliseconds();
+                if (remaining <= 0) return error.ConnectFailed;
+                const ready = std.c.poll(&fds, 1, @intCast(remaining));
+                if (ready < 0 and std.posix.errno(ready) == .INTR) continue;
+                if (ready != 1 or fds[0].revents & std.c.POLL.OUT == 0) return error.ConnectFailed;
+                var socket_error: c_int = 0;
+                var socket_error_len: std.c.socklen_t = @sizeOf(c_int);
+                if (std.c.getsockopt(fd, std.c.SOL.SOCKET, std.c.SO.ERROR, &socket_error, &socket_error_len) != 0 or socket_error != 0) return error.ConnectFailed;
+                break;
+            }
         }
         return .{ .fd = fd };
     }
@@ -540,6 +551,9 @@ test "realtime: a client that never reads cannot stall publishers or other clien
 test "realtime: sockets that disconnect while others publish leave nothing behind" {
     const fixture = try Fixture.start(.{ .tick_ms = 20 });
     defer fixture.stop();
+    var phase: []const u8 = "publishers";
+    var round: usize = 0;
+    errdefer std.debug.print("[realtime-test] phase={s} round={d} port={d} connections={d}\n", .{ phase, round, fixture.port, fixture.hub.registry.stats().connections });
 
     const Publisher = struct {
         fn run(hub: *Hub, stop: *std.atomic.Value(bool)) void {
@@ -557,13 +571,32 @@ test "realtime: sockets that disconnect while others publish leave nothing behin
         for (threads) |thread| thread.join();
     }
 
-    for (0..25) |round| {
-        var peer = try Peer.connect(fixture.port);
+    for (0..25) |current_round| {
+        round = current_round;
+        phase = "connect";
+        var peer = Peer.connect(fixture.port) catch |err| {
+            std.debug.print("[realtime-test] phase={s} round={d} port={d} error={t}\n", .{ phase, round, fixture.port, err });
+            return err;
+        };
         defer peer.close();
-        try peer.subscribe("?topic=runs", "s-admin");
-        if (round % 2 == 0) _ = try peer.readText(2000);
+        phase = "handshake";
+        peer.subscribe("?topic=runs", "s-admin") catch |err| {
+            std.debug.print("[realtime-test] phase={s} round={d} port={d} error={t}\n", .{ phase, round, fixture.port, err });
+            return err;
+        };
+        if (round % 2 == 0) {
+            phase = "frame-read";
+            _ = peer.readText(2000) catch |err| {
+                std.debug.print("[realtime-test] phase={s} round={d} port={d} error={t}\n", .{ phase, round, fixture.port, err });
+                return err;
+            };
+        }
     }
-    try fixture.waitForConnections(0);
+    phase = "connection-cleanup";
+    fixture.waitForConnections(0) catch |err| {
+        std.debug.print("[realtime-test] phase={s} round={d} port={d} error={t}\n", .{ phase, round, fixture.port, err });
+        return err;
+    };
 }
 
 fn noopSend(_: *anyopaque, _: []const u8) topics.SendResult {

@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(bun run check)",
+      "Bash(git grep *)",
+      "Bash(git rev-list *)",
+      "Bash(git diff-tree *)",
+      "Bash(git merge-base *)",
+      "Bash(bun run lint)",
+      "Bash(git ls-tree *)",
+      "Bash(bun run typecheck)",
+      "mcp__harness__task_get",
+      "Bash(bun run test)",
+      "mcp__claude-in-chrome__find",
+      "mcp__harness__board_list",
+      "mcp__harness__team_roster",
+      "mcp__claude-in-chrome__tabs_context_mcp",
+      "Bash(git check-ignore *)",
+      "Bash(docker info)",
+      "mcp__claude-in-chrome__get_page_text",
+      "mcp__open-computer-use__list_apps"
+    ]
+  }
+}

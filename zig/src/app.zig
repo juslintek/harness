@@ -5,7 +5,16 @@ const std = @import("std");
 const c = @import("db/c.zig");
 
 pub const State = struct {
+    gpa: std.mem.Allocator = undefined,
+    io: std.Io = undefined,
     db: ?*c.Db = null,
+    cap_logged: std.StringHashMapUnmanaged(i64) = .empty,
+
+    fn deinit(state: *State, gpa: std.mem.Allocator) void {
+        var keys = state.cap_logged.keyIterator();
+        while (keys.next()) |key| gpa.free(key.*);
+        state.cap_logged.deinit(gpa);
+    }
 };
 
 pub const App = struct {
@@ -16,7 +25,11 @@ pub const App = struct {
     guarded: State = .{},
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io) App {
-        return .{ .gpa = gpa, .io = io };
+        return .{ .gpa = gpa, .io = io, .guarded = .{ .gpa = gpa, .io = io } };
+    }
+
+    pub fn deinit(app: *App) void {
+        app.guarded.deinit(app.gpa);
     }
 
     /// Runs `f(ctx, state)` with the lock held. The state pointer exists only inside `f`, so it

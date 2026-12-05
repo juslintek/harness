@@ -1,4 +1,4 @@
-const CACHE = "harness-shell-v2";
+const CACHE = "harness-shell-v3";
 const LIVE = ["/api/", "/ws", "/mcp"];
 
 // Bundled asset URLs carry content hashes, so they are discovered from the served page.

@@ -8,6 +8,7 @@ const codes = @import("../auth/codes.zig");
 const ids = @import("../ids.zig");
 const parity = @import("../parity.zig");
 const sqlite = @import("../db/sqlite.zig");
+const chat_channels = @import("../chat/channels.zig");
 
 const Allocator = std.mem.Allocator;
 const Param = codes.Param;
@@ -269,6 +270,7 @@ pub fn createOrg(db: sqlite.Db, io: std.Io, arena: Allocator, new: NewOrg) Error
     const id = try newId(arena, io);
     const now = ids.nowMs(io);
     try codes.execute(db, "INSERT INTO orgs (id, slug, name, created_at) VALUES (?, ?, ?, ?)", &.{ .{ .text = id }, .{ .text = new.slug }, .{ .text = new.name }, .{ .int = now } });
+    try chat_channels.ensureOrg(db, io, arena, id);
     _ = try createTeam(db, io, arena, id, "Core");
     _ = try addHuman(db, io, arena, id, .{ .user_id = new.owner_user_id, .handle = new.owner_handle, .display_name = new.owner_name, .role = .owner });
     return .{ .id = id, .slug = new.slug, .name = new.name, .createdAt = now };
@@ -394,6 +396,7 @@ pub fn createTeam(db: sqlite.Db, io: std.Io, arena: Allocator, org_id: []const u
     const id = try newId(arena, io);
     const now = ids.nowMs(io);
     try codes.execute(db, "INSERT INTO teams (id, org_id, name, created_at) VALUES (?, ?, ?, ?)", &.{ .{ .text = id }, .{ .text = org_id }, .{ .text = name }, .{ .int = now } });
+    try chat_channels.ensureTeam(db, io, arena, id);
     return .{ .id = id, .orgId = org_id, .name = name, .createdAt = now };
 }
 
@@ -489,6 +492,7 @@ pub fn createProject(db: sqlite.Db, io: std.Io, arena: Allocator, new: NewProjec
         Param.opt(new.repo),
         .{ .int = ids.nowMs(io) },
     });
+    try chat_channels.ensureProject(db, io, arena, id);
     return (try projectById(db, arena, id)) orelse error.CorruptRow;
 }
 

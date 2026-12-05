@@ -1,6 +1,8 @@
+import type { Database } from "bun:sqlite";
 import { killGroup } from "./acp-rpc";
 
 export interface Live {
+  db: Database;
   abort: AbortController;
   killReason: string | null;
   denied: boolean;
@@ -12,27 +14,46 @@ export interface Live {
   finish?: () => Promise<void>;
 }
 
-// Aborts every live run, then escalates to SIGKILL on the agent groups once the grace is over.
-// `finish` ends whatever is still registered after that, so nothing outlives the harness.
+const shuttingDown = new WeakSet<Database>();
+
+export function isShuttingDown(db: Database): boolean {
+  return shuttingDown.has(db);
+}
+
+// Aborts this harness's live runs, then escalates to SIGKILL once the grace is over.
 export async function stopAll(
   live: Map<string, Live>,
   waits: Map<string, Promise<unknown>>,
+  db: Database,
   finish: (id: string, run: Live) => void,
   graceMs: number,
 ): Promise<void> {
-  const ids = [...live.keys()];
-  for (const run of live.values()) {
+  shuttingDown.add(db);
+  const ids = [...live].filter(([, run]) => run.db === db).map(([id]) => id);
+  const current = (id: string): Live | undefined => {
+    const run = live.get(id);
+    return run?.db === db ? run : undefined;
+  };
+  for (const id of ids) {
+    const run = current(id);
+    if (!run) continue;
     run.killReason ??= "harness_shutdown";
     run.abort.abort();
     if (run.pid !== null) killGroup(run.pid, "SIGTERM");
   }
   const ended = Promise.allSettled(ids.map((id) => waits.get(id)));
   await Promise.race([ended, Bun.sleep(graceMs)]);
-  for (const run of live.values()) if (run.pid !== null) killGroup(run.pid, "SIGKILL");
+  for (const id of ids) {
+    const run = current(id);
+    if (run && run.pid !== null) killGroup(run.pid, "SIGKILL");
+  }
   await Promise.race([ended, Bun.sleep(1000)]);
   await Promise.all(
-    [...live].map(async ([id, run]) => {
+    ids.map(async (id) => {
+      const run = current(id);
+      if (!run) return;
       await storeAccount(run);
+      if (current(id) !== run) return;
       finish(id, run);
     }),
   );

@@ -39,7 +39,7 @@ test("a failed request sets the error, and a later good one clears it", async ()
   expect(load.data()).toEqual({ n: 3 });
 });
 
-test("with a filter only accepted messages refetch, and a reopened socket always does", async () => {
+test("the first socket open catches changes since the initial load, and filtering and reopen still work", async () => {
   const sockets: { onopen?: () => void; onmessage?: (e: { data: string }) => void }[] = [];
   globalThis.WebSocket = class {
     onopen?: () => void;
@@ -50,10 +50,11 @@ test("with a filter only accepted messages refetch, and a reopened socket always
     close(): void {}
   } as unknown as typeof WebSocket;
   Object.assign(globalThis, { location: { protocol: "http:", host: "h" } });
+  const replies: ((res: Response) => void)[] = [];
   let calls = 0;
-  globalThis.fetch = (async () => {
+  globalThis.fetch = (() => {
     calls++;
-    return Response.json({ n: calls });
+    return new Promise<Response>((resolve) => replies.push(resolve));
   }) as unknown as typeof fetch;
   const load = createRoot(() =>
     createLoad("/api/x", schema, ["org:1"], (f) => f.type === "memory"),
@@ -61,15 +62,27 @@ test("with a filter only accepted messages refetch, and a reopened socket always
   const socket = sockets[0];
   if (!socket) throw new Error("no socket opened");
   const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
-  await load.reload();
+  const initial = load.reload();
+  expect(calls).toBe(1);
+  replies[0]?.(Response.json({ n: 1 }));
+  await initial;
+  expect(load.data()).toEqual({ n: 1 });
   socket.onopen?.();
+  expect(calls).toBe(2);
+  replies[1]?.(Response.json({ n: 2 }));
+  await settle();
+  expect(load.data()).toEqual({ n: 2 });
   socket.onmessage?.({ data: JSON.stringify({ type: "chat" }) });
   await settle();
-  expect(calls).toBe(1);
-  socket.onmessage?.({ data: JSON.stringify({ type: "memory" }) });
-  await settle();
   expect(calls).toBe(2);
-  socket.onopen?.();
-  await settle();
+  socket.onmessage?.({ data: JSON.stringify({ type: "memory" }) });
   expect(calls).toBe(3);
+  replies[2]?.(Response.json({ n: 3 }));
+  await settle();
+  expect(load.data()).toEqual({ n: 3 });
+  socket.onopen?.();
+  expect(calls).toBe(4);
+  replies[3]?.(Response.json({ n: 4 }));
+  await settle();
+  expect(load.data()).toEqual({ n: 4 });
 });

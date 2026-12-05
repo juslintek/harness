@@ -73,23 +73,28 @@ export {
 export function startMemory(db: Database, deps: { home: string }): () => Promise<void> {
   assertVaultGit(deps.home);
   securePrivateVault(deps.home);
-  queueUncommitted(deps.home, db).catch((e: Error) => {
-    console.error(`memory: git init failed: ${e.message}`);
-  });
   // Watching first means a file written while reconcile walks is still seen; syncOutside is hash-checked, so a repeat is a no-op.
   const stopWatch = watchVault(db, deps.home);
   let finishing: Promise<void>;
+  let recovering: Promise<void>;
   try {
     reconcile(db, deps.home);
     // A crash between claiming a lesson and writing its note leaves it accepted without a note.
     finishing = finishAcceptedLessons(db, deps.home);
+    recovering = queueUncommitted(deps.home, db).catch((e: Error) => {
+      console.error(`memory: git init failed: ${e.message}`);
+    });
   } catch (e) {
     stopWatch();
     throw e;
   }
   return async () => {
     stopWatch();
-    await finishing;
-    await drainCommits();
+    try {
+      await finishing;
+    } finally {
+      await recovering;
+      await drainCommits();
+    }
   };
 }

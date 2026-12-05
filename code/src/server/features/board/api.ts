@@ -7,6 +7,7 @@ import {
   addDependency,
   BoardError,
   createTask,
+  emit,
   getComment,
   getTask,
   getTaskByNumber,
@@ -15,7 +16,9 @@ import {
   onTaskChange,
   removeDependency,
   taskDetail,
+  taskEditHash,
   updateTask,
+  updateTaskWithChange,
 } from "./repo";
 
 export type { MoveResult } from "./moves";
@@ -29,6 +32,7 @@ export {
   checkout,
   checkoutTask,
   createTask,
+  emit as emitTaskChange,
   getComment,
   getTask,
   getTaskByNumber,
@@ -42,7 +46,9 @@ export {
   removeDependency,
   setRemoteTasks,
   taskDetail,
+  taskEditHash,
   updateTask,
+  updateTaskWithChange,
 };
 
 // The FK already nulls holder_id when the member row is deleted, which leaves a stale

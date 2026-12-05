@@ -1,5 +1,7 @@
 import { Hono } from "hono";
+import { secureHeaders } from "hono/secure-headers";
 import { isDirectLoopback, type PeerServer } from "./features/auth/api";
+import { desktopResponsePolicy } from "./features/auth/desktop-routes";
 import { type AppDeps, createApp } from "./http";
 
 export function createOriginApp(deps: AppDeps, currentOrigin: () => string): Hono {
@@ -10,6 +12,8 @@ export function createOriginApp(deps: AppDeps, currentOrigin: () => string): Hon
   let publicOrigin = localhost;
   let publicApp = local;
   const app = new Hono();
+  app.use("*", secureHeaders());
+  app.use("/api/auth/desktop/*", desktopResponsePolicy);
   app.use("*", async (c) => {
     const origin = currentOrigin();
     if (c.req.header("host") === new URL(localhost).host) {

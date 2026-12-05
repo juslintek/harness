@@ -1,0 +1,91 @@
+name: native UI proof
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      package_run_id:
+        description: Successful native-packages run containing the unsigned Windows artifact
+        required: true
+        type: number
+      package_source_sha:
+        description: Exact source SHA used to build the package
+        required: true
+        type: string
+      artifact_digest:
+        description: "GitHub artifact bundle digest, including the sha256: prefix"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows-native-ui-proof:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'feat/platform-completion-20261204' &&
+      github.event.label.name == 'native-windows-ui-proof')
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          ref: ${{ inputs.package_source_sha }}
+          path: package-source
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: github.event_name == 'pull_request'
+        with:
+          ref: 0b473eba2266a352c449bf4b8dd78e86966eb964
+          path: package-source
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Run packaged Windows GUI proof
+        if: github.event_name == 'workflow_dispatch'
+        shell: powershell
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
+          PACKAGE_SOURCE_SHA: ${{ inputs.package_source_sha }}
+          ARTIFACT_DIGEST: ${{ inputs.artifact_digest }}
+        run: >-
+          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File
+          scripts/check-windows-native-ui.ps1
+          -PackageRunId "$env:PACKAGE_RUN_ID"
+          -PackageSourceSha "$env:PACKAGE_SOURCE_SHA"
+          -ArtifactDigest "$env:ARTIFACT_DIGEST"
+          -PackageSource "$env:GITHUB_WORKSPACE\package-source"
+      - name: Run approved baseline Windows GUI proof
+        if: github.event_name == 'pull_request'
+        shell: powershell
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PACKAGE_RUN_ID: '47558461686'
+          PACKAGE_SOURCE_SHA: 0b473eba2266a352c449bf4b8dd78e86966eb964
+          ARTIFACT_DIGEST: sha256:aa35c6535788f0fa17a30584f985a6c9e4cc87cf0a7409829e7591818d14d0d0
+        run: >-
+          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File
+          scripts/check-windows-native-ui.ps1
+          -PackageRunId "$env:PACKAGE_RUN_ID"
+          -PackageSourceSha "$env:PACKAGE_SOURCE_SHA"
+          -ArtifactDigest "$env:ARTIFACT_DIGEST"
+          -PackageSource "$env:GITHUB_WORKSPACE\package-source"
+      - name: Upload allowlisted proof evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-native-ui-proof-${{ github.run_id }}
+          path: |
+            proof-output/windows-window.png
+            proof-output/actions.jsonl
+            proof-output/metadata.json
+          if-no-files-found: warn

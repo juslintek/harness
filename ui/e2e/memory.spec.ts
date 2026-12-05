@@ -47,6 +47,7 @@ test.describe("memory", () => {
     await expect(page.getByRole("heading", { name: "deploy" })).toBeVisible();
     await expect(page.getByText("Run the deploy script.")).toBeVisible();
     await expect(page.getByRole("list", { name: "Notes" })).toContainText("how-to/deploy.md");
+    await expect(page.getByText("1 notes", { exact: true })).toBeVisible();
     await expect(page.getByText("No other note links here.")).toBeVisible();
     if (SHOTS) {
       await page.screenshot({ path: `${SHOTS}/memory-1440-light.png` });
@@ -216,15 +217,33 @@ test.describe("memory", () => {
   }) => {
     await signIn(page, stack, ADA);
     const id = await makeNote(page, "facts/gone-soon", "short lived");
+    let filteredMemoryFrames = 0;
+    await page.routeWebSocket("**/ws?topic=*", (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((message) => {
+        if (typeof message === "string" && JSON.parse(message).type === "memory") {
+          filteredMemoryFrames++;
+          return;
+        }
+        socket.send(message);
+      });
+    });
     await page.goto(`/#/o/acme/memory/notes/${id}`);
     await expect(page.getByRole("button", { name: "Copy path" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "History" })).toBeVisible();
     await expect(page.getByText("not from a run")).toBeVisible();
+    await expect(page.getByRole("list", { name: "Notes" })).toContainText("facts/gone-soon.md");
+    await expect(
+      page
+        .getByRole("group", { name: "Applies to" })
+        .getByRole("button", { name: /organisation 1/ }),
+    ).toBeVisible();
     await page.getByRole("button", { name: "Delete note" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("facts/gone-soon.md");
     await dialog.getByRole("button", { name: "Delete note" }).click();
     await expect(page).toHaveURL(/#\/o\/acme\/memory\/notes$/);
+    await expect.poll(() => filteredMemoryFrames).toBeGreaterThan(0);
     await expect(page.getByText("No notes yet")).toBeVisible();
   });
 
@@ -246,15 +265,19 @@ test.describe("memory", () => {
   test("a failed list load shows the error and Retry loads it", async ({ page, stack }) => {
     await signIn(page, stack, ADA);
     let broken = true;
-    await page.route("**/api/orgs/acme/memory/notes?*", (route) => {
+    let failedLoads = 0;
+    await page.route("**/api/orgs/acme/memory/notes?*", async (route) => {
       if (!broken) return route.continue();
-      return route.fulfill({ status: 500, json: { error: "index is locked" } });
+      await route.fulfill({ status: 500, json: { error: "index is locked" } });
+      failedLoads++;
     });
     await page.goto("/#/o/acme/memory");
     await expect(page.getByRole("alert")).toContainText("index is locked");
+    await expect.poll(() => failedLoads).toBe(2);
     broken = false;
     await page.getByRole("button", { name: "Retry" }).click();
     await expect(page.getByText("No notes yet")).toBeVisible();
+    expect(failedLoads).toBe(2);
   });
 
   test("a missing note says so, and an unknown org is not found", async ({ page, stack }) => {

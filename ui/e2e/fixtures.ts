@@ -83,7 +83,10 @@ export async function signIn(
   await page.goto("/#/login");
   await page.getByRole("button", { name: "Sign in with a passkey" }).click();
   await expect(page).toHaveURL(/#\/$/);
-  await expect(page.locator("#content")).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "Main", includeHidden: true }).first(),
+  ).toBeAttached();
+  await expect(page.getByRole("main")).toBeVisible();
   for (const org of who.orgs ?? []) {
     await page.evaluate(async (body) => {
       const res = await fetch("/api/orgs", {

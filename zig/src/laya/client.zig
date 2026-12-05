@@ -278,12 +278,14 @@ fn stringField(obj: std.json.ObjectMap, name: []const u8) error{BadBody}![]const
 }
 
 fn numberOf(v: std.json.Value) error{BadBody}!f64 {
-    return switch (v) {
+    const number: f64 = switch (v) {
         .integer => |i| @floatFromInt(i),
         .float => |f| f,
-        .number_string => |s| std.fmt.parseFloat(f64, s) catch error.BadBody,
-        else => error.BadBody,
+        .number_string => |s| std.fmt.parseFloat(f64, s) catch return error.BadBody,
+        else => return error.BadBody,
     };
+    if (!std.math.isFinite(number)) return error.BadBody;
+    return number;
 }
 
 fn probabilities(a: std.mem.Allocator, obj: std.json.ObjectMap) error{ OutOfMemory, BadBody }![]const Prob {

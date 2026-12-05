@@ -653,6 +653,10 @@
           },
           "type": "array"
         },
+        "editHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "subtasks": {
           "items": {
             "properties": {
@@ -1212,6 +1216,10 @@
           },
           "type": "array"
         },
+        "editHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "subtasks": {
           "items": {
             "additionalProperties": false,
@@ -1612,6 +1620,10 @@
             }
           ]
         },
+        "baseHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "description": {
           "maxLength": 20000,
           "type": "string"
@@ -1651,6 +1663,10 @@
               "type": "null"
             }
           ]
+        },
+        "baseHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
         },
         "description": {
           "maxLength": 20000,

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { bootApi } from "../../test-support/api-kit";
 import { createProject, grantProject } from "../orgs/api";
+import { onTaskChange, taskEditHash } from "./repo";
 
 async function setup() {
   const k = bootApi();
@@ -72,6 +73,36 @@ test("patch, dependencies and comments work and keep their bounds", async () => 
   expect((await assign.json()).assigneeId).toBe(a.owner.id);
   const foreign = await k.call(owner, "PATCH", `/api/tasks/${one.id}`, { assigneeId: "nobody" });
   expect(foreign.status).toBe(400);
+});
+
+test("refused task patches emit no task change", async () => {
+  const { k, owner, a, base } = await setup();
+  const task = await (await k.call(owner, "POST", base, { title: "t" })).json();
+  const viewer = await k.user();
+  k.join(a.id, viewer, "viewer", "view");
+  const stranger = await k.user();
+  k.org(stranger, "beta");
+  const changes: string[] = [];
+  const off = onTaskChange((change) => changes.push(change.kind));
+  try {
+    expect((await k.call(viewer, "PATCH", `/api/tasks/${task.id}`, { title: "x" })).status).toBe(
+      403,
+    );
+    expect((await k.call(stranger, "PATCH", `/api/tasks/${task.id}`, { title: "x" })).status).toBe(
+      404,
+    );
+    expect(
+      (
+        await k.call(owner, "PATCH", `/api/tasks/${task.id}`, {
+          title: "x",
+          baseHash: taskEditHash({ ...task, title: "stale" }),
+        })
+      ).status,
+    ).toBe(409);
+    expect(changes).toEqual([]);
+  } finally {
+    off();
+  }
 });
 
 test("the project dependency list gives edges for the board counts", async () => {

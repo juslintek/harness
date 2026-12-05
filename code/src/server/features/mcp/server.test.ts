@@ -12,31 +12,37 @@ let db: ReturnType<typeof openDb>;
 const reports: [string, string][] = [];
 
 // Some hosts block or reset traffic to a fresh loopback port for a while (the 403 "Sandbox policy
-// blocks local/private network addresses" and ECONNRESET failures). A port is only used once an
-// unauthenticated POST has reached our own handler (401); a blocked port is dropped for a new one.
+// blocks local/private network addresses" and ECONNRESET failures). Failed connections use a new port.
 async function listen(database: ReturnType<typeof openDb>): Promise<ReturnType<typeof Bun.serve>> {
+  const ready = crypto.randomUUID();
+  const readyPath = `/__test_ready/${ready}`;
   for (let attempt = 0; attempt < 20; attempt++) {
     // Bound to this test's own db and server: a request still in flight from the previous test must
     // not see the next test's port (it answered 403 for the wrong Host) or token store.
     const own: ReturnType<typeof Bun.serve> = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
-      fetch: (req) =>
-        mcpHandler(
+      fetch: (req) => {
+        if (new URL(req.url).pathname === readyPath) return new Response(ready);
+        return mcpHandler(
           database,
           { onReport: (r, t) => reports.push([r, t]), harnessHome: "/h", tracking: trackingPort },
           own.port as number,
-        )(req),
+        )(req);
+      },
     });
+    let response: Response;
     try {
-      const res = await fetch(`http://127.0.0.1:${own.port}/`, {
-        method: "POST",
+      response = await fetch(`http://127.0.0.1:${own.port}${readyPath}`, {
         keepalive: false,
       });
-      if (res.status === 401) return own;
     } catch {
-      // port unreachable, try another
+      await own.stop(true);
+      continue;
     }
+    if (response.status === 200 && (await response.text()) === ready) return own;
     await own.stop(true);
+    throw new Error("loopback readiness response did not match this MCP fixture");
   }
   throw new Error("no loopback port became reachable");
 }
@@ -78,6 +84,23 @@ test("bad Host gives 403", async () => {
     headers: { host: "evil.example:80", authorization: `Bearer ${token}` },
   });
   expect(res.status).toBe(403);
+});
+
+test("binds the advertised IPv4 port exclusively", () => {
+  if (server.port === undefined) throw new Error("MCP fixture has no TCP port");
+  let error: unknown;
+  let competing: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    competing = Bun.serve({
+      hostname: "127.0.0.1",
+      port: server.port,
+      fetch: () => new Response(),
+    });
+  } catch (caught) {
+    error = caught;
+  }
+  competing?.stop(true);
+  expect((error as NodeJS.ErrnoException | undefined)?.code).toBe("EADDRINUSE");
 });
 
 test("whoami returns runId", async () => {

@@ -32,6 +32,24 @@ export async function uiDistResponse(dist: string, pathname: string): Promise<Re
   return (await file.exists()) ? new Response(file) : null;
 }
 
+export function documentSecurityHeaders(response: Response): Response {
+  if (!response.headers.get("content-type")?.toLowerCase().startsWith("text/html")) return response;
+  const headers = new Headers(response.headers);
+  const csp = (headers.get("content-security-policy") ?? "")
+    .split(";")
+    .map((directive) => directive.trim())
+    .filter((directive) => directive && !/^frame-ancestors\b/i.test(directive));
+  csp.push("frame-ancestors 'none'");
+  headers.set("content-security-policy", csp.join("; "));
+  headers.set("x-frame-options", "DENY");
+  headers.set("referrer-policy", "no-referrer");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 // Files in the dist win; the built-in PWA files only fill in what the dist lacks.
 export async function staticResponse(
   dist: string | undefined,
@@ -44,5 +62,6 @@ export async function staticResponse(
     // A dist's own sw.js and manifest need the same cache and scope headers as the built-in ones.
     for (const [name, value] of Object.entries(headers)) fromDist.headers.set(name, value);
   }
-  return fromDist ?? pwaResponse(pathname);
+  const response = fromDist ?? pwaResponse(pathname);
+  return response ? documentSecurityHeaders(response) : null;
 }

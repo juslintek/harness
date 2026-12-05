@@ -38,6 +38,7 @@ jobs:
       - run: bun run check
       - run: bunx playwright install --with-deps chromium
       - run: bun run e2e
+      - run: HARNESS_E2E_UI=embedded bunx playwright test e2e/desktop-auth.spec.ts
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -74,16 +75,28 @@ jobs:
         uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
+      - if: steps.has.outputs.yes == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.12
       # the runtimes tests spawn bun running code/scripts/fake-acp-agent.ts
       - if: steps.has.outputs.yes == 'true'
         uses: oven-sh/setup-bun@v2
+      - if: steps.has.outputs.yes == 'true' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat ripgrep
+          bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev /usr/bin/true || {
+            echo 'Ubuntu runner must allow unprivileged user namespaces for the real SRT Linux sandbox canary.' >&2
+            exit 1
+          }
       - if: steps.has.outputs.yes == 'true'
         working-directory: code
         run: bun install --frozen-lockfile
       - if: steps.has.outputs.yes == 'true'
         working-directory: zig
         run: |
-          zig fmt --check .
+          zig fmt --check --exclude zig-pkg .
           zig build test -Doptimize=ReleaseSafe --summary all
           zig build -Doptimize=ReleaseSafe
 

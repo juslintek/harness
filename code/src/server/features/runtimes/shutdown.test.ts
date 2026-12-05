@@ -23,6 +23,16 @@ function pidOf(f: ReturnType<typeof fixture>, runId: string): number | null {
   );
 }
 
+async function liveRun(f: ReturnType<typeof fixture>, prompt: string): Promise<string> {
+  const id = await startRun(f.db, fakeDeps(f, [{ say: "ready" }, { hang: true }]), {
+    agentId: "fake",
+    repo: f.repo,
+    prompt,
+  });
+  await until(() => transcript(f, id).includes("ready"));
+  return id;
+}
+
 test("shutdownRuns kills the agent group, ends the run killed and revokes its token", async () => {
   const x = fixture();
   const deps = fakeDeps(x, [{ say: "up" }, { hang: true }]);
@@ -90,4 +100,52 @@ test("once shutdownRuns has begun, startRun is refused, and only for that harnes
     prompt: "go",
   });
   expect((await waitForRun(id)).state).toBe("completed");
+});
+
+test("shutdown only stops runs owned by its harness", async () => {
+  const first = fixture();
+  const second = fixture();
+  const third = fixture();
+  try {
+    const firstId = await liveRun(first, "first");
+    const secondId = await liveRun(second, "second");
+
+    const firstPid = agentPid(first, firstId);
+    const secondPid = agentPid(second, secondId);
+    const firstToken = mintRunToken(first.db, firstId, ["report"]);
+    const secondToken = mintRunToken(second.db, secondId, ["report"]);
+    expect(verifyRunToken(first.db, firstToken)).not.toBeNull();
+    expect(verifyRunToken(second.db, secondToken)).not.toBeNull();
+
+    const stoppingFirst = shutdownRuns(first.db, 5000);
+    const thirdId = await liveRun(third, "third");
+    const thirdPid = agentPid(third, thirdId);
+    const thirdToken = mintRunToken(third.db, thirdId, ["report"]);
+    expect(verifyRunToken(third.db, thirdToken)).not.toBeNull();
+
+    await stoppingFirst;
+
+    const firstRow = await waitForRun(firstId);
+    expect([firstRow.state, firstRow.reason]).toEqual(["killed", "harness_shutdown"]);
+    expect(gone(firstPid)).toBe(true);
+    expect(verifyRunToken(first.db, firstToken)).toBeNull();
+    expect(
+      listRunEvents(first.db, firstId).filter(
+        (e) => e.kind === "run" && readBody(first.db, e.rowid)?.startsWith("killed"),
+      ),
+    ).toHaveLength(1);
+
+    expect(gone(secondPid)).toBe(false);
+    expect(verifyRunToken(second.db, secondToken)).not.toBeNull();
+    expect((await getRun(second.db, secondId))?.endedAt).toBeNull();
+    expect(gone(thirdPid)).toBe(false);
+    expect(verifyRunToken(third.db, thirdToken)).not.toBeNull();
+    expect((await getRun(third.db, thirdId))?.endedAt).toBeNull();
+  } finally {
+    await Promise.all([
+      shutdownRuns(first.db, 100),
+      shutdownRuns(second.db, 100),
+      shutdownRuns(third.db, 100),
+    ]);
+  }
 });
