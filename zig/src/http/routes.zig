@@ -21,6 +21,7 @@ const logs_api = @import("../logs/api.zig");
 const usage_routes = @import("../usage/routes.zig");
 const runtime_routes = @import("../runtimes/routes.zig");
 const board = @import("../board/routes.zig");
+const chat = @import("../chat/routes.zig");
 const runtimes = @import("../runtimes/manager.zig");
 const ws = @import("ws.zig");
 const Hub = @import("../realtime/hub.zig").Hub;
@@ -146,8 +147,8 @@ pub const table = [_]Route{
     .{ .method = .DELETE, .path = "/api/auth/sessions/:id", .handler = auth_routes.sessionDelete, .policy = .{ .session = true, .origin = true } },
     .{ .method = .POST, .path = "/api/auth/step-up/options", .handler = auth_routes.stepUpOptions, .policy = .{ .session = true, .origin = true } },
     .{ .method = .POST, .path = "/api/auth/step-up/verify", .handler = auth_routes.stepUpVerify, .policy = .{ .session = true, .origin = true } },
-    row(.GET, "/api/channels/:id/members", .{ .session = true }),
-    row(.GET, "/api/channels/:id/messages", .{ .session = true }),
+    .{ .method = .GET, .path = "/api/channels/:id/members", .handler = chat.members, .policy = .{ .session = true } },
+    .{ .method = .GET, .path = "/api/channels/:id/messages", .handler = chat.messages, .policy = .{ .session = true } },
     row(.POST, "/api/channels/:id/messages", .{ .session = true, .origin = true }),
     row(.POST, "/api/channels/:id/read", .{ .session = true, .origin = true }),
     .{ .method = .GET, .path = "/api/halt", .handler = getHalt, .policy = .{ .session = true, .admin = true } },
@@ -159,7 +160,7 @@ pub const table = [_]Route{
     row(.GET, "/api/orgs/:org/budgets", .{ .session = true }),
     row(.PUT, "/api/orgs/:org/budgets", .{ .session = true, .step_up = true, .origin = true }),
     row(.DELETE, "/api/orgs/:org/budgets/:id", .{ .session = true, .step_up = true, .origin = true }),
-    row(.GET, "/api/orgs/:org/channels", .{ .session = true }),
+    .{ .method = .GET, .path = "/api/orgs/:org/channels", .handler = chat.list, .policy = .{ .session = true } },
     row(.GET, "/api/orgs/:org/dashboard", .{ .session = true }),
     row(.POST, "/api/orgs/:org/dms", .{ .session = true, .origin = true }),
     row(.POST, "/api/orgs/:org/groups", .{ .session = true, .origin = true }),

@@ -30,6 +30,7 @@ const usage_quota = @import("../usage/quota.zig");
 const ws = @import("ws.zig");
 const usage_boot = @import("../usage/boot.zig");
 const approvals = @import("../guard/approvals.zig");
+const chat_channels = @import("../chat/channels.zig");
 
 const RuntimeLinks = struct {
     gpa: std.mem.Allocator,
@@ -105,6 +106,7 @@ pub const Home = struct {
         self.db = try sqlite.Db.open(gpa, db_path);
         errdefer self.db.close();
         self.schema_version = try migrate.run(self.db, &migrate.embedded);
+        try chat_channels.backfill(self.db, io, gpa);
 
         const instance_id = try health.ensureInstance(gpa, io, self.db);
         defer gpa.free(instance_id);
