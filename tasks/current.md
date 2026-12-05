@@ -9,24 +9,31 @@ Keep unverified acceptance items open.
 
 ## Current integration
 
-- The approved Zig chat-read checkpoint now implements channel/member/message reads, existing
-  channel backfill, and immediate org/team/project provisioning. HTTP write routes remain 501.
-  The shared C2 scenario passed 5/5 with 64 assertions on TypeScript and the newly built Zig
-  binary. The pinned Zig 0.17 ReleaseSafe server test root passed 781/781; the fresh ReleaseSafe
-  server build passed. Since the primary binary hash differed from the candidate artifact, current Zig
-  auth/org/board adjacent scenarios also passed 55/55 with 1,257 assertions. The primary binary
-  SHA-256 is recorded with integration logs in `/tmp/harness-chat-read-integration-20261205/`.
-  The direct filtered native runner also emits anonymous import tests, so its aggregate runner count
-  is not reported as feature-test count; the named cursor and backfill tests execute, and the full
-  suite includes both.
+- The approved Zig chat-read checkpoint now implements channel/member/message reads, immediate
+  channel provisioning and startup backfill, plus the mark-read POST with actor scoping and SQLite
+  contention handling. The other three chat write routes remain 501. The updated shared C2 scenario
+  passed 7/7 with 87 assertions on TypeScript and on the freshly built primary Zig binary, in normal
+  order and randomized seed 3. The pinned Zig 0.17 ReleaseSafe server test root passed 782/782 and
+  the fresh ReleaseSafe server build passed. Primary binary SHA-256:
+  `b993488e3055699e53bc54d9e8d6a3a8abe158265f8b0da13640084bd7b89323`. Full 201-route parity,
+  sandbox, MCP, WebSocket semantics, and the other chat write routes remain open. Logs and numeric
+  exits: `/tmp/harness-solid-consent-integration-20261205/`.
 - The approved desktop browser-session API guard is integrated: JSON passkey-options, approve, and
   deny actions require the browser session id shown to the user; any supplied session header is
   validated for other Accept values, while legacy non-JSON clients may omit it. Focused desktop
-  auth tests passed 14/14 with 161 expectations; contract freshness passed 4/4 with 36 expectations;
-  TypeScript typecheck, focused Biome, and diff check passed. This binds the API decision to a
-  browser session, not a completed browser sign-in handoff or native callback flow. Full Bun
-  pre-push checks, commit, push, and new-head CI remain pending. Logs:
-  `/tmp/harness-chat-read-integration-20261205/`.
+  auth tests passed 14/14 with 161 expectations; contract freshness passed 4/4 with 36 expectations.
+  The Solid desktop consent checkpoint is now integrated, with explicit approve/deny, request-bound
+  passkey step-up, expiry handling, session revalidation, and a latched callback transition. On this
+  head `bun run check` passed (Biome 322 files, TypeScript, 32 UI tests/91 expectations, production
+  build) and full `bun run e2e` passed 170/170, including 17 consent cases. Chromium uses its virtual
+  authenticator and an HTTP fixture verifies separate-cookie redemption/replay; this does not prove
+  physical authenticator behavior, Preact/provider-link consent, native callbacks, or full native
+  account sign-in. Logs and numeric exits: `/tmp/harness-solid-consent-integration-20261205/`.
+  The primary base was clean at `f4db1028133aae6fc5cb2b0c144bbdce5481e9c0`; general CI
+  `47505492855` and native packages CI `47505492854` passed all seven jobs on that base and produced
+  unsigned artifacts. Normal pre-push hooks, commit/push of this head, and new-head CI remain pending.
+  Full 201-route Zig parity also remains open; three other chat write routes and WebSocket semantics
+  are not part of this bounded mark-read checkpoint.
 - The reviewed macOS monitor/session follow-up is integrated from the frozen 12-path source archive;
   the original nine-file slice was already present at the primary base. Fresh pinned Zig 0.17
   ReleaseSafe build passed, and the full Swift suite passed 42/42 against that newly built binary
@@ -49,9 +56,9 @@ Keep unverified acceptance items open.
   Bun with built UI, Bun embedded fallback, Vite dev, and Vite preview each returned 200 HTML with
   `frame-ancestors 'none'`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`. Logs and
   numeric exits: `/tmp/harness-browser-backend-integration-20261205/`. Direct embedded `/_app` was
-  not checked, so its frame/referrer headers remain unverified. This is backend prerequisite work;
-  native Windows/Linux clients use native widgets, and completing the browser sign-in handoff,
-  consent, and native callback flow remains open. CI after this push is pending. The preceding
+  not checked, so its frame/referrer headers remain unverified. This was the backend prerequisite
+  checkpoint; the later Solid browser consent UI checkpoint is recorded above. Native Windows/Linux
+  callbacks and full account sign-in remain open. CI after this push is pending. The preceding
   general CI run
   `47493360470` failed the memory-create list refresh E2E; this delivery includes that refresh and
   the passing full E2E rerun. Native packages run `47493360467` passed all seven jobs before this
@@ -92,9 +99,9 @@ Keep unverified acceptance items open.
   integrated source, the focused desktop auth/store/passkey/HTTP and contract tests passed 58 tests
   with 1,523 expectations. The contract test confirms the generated 201-route inventory and the six
   desktop routes; mutating desktop routes require the actual Origin guard and step-up enforces the
-  user-verification policy. These tests do not prove a real authenticator/browser ceremony, browser
-  consent/resume, native callbacks, or end-to-end account sign-in. Logs for this integration are in
-  `/tmp/harness-desktop-auth-http-integration-20261205/`.
+  user-verification policy. This API checkpoint did not prove browser consent/resume, native
+  callbacks, or end-to-end account sign-in; the later browser UI checkpoint is recorded above.
+  Logs for this integration are in `/tmp/harness-desktop-auth-http-integration-20261205/`.
 - The earlier store/migration validation remains separate: 32 focused auth/store tests with 1,148
   expectations; three C2 board scenarios passed 16 tests/167 expectations on TypeScript and freshly
   built Zig; Zig ReleaseSafe passed 948 tests (779 server), and its corpus fixture passed 75 tests.

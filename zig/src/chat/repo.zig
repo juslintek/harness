@@ -3,6 +3,7 @@ const codes = @import("../auth/codes.zig");
 const orgs = @import("../orgs/repo.zig");
 const access = @import("../orgs/access.zig");
 const sqlite = @import("../db/sqlite.zig");
+const migrate = @import("../db/migrate.zig");
 
 const Allocator = std.mem.Allocator;
 pub const Error = codes.Error || orgs.Error;
@@ -116,6 +117,16 @@ pub fn channelAccess(db: sqlite.Db, arena: Allocator, member_id: []const u8, cha
             return if (member.role == .viewer) .read else .write;
         },
     }
+}
+
+pub fn setLastRead(db: sqlite.Db, channel_id: []const u8, member_id: []const u8, timestamp: i64) Error!void {
+    const stmt = try codes.prepared(
+        db,
+        "INSERT INTO channel_members (channel_id, member_id, last_read_at) VALUES (?, ?, ?) ON CONFLICT (channel_id, member_id) DO UPDATE SET last_read_at = excluded.last_read_at",
+        &.{ .{ .text = channel_id }, .{ .text = member_id }, .{ .int = timestamp } },
+    );
+    defer stmt.finalize();
+    _ = try stmt.step();
 }
 
 fn unread(db: sqlite.Db, channel_id: []const u8, member_id: []const u8) Error!i64 {
@@ -259,6 +270,27 @@ pub fn queryMessages(db: sqlite.Db, arena: Allocator, channel_id: []const u8, re
     while (try stmt.step()) try rows.append(arena, try readMessage(stmt, arena));
     std.mem.reverse(RawMessage, rows.items);
     return hydrate(db, arena, rows.items, reader_id);
+}
+
+test "chat repo: last-read upsert inserts and updates only the acting member" {
+    const testing = std.testing;
+    const db = try sqlite.Db.open(testing.allocator, ":memory:");
+    defer db.close();
+    _ = try migrate.run(db, &migrate.embedded);
+    try db.exec("INSERT INTO orgs (id, slug, name, created_at) VALUES ('org', 'org', 'Org', 1); INSERT INTO members (id, org_id, kind, user_id, handle, display_name, role, created_at) VALUES ('reader', 'org', 'human', 'reader', 'reader', 'Reader', 'viewer', 1), ('other', 'org', 'human', 'other', 'other', 'Other', 'member', 1); INSERT INTO channels (id, org_id, kind, name, created_at) VALUES ('channel', 'org', 'org', 'general', 1); INSERT INTO channel_members (channel_id, member_id, last_read_at) VALUES ('channel', 'other', 100)");
+
+    try setLastRead(db, "channel", "reader", 200);
+    try setLastRead(db, "channel", "reader", 300);
+
+    const stmt = try codes.prepared(db, "SELECT member_id, last_read_at FROM channel_members ORDER BY member_id", &.{});
+    defer stmt.finalize();
+    try testing.expect(try stmt.step());
+    try testing.expectEqualStrings("other", (try stmt.text(0)).?);
+    try testing.expectEqual(@as(i64, 100), stmt.int(1));
+    try testing.expect(try stmt.step());
+    try testing.expectEqualStrings("reader", (try stmt.text(0)).?);
+    try testing.expectEqual(@as(i64, 300), stmt.int(1));
+    try testing.expect(!try stmt.step());
 }
 
 test {

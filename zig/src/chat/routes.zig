@@ -10,12 +10,14 @@ const migrate = @import("../db/migrate.zig");
 const sqlite = @import("../db/sqlite.zig");
 const headers = @import("../http/headers.zig");
 const routes = @import("../http/routes.zig");
+const ids = @import("../ids.zig");
 const Allocator = std.mem.Allocator;
 
 const Scope = union(enum) { missing, found: []const u8 };
 const Args = struct { arena: Allocator, user_id: []const u8, id: []const u8, req: *httpz.Request };
 const ListArgs = struct { arena: Allocator, user_id: []const u8, slug: []const u8 };
 const ReadResult = union(enum) { missing, invalid_query, channels: []repo.ChannelView, members: []repo.ChatMember, messages: []repo.MessageView };
+const MarkResult = union(enum) { missing, marked };
 
 fn scope(db: anytype, arena: Allocator, user_id: []const u8, channel_id: []const u8) anyerror!Scope {
     const channel = try repo.getChannel(db, arena, channel_id) orelse return .missing;
@@ -110,6 +112,25 @@ fn messagesLocked(db: anytype, request: Args) anyerror!ReadResult {
     };
     return .{ .messages = try repo.queryMessages(db, request.arena, request.id, reader_id, query) };
 }
+const MarkArgs = struct { arena: Allocator, user_id: []const u8, id: []const u8, io: std.Io };
+const MarkTransaction = struct { request: MarkArgs, timestamp: i64 };
+fn markTransaction(transaction: MarkTransaction, db: anytype) anyerror!MarkResult {
+    const request = transaction.request;
+    const member_id = switch (try scope(db, request.arena, request.user_id, request.id)) {
+        .missing => return .missing,
+        .found => |id| id,
+    };
+    try repo.setLastRead(db, request.id, member_id, transaction.timestamp);
+    return .marked;
+}
+fn markLocked(db: anytype, request: MarkArgs) anyerror!MarkResult {
+    switch (try scope(db, request.arena, request.user_id, request.id)) {
+        .missing => return .missing,
+        .found => {},
+    }
+    const transaction = MarkTransaction{ .request = request, .timestamp = ids.nowMs(request.io) };
+    return db.transaction(transaction, markTransaction);
+}
 fn respond(call: *routes.Call, result: anyerror!ReadResult) !void {
     const value = result catch |err| {
         const mapped = headers.mapError(err);
@@ -153,6 +174,23 @@ pub fn members(call: *routes.Call) anyerror!void {
 pub fn messages(call: *routes.Call) anyerror!void {
     const request = args(call) catch |err| return respond(call, err);
     return respond(call, codes.run(call.services.app, Locked{ .request = request, .op = .messages }, readFn));
+}
+pub fn markRead(call: *routes.Call) anyerror!void {
+    const actor = call.actor orelse return headers.sendError(call.res, 401, "unauthorized");
+    const request = MarkArgs{
+        .arena = call.res.arena,
+        .user_id = actor.user_id,
+        .id = try middleware.percentDecode(call.res.arena, call.req.param("id") orelse ""),
+        .io = call.services.app.io,
+    };
+    const value = codes.run(call.services.app, request, markLocked) catch |err| {
+        const mapped = headers.mapError(err);
+        return headers.sendError(call.res, mapped.status, mapped.message);
+    };
+    switch (value) {
+        .missing => return headers.sendNotFoundJson(call.res),
+        .marked => try headers.sendJson(call.res, .{ .ok = true }),
+    }
 }
 
 test "chat: before cursor follows the bounded timestamp and id pattern" {

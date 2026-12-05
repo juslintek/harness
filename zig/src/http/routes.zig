@@ -150,7 +150,7 @@ pub const table = [_]Route{
     .{ .method = .GET, .path = "/api/channels/:id/members", .handler = chat.members, .policy = .{ .session = true } },
     .{ .method = .GET, .path = "/api/channels/:id/messages", .handler = chat.messages, .policy = .{ .session = true } },
     row(.POST, "/api/channels/:id/messages", .{ .session = true, .origin = true }),
-    row(.POST, "/api/channels/:id/read", .{ .session = true, .origin = true }),
+    .{ .method = .POST, .path = "/api/channels/:id/read", .handler = chat.markRead, .policy = .{ .session = true, .origin = true } },
     .{ .method = .GET, .path = "/api/halt", .handler = getHalt, .policy = .{ .session = true, .admin = true } },
     .{ .method = .POST, .path = "/api/halt", .handler = postHalt, .policy = .{ .session = true, .admin = true, .step_up = true, .origin = true } },
     row(.POST, "/api/members/:id/wake", .{ .session = true, .origin = true }),

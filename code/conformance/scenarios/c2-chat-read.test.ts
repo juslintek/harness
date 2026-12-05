@@ -1,8 +1,8 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
-import { api } from "../kit/client";
+import { api, headersFor } from "../kit/client";
 import { type SeededSession, seedSession } from "../kit/seed";
-import { lazyBoot } from "../kit/server";
+import { type Booted, boot, lazyBoot } from "../kit/server";
 
 const actors = [
   "owner",
@@ -17,22 +17,34 @@ const actors = [
 type Actor = (typeof actors)[number];
 const sessions = {} as Record<Actor, SeededSession>;
 const lazy = lazyBoot({ seed: seedChat });
+const isolatedServers: Booted[] = [];
 
 function seedChat(db: Database): void {
+  seedChatWithSessions(db, sessions);
+}
+
+function seedChatWithSessions(db: Database, actorSessions: Record<Actor, SeededSession>): void {
   db.exec("PRAGMA foreign_keys = ON");
   for (const actor of actors)
-    sessions[actor] = seedSession(db, {
+    actorSessions[actor] = seedSession(db, {
       admin: actor === "admin",
       stepUp: actor === "owner",
       expired: actor === "expired",
       revoked: actor === "revoked",
     });
-  seedOrgs(db);
+  seedOrgs(db, actorSessions);
   seedChannels(db);
   seedMessages(db);
 }
 
-function seedOrgs(db: Database): void {
+async function isolatedChat(): Promise<{ server: Booted; sessions: Record<Actor, SeededSession> }> {
+  const actorSessions = {} as Record<Actor, SeededSession>;
+  const server = await boot({ seed: (db) => seedChatWithSessions(db, actorSessions) });
+  isolatedServers.push(server);
+  return { server, sessions: actorSessions };
+}
+
+function seedOrgs(db: Database, actorSessions: Record<Actor, SeededSession>): void {
   db.query(
     "INSERT INTO orgs (id, slug, name, created_at) VALUES ('org_a', 'org-a', 'Org A', 1), ('org_b', 'org-b', 'Org B', 2)",
   ).run();
@@ -56,7 +68,7 @@ function seedOrgs(db: Database): void {
     ).run(
       id,
       org,
-      sessions[actor].userId,
+      actorSessions[actor].userId,
       handle,
       display,
       actor === "viewer" ? "viewer" : actor === "owner" ? "owner" : "member",
@@ -108,7 +120,10 @@ function seedMessages(db: Database): void {
   db.query("DELETE FROM members WHERE id = 'm_deleted'").run();
 }
 
-afterAll(() => lazy.stop());
+afterAll(async () => {
+  await lazy.stop();
+  await Promise.all(isolatedServers.map((server) => server.stop()));
+});
 
 type Server = Awaited<ReturnType<typeof lazy.get>>;
 type Api = ReturnType<typeof api>;
@@ -445,22 +460,212 @@ test("chat reads scope before validating strict cursor queries and preserve tied
   await checkReadScopes(server, owner);
 });
 
-test("chat reads drop stale project membership after a real grant revocation", async () => {
-  const server = await lazy.get();
-  const owner = api(server, sessions.owner);
-  const revoked = await owner.call("DELETE", "/api/projects/project_a/grants", {
-    body: { orgId: "org_b" },
-  });
-  expect(revoked.status).toBe(200);
-  const channels = await api(server, sessions.reader).json<{ id: string }[]>(
-    "GET",
-    "/api/orgs/org-b/channels",
+async function checkMarkReadAuthorization(
+  server: Server,
+  actorSessions: Record<Actor, SeededSession>,
+): Promise<void> {
+  const viewer = api(server, actorSessions.viewer);
+  expect((await api(server).call("POST", "/api/channels/ch_org/read", { body: {} })).status).toBe(
+    401,
   );
-  expect(channels.some(({ id }) => id === "ch_project")).toBe(false);
   expect(
-    (await api(server, sessions.reader).call("GET", "/api/channels/ch_project/messages")).status,
+    (
+      await viewer.call("POST", "/api/channels/ch_org/read", {
+        headers: { origin: null },
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (await api(server, actorSessions.stranger).call("POST", "/api/channels/ch_org/read")).status,
   ).toBe(404);
   expect(
-    (await api(server, sessions.reader).call("GET", "/api/channels/ch_project/members")).status,
+    (await api(server, actorSessions.viewer).call("POST", "/api/channels/missing/read")).status,
   ).toBe(404);
+}
+
+async function checkOrgMarkRead(
+  server: Server,
+  actorSessions: Record<Actor, SeededSession>,
+): Promise<void> {
+  const viewer = api(server, actorSessions.viewer);
+  const db = new Database(`${server.home}/harness.db`, { readonly: true });
+  try {
+    expect(
+      (await viewer.json<{ id: string; unread: number }[]>("GET", "/api/orgs/org-a/channels")).find(
+        ({ id }) => id === "ch_org",
+      )?.unread,
+    ).toBe(6);
+    const raw = await fetch(`${server.base}/api/channels/ch_org/read`, {
+      method: "POST",
+      headers: headersFor(server, actorSessions.viewer, { "content-type": "application/json" }),
+      body: "{",
+    });
+    expect(raw.status).toBe(200);
+    expect(await raw.json()).toEqual({ ok: true });
+    const viewerRead = db
+      .query<{ last_read_at: number }, []>(
+        "SELECT last_read_at FROM channel_members WHERE channel_id = 'ch_org' AND member_id = 'm_viewer'",
+      )
+      .get();
+    expect(viewerRead?.last_read_at).toBeGreaterThan(104);
+    expect(
+      db
+        .query<{ last_read_at: number }, []>(
+          "SELECT last_read_at FROM channel_members WHERE channel_id = 'ch_org' AND member_id = 'm_owner'",
+        )
+        .get(),
+    ).toBeNull();
+    const viewerChannels = await viewer.json<{ id: string; unread: number }[]>(
+      "GET",
+      "/api/orgs/org-a/channels",
+    );
+    expect(viewerChannels.find(({ id }) => id === "ch_org")?.unread).toBe(0);
+  } finally {
+    db.close();
+  }
+}
+
+async function checkProjectMarkRead(
+  server: Server,
+  actorSessions: Record<Actor, SeededSession>,
+): Promise<void> {
+  const readGrant = api(server, actorSessions.reader);
+  const db = new Database(`${server.home}/harness.db`, { readonly: true });
+  try {
+    expect(
+      (
+        await readGrant.json<{ id: string; unread: number }[]>("GET", "/api/orgs/org-b/channels")
+      ).find(({ id }) => id === "ch_project")?.unread,
+    ).toBe(1);
+    expect(
+      await readGrant.json("POST", "/api/channels/ch_project/read", {
+        body: { memberId: "m_owner", extra: true },
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      db
+        .query<{ last_read_at: number }, []>(
+          "SELECT last_read_at FROM channel_members WHERE channel_id = 'ch_project' AND member_id = 'm_reader'",
+        )
+        .get()?.last_read_at,
+    ).toBeGreaterThan(105);
+    expect(
+      (
+        await readGrant.json<{ id: string; unread: number }[]>("GET", "/api/orgs/org-b/channels")
+      ).find(({ id }) => id === "ch_project")?.unread,
+    ).toBe(0);
+    expect(
+      db
+        .query<{ last_read_at: number }, []>(
+          "SELECT last_read_at FROM channel_members WHERE channel_id = 'ch_project' AND member_id = 'm_owner'",
+        )
+        .get(),
+    ).toBeNull();
+  } finally {
+    db.close();
+  }
+}
+
+async function checkPrivateMarkRead(
+  server: Server,
+  actorSessions: Record<Actor, SeededSession>,
+): Promise<void> {
+  const db = new Database(`${server.home}/harness.db`, { readonly: true });
+  try {
+    for (const [actor, channel, memberId] of [
+      [actorSessions.multi, "ch_group", "m_multi_writer"],
+      [actorSessions.viewer, "ch_dm", "m_viewer"],
+    ] as const) {
+      expect((await api(server, actor).call("POST", `/api/channels/${channel}/read`)).status).toBe(
+        404,
+      );
+      expect(
+        db
+          .query<{ n: number }, [string, string]>(
+            "SELECT COUNT(*) AS n FROM channel_members WHERE channel_id = ? AND member_id = ?",
+          )
+          .get(channel, memberId)?.n,
+      ).toBe(0);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+test("chat mark-read returns scope misses while SQLite has another writer", async () => {
+  const { server, sessions: actorSessions } = await isolatedChat();
+  const db = new Database(`${server.home}/harness.db`);
+  let writerHeld = false;
+  try {
+    db.exec("PRAGMA busy_timeout = 10000");
+    db.exec("BEGIN IMMEDIATE");
+    writerHeld = true;
+    const missing = await api(server, actorSessions.viewer).call(
+      "POST",
+      "/api/channels/missing/read",
+    );
+    expect(missing.status).toBe(404);
+    const privateMiss = await api(server, actorSessions.multi).call(
+      "POST",
+      "/api/channels/ch_group/read",
+    );
+    expect(privateMiss.status).toBe(404);
+  } finally {
+    try {
+      if (writerHeld) db.exec("ROLLBACK");
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test("chat mark-read uses current read scope and marks only the acting member", async () => {
+  const { server, sessions: actorSessions } = await isolatedChat();
+  await checkMarkReadAuthorization(server, actorSessions);
+  await checkOrgMarkRead(server, actorSessions);
+  await checkProjectMarkRead(server, actorSessions);
+  await checkPrivateMarkRead(server, actorSessions);
+});
+
+test("chat reads drop stale project membership after a real grant revocation", async () => {
+  const { server, sessions: actorSessions } = await isolatedChat();
+  const owner = api(server, actorSessions.owner);
+  const db = new Database(`${server.home}/harness.db`, { readonly: true });
+  try {
+    const priorMarker = db
+      .query<{ last_read_at: number }, []>(
+        "SELECT last_read_at FROM channel_members WHERE channel_id = 'ch_project' AND member_id = 'm_reader'",
+      )
+      .get()?.last_read_at;
+    const revoked = await owner.call("DELETE", "/api/projects/project_a/grants", {
+      body: { orgId: "org_b" },
+    });
+    expect(revoked.status).toBe(200);
+    const channels = await api(server, actorSessions.reader).json<{ id: string }[]>(
+      "GET",
+      "/api/orgs/org-b/channels",
+    );
+    expect(channels.some(({ id }) => id === "ch_project")).toBe(false);
+    expect(
+      (await api(server, actorSessions.reader).call("GET", "/api/channels/ch_project/messages"))
+        .status,
+    ).toBe(404);
+    expect(
+      (await api(server, actorSessions.reader).call("GET", "/api/channels/ch_project/members"))
+        .status,
+    ).toBe(404);
+    expect(
+      (await api(server, actorSessions.reader).call("POST", "/api/channels/ch_project/read"))
+        .status,
+    ).toBe(404);
+    expect(
+      db
+        .query<{ last_read_at: number }, []>(
+          "SELECT last_read_at FROM channel_members WHERE channel_id = 'ch_project' AND member_id = 'm_reader'",
+        )
+        .get()?.last_read_at,
+    ).toBe(priorMarker);
+  } finally {
+    db.close();
+  }
 });
