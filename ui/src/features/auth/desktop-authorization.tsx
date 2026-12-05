@@ -47,6 +47,7 @@ export function DesktopAuthorization(props: { requestId: string }): JSX.Element 
     (sessionId === undefined || me()?.session.id === sessionId);
 
   const expireIfNeeded = (): boolean => {
+    if (decisionFeedback()) return false;
     const deadline = expiresAt();
     if (deadline !== null && Date.now() >= deadline) {
       setUnavailable(true);
@@ -224,22 +225,32 @@ export function DesktopAuthorization(props: { requestId: string }): JSX.Element 
         desktopDecisionResponse,
         post(body, sessionId, () => validRun(sessionId)),
       );
+      if (expiryTimer !== undefined) window.clearInterval(expiryTimer);
+      expiryTimer = undefined;
       setNavigating(true);
       setDecisionFeedback(true);
-      const isCurrent = () => validRun();
-      const observedSessionId = me()?.session.id;
+      setUnavailable(false);
+      setError(null);
+      if (!validRun(sessionId)) {
+        if (validRun())
+          setError(
+            "The decision was completed, but this browser session could not be verified. No callback was opened.",
+          );
+        return;
+      }
+      const isCurrent = () => validRun(sessionId);
       const committedIdentity = await refreshMe({
         isCurrent,
         publishIsCurrent: (current) => {
           const currentSessionId = me()?.session.id;
           return (
             isCurrent() &&
-            (currentSessionId === observedSessionId || currentSessionId === current.session.id)
+            (currentSessionId === sessionId || currentSessionId === current.session.id)
           );
         },
         redirectUnauthorized: false,
       });
-      if (!validRun() || committedIdentity?.session.id !== sessionId) {
+      if (!validRun(sessionId) || committedIdentity?.session.id !== sessionId) {
         if (validRun())
           setError(
             "The decision was completed, but this browser session could not be verified. No callback was opened.",

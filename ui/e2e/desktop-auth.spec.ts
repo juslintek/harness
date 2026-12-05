@@ -1,9 +1,132 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { type Request, request } from "@playwright/test";
-import { expect, signIn, test } from "./fixtures";
+import { enroll, expect, signIn, test } from "./fixtures";
 
 test.use({ trace: "off" });
+
+test("a fresh bare-root visit loads the signed-out account and shows sign-in", async ({ page }) => {
+  let accountReads = 0;
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "__desktopInitialHash", { value: location.hash });
+  });
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/auth/me") accountReads += 1;
+  });
+  const accountResponse = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/auth/me" && response.status() === 401,
+  );
+
+  await page.goto("/");
+
+  expect(
+    await page.evaluate(
+      () => (window as Window & { __desktopInitialHash?: string }).__desktopInitialHash,
+    ),
+  ).toBe("");
+  expect(new URL((await accountResponse).url()).pathname).toBe("/api/auth/me");
+  await expect(page.getByRole("button", { name: "Sign in with a passkey" })).toBeVisible();
+  expect(accountReads).toBe(1);
+});
+
+async function observeMeJsonProcessing(page: import("@playwright/test").Page): Promise<void> {
+  const install = (): void => {
+    Object.defineProperty(window, "__desktopMeJsonProcessed", {
+      configurable: true,
+      value: 0,
+      writable: true,
+    });
+    const originalFetch = window.fetch.bind(window);
+    Object.defineProperty(window, "fetch", {
+      configurable: true,
+      value: async (...args: Parameters<typeof fetch>) => {
+        const response = await originalFetch(...args);
+        const input = args[0];
+        const requestUrl = input instanceof Request ? input.url : String(input);
+        if (new URL(requestUrl, location.href).pathname !== "/api/auth/me") return response;
+        const originalJson = response.json.bind(response);
+        response.json = async () => {
+          const parsed = await originalJson();
+          setTimeout(() => {
+            const trackedWindow = window as Window & { __desktopMeJsonProcessed?: number };
+            trackedWindow.__desktopMeJsonProcessed =
+              (trackedWindow.__desktopMeJsonProcessed ?? 0) + 1;
+          }, 0);
+          return parsed;
+        };
+        return response;
+      },
+    });
+  };
+  await page.addInitScript(install);
+  await page.evaluate(install);
+}
+
+async function signedInAccount(
+  browser: import("@playwright/test").Browser,
+  stack: Parameters<typeof signIn>[1],
+  email: string,
+): Promise<{
+  context: import("@playwright/test").BrowserContext;
+  cookies: Awaited<ReturnType<import("@playwright/test").BrowserContext["cookies"]>>;
+}> {
+  const context = await browser.newContext({ baseURL: stack.url });
+  const page = await context.newPage();
+  const authenticator = await context.newCDPSession(page);
+  await authenticator.send("WebAuthn.enable");
+  await authenticator.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  await signIn(page, stack, { email, name: "Cold account" });
+  const cookies = await context.cookies(stack.url);
+  await authenticator.detach();
+  return { context, cookies };
+}
+
+test("a failed post-sign-in account load can retry the preserved deep link", async ({
+  page,
+  stack,
+}) => {
+  await page.goto("/#/account");
+  await page.getByRole("button", { name: "Sign in with a passkey" }).waitFor();
+  await enroll(
+    page,
+    stack.enrollmentCode("retry-login@example.com", "Retry user"),
+    "retry-login@example.com",
+    "Retry user",
+  );
+  await page.goto("/#/login");
+  let accountReads = 0;
+  await page.route("**/api/auth/me", async (route) => {
+    accountReads += 1;
+    if (accountReads === 1) {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: '{"error":"busy"}',
+      });
+      return;
+    }
+    await route.continue();
+  });
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await expect(page.getByRole("alert")).toContainText("Cannot load your account");
+  await expect(page).toHaveURL(/#\/account$/);
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("heading", { name: "Passkeys" })).toBeVisible();
+  await expect(
+    page.getByRole("main").getByText("retry-login@example.com", { exact: true }),
+  ).toBeVisible();
+  expect(accountReads).toBe(2);
+});
 
 interface CallbackObservation {
   requests: number;
@@ -525,6 +648,7 @@ test("a delayed desktop 401 cannot redirect a newer SPA route to sign-in", async
   const callback = await callbackListener(randomBytes(32).toString("base64url"));
   try {
     await signIn(page, stack, { email: "stale-401@example.com", name: "Stale 401 user" });
+    await observeMeJsonProcessing(page);
     const url = await createLoginRequest(
       stack,
       callback.uri,
@@ -545,6 +669,10 @@ test("a delayed desktop 401 cannot redirect a newer SPA route to sign-in", async
     });
     await page.evaluate((hash) => (location.hash = hash), new URL(url).hash);
     await requestReady;
+    const parsedBeforeRelease = await page.evaluate(
+      () =>
+        (window as Window & { __desktopMeJsonProcessed?: number }).__desktopMeJsonProcessed ?? 0,
+    );
     await page.evaluate(() => (location.hash = "#/desktop/authorize/not-a-canonical-request-id"));
     await expect(page).toHaveURL(/#\/desktop\/authorize\/not-a-canonical-request-id$/);
     const responseFinished = page.waitForEvent("requestfinished", {
@@ -553,11 +681,180 @@ test("a delayed desktop 401 cannot redirect a newer SPA route to sign-in", async
     releaseResponse();
     await responseFinished;
     expect(responseStatus).toBe(401);
-    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    await page.waitForFunction(
+      (previous) =>
+        ((window as Window & { __desktopMeJsonProcessed?: number }).__desktopMeJsonProcessed ?? 0) >
+        previous,
+      parsedBeforeRelease,
+    );
     await expect(page).toHaveURL(/#\/desktop\/authorize\/not-a-canonical-request-id$/);
     await expect(
       page.getByText("This authorization request is unavailable.").first(),
     ).toBeVisible();
+  } finally {
+    await closeCallbackListener(callback.server);
+  }
+});
+
+test("a cold account read cannot publish an old identity after the raw consent route changes", async ({
+  page,
+  context,
+  browser,
+  stack,
+}) => {
+  const callback = await callbackListener(randomBytes(32).toString("base64url"));
+  const oldAccount = await signedInAccount(browser, stack, "cold-old@example.com");
+  try {
+    await signIn(page, stack, { email: "cold-current@example.com", name: "Current account" });
+    const currentCookies = await context.cookies(stack.url);
+    const oldUrl = await createLoginRequest(
+      stack,
+      callback.uri,
+      randomBytes(32).toString("base64url"),
+    );
+    const currentUrl = await createLoginRequest(
+      stack,
+      callback.uri,
+      randomBytes(32).toString("base64url"),
+    );
+    await context.clearCookies();
+    await context.addCookies(oldAccount.cookies);
+    await observeMeJsonProcessing(page);
+    let releaseResponse!: () => void;
+    let markResponseReady!: () => void;
+    let responseStatus = 0;
+    let identityReads = 0;
+    let holdFirstIdentity = true;
+    const responseGate = new Promise<void>((resolve) => (releaseResponse = resolve));
+    const responseReady = new Promise<void>((resolve) => (markResponseReady = resolve));
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/auth/me") identityReads += 1;
+    });
+    await page.route("**/api/auth/me", async (route) => {
+      if (!holdFirstIdentity) {
+        await route.continue();
+        return;
+      }
+      holdFirstIdentity = false;
+      const response = await route.fetch();
+      responseStatus = response.status();
+      markResponseReady();
+      await responseGate;
+      await route.fulfill({ response });
+    });
+    try {
+      await page.goto(oldUrl);
+      await responseReady;
+      expect(responseStatus).toBe(200);
+      await context.clearCookies();
+      await context.addCookies(currentCookies);
+      await page.evaluate((hash) => (location.hash = hash), new URL(currentUrl).hash);
+      await expect(page.getByText("cold-current@example.com")).toBeVisible();
+      const processedBeforeRelease = await page.evaluate(
+        () =>
+          (window as Window & { __desktopMeJsonProcessed?: number }).__desktopMeJsonProcessed ?? 0,
+      );
+      releaseResponse();
+      await page.waitForFunction(
+        (previous) =>
+          ((window as Window & { __desktopMeJsonProcessed?: number }).__desktopMeJsonProcessed ??
+            0) > previous,
+        processedBeforeRelease,
+      );
+      await expect(page.getByText("cold-current@example.com")).toBeVisible();
+      await expect(page).toHaveURL(new URL(currentUrl).href);
+      const readsBeforeAccount = identityReads;
+      await page.evaluate(() => (location.hash = "#/account"));
+      await expect(page.getByRole("main").getByRole("heading", { name: "Passkeys" })).toBeVisible();
+      await expect(
+        page.getByRole("main").getByText("cold-current@example.com", { exact: true }),
+      ).toBeVisible();
+      expect(identityReads).toBe(readsBeforeAccount);
+      expect(callback.observation.requests).toBe(0);
+    } finally {
+      releaseResponse();
+      await oldAccount.context.close();
+    }
+  } finally {
+    await closeCallbackListener(callback.server);
+  }
+});
+
+test("a cold 401 cannot redirect a new consent route after a different account signs in", async ({
+  page,
+  context,
+  browser,
+  stack,
+}) => {
+  const callback = await callbackListener(randomBytes(32).toString("base64url"));
+  const current = await signedInAccount(browser, stack, "cold-401-current@example.com");
+  try {
+    const oldUrl = await createLoginRequest(
+      stack,
+      callback.uri,
+      randomBytes(32).toString("base64url"),
+    );
+    const currentUrl = await createLoginRequest(
+      stack,
+      callback.uri,
+      randomBytes(32).toString("base64url"),
+    );
+    await context.clearCookies();
+    await observeMeJsonProcessing(page);
+    let releaseResponse!: () => void;
+    let markResponseReady!: () => void;
+    let responseStatus = 0;
+    let identityReads = 0;
+    let holdFirstIdentity = true;
+    const responseGate = new Promise<void>((resolve) => (releaseResponse = resolve));
+    const responseReady = new Promise<void>((resolve) => (markResponseReady = resolve));
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/auth/me") identityReads += 1;
+    });
+    await page.route("**/api/auth/me", async (route) => {
+      if (!holdFirstIdentity) {
+        await route.continue();
+        return;
+      }
+      holdFirstIdentity = false;
+      const response = await route.fetch();
+      responseStatus = response.status();
+      markResponseReady();
+      await responseGate;
+      await route.fulfill({ response });
+    });
+    try {
+      await page.goto(oldUrl);
+      await responseReady;
+      expect(responseStatus).toBe(401);
+      await context.addCookies(current.cookies);
+      await page.evaluate((hash) => (location.hash = hash), new URL(currentUrl).hash);
+      await expect(page.getByText("cold-401-current@example.com")).toBeVisible();
+      const processedBeforeRelease = await page.evaluate(
+        () =>
+          (window as Window & { __desktopMeJsonProcessed?: number }).__desktopMeJsonProcessed ?? 0,
+      );
+      releaseResponse();
+      await page.waitForFunction(
+        (previous) =>
+          ((window as Window & { __desktopMeJsonProcessed?: number }).__desktopMeJsonProcessed ??
+            0) > previous,
+        processedBeforeRelease,
+      );
+      await expect(page).toHaveURL(new URL(currentUrl).href);
+      await expect(page.getByText("cold-401-current@example.com")).toBeVisible();
+      const readsBeforeAccount = identityReads;
+      await page.evaluate(() => (location.hash = "#/account"));
+      await expect(page.getByRole("main").getByRole("heading", { name: "Passkeys" })).toBeVisible();
+      await expect(
+        page.getByRole("main").getByText("cold-401-current@example.com", { exact: true }),
+      ).toBeVisible();
+      expect(identityReads).toBe(readsBeforeAccount);
+      expect(callback.observation.requests).toBe(0);
+    } finally {
+      releaseResponse();
+      await current.context.close();
+    }
   } finally {
     await closeCallbackListener(callback.server);
   }
@@ -594,34 +891,7 @@ test("a delayed consent identity response cannot replace a newer account", async
   let holdFirstIdentity = true;
   try {
     await signIn(page, stack, { email: "old-me@example.com", name: "Old account" });
-    await page.evaluate(() => {
-      Object.defineProperty(window, "__desktopMeJsonProcessed", {
-        configurable: true,
-        value: 0,
-        writable: true,
-      });
-      const originalFetch = window.fetch.bind(window);
-      Object.defineProperty(window, "fetch", {
-        configurable: true,
-        value: async (...args: Parameters<typeof fetch>) => {
-          const response = await originalFetch(...args);
-          const input = args[0];
-          const requestUrl = input instanceof Request ? input.url : String(input);
-          if (new URL(requestUrl, location.href).pathname !== "/api/auth/me") return response;
-          const originalJson = response.json.bind(response);
-          response.json = async () => {
-            const parsed = await originalJson();
-            setTimeout(() => {
-              const trackedWindow = window as Window & { __desktopMeJsonProcessed?: number };
-              trackedWindow.__desktopMeJsonProcessed =
-                (trackedWindow.__desktopMeJsonProcessed ?? 0) + 1;
-            }, 0);
-            return parsed;
-          };
-          return response;
-        },
-      });
-    });
+    await observeMeJsonProcessing(page);
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === "/api/auth/me") identityReads += 1;
     });
@@ -675,7 +945,10 @@ test("a delayed consent identity response cannot replace a newer account", async
     await expect(page.getByRole("button", { name: "Approve sign-in" })).toBeVisible();
     const readsBeforeAccount = identityReads;
     await page.evaluate(() => (location.hash = "#/account"));
-    await expect(page.locator(".acct-who").getByText("new-me@example.com")).toBeVisible();
+    await expect(page.getByRole("main").getByRole("heading", { name: "Passkeys" })).toBeVisible();
+    await expect(
+      page.getByRole("main").getByText("new-me@example.com", { exact: true }),
+    ).toBeVisible();
     expect(identityReads).toBe(readsBeforeAccount);
     expect(callback.observation.requests).toBe(0);
   } finally {
@@ -756,12 +1029,15 @@ test("successful decision stays latched after the loopback callback returns no c
     expect(callback.observation.stateMatches).toBe(true);
     releaseResponse();
     await callbackFinished;
-    const controls = await page.locator(".auth-card button").evaluateAll((buttons) =>
-      buttons.map((button) => {
-        const control = button as HTMLButtonElement;
-        return { label: control.textContent?.trim(), disabled: control.disabled };
-      }),
-    );
+    const controls = await page
+      .getByRole("main")
+      .getByRole("button")
+      .evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const control = button as HTMLButtonElement;
+          return { label: control.textContent?.trim(), disabled: control.disabled };
+        }),
+      );
     expect(controls).toEqual([
       { label: "Working…", disabled: true },
       { label: "Deny", disabled: true },
@@ -843,6 +1119,14 @@ test("a committed approval is discarded when the browser session changes before 
     await expect(page.getByRole("button", { name: "Deny" })).toBeDisabled();
     expect(decisions).toBe(1);
     expect(callback.observation.requests).toBe(0);
+    await page.clock.fastForward(251);
+    await expect(
+      page.getByText(
+        "The decision was completed, but this browser session could not be verified. No callback was opened.",
+      ),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Working…" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Deny" })).toBeDisabled();
   } finally {
     releaseResponse();
     await closeCallbackListener(callback.server);
@@ -939,64 +1223,58 @@ test("desktop authorization shell refuses framing", async ({ page, stack }) => {
   expect(shell.headers()["x-frame-options"]).toBe("DENY");
 });
 
-test("a framed desktop authorization cannot show an actionable consent page", async ({
-  page,
-  stack,
-}) => {
-  const state = randomBytes(32).toString("base64url");
-  const callback = await callbackListener(state);
-  try {
-    await signIn(page, stack, { email: "framed@example.com", name: "Framed user" });
-    const authorizationUrl = await createLoginRequest(stack, callback.uri, state);
-    await page.evaluate(async () => {
-      await Promise.all(
-        (await navigator.serviceWorker.getRegistrations()).map((registration) =>
-          registration.unregister(),
-        ),
-      );
-    });
-    let desktopReads = 0;
-    page.on("request", (request) => {
-      if (request.url().includes("/api/auth/desktop/requests/")) desktopReads += 1;
-    });
-    await page.route("**/*", async (route) => {
-      const url = new URL(route.request().url());
-      if (url.pathname !== "/" || !url.searchParams.has("desktop-frame-test")) {
-        await route.continue();
-        return;
-      }
-      const response = await route.fetch();
-      const headers = response.headers();
-      delete headers["content-security-policy"];
-      delete headers["x-frame-options"];
-      await route.fulfill({ response, headers });
-    });
-    const rootUrl = `${new URL(stack.url).origin}/?desktop-frame-test`;
-    const frameUrl = `${rootUrl}${new URL(authorizationUrl).hash}`;
-    await page.goto(`${rootUrl}#/`);
-    await expect(page.locator("#content")).toBeVisible();
-    await page.evaluate((src) => {
-      const frame = document.createElement("iframe");
-      frame.src = src;
-      document.body.append(frame);
-    }, frameUrl);
-    await expect.poll(() => page.frames().length).toBe(2);
-    const childFrame = page.frames().find((frame) => frame.parentFrame() === page.mainFrame());
-    if (!childFrame) throw new Error("controlled desktop frame did not attach");
-    await expect.poll(() => childFrame.url()).toBe(frameUrl);
-    await expect(
-      childFrame?.getByRole("heading", { name: "Authorize desktop app" }) ??
-        page.getByRole("heading", { name: "missing" }),
-    ).toBeVisible();
-    const frame = page.frameLocator("iframe");
-    await expect(
-      frame.getByText("This authorization request is unavailable.").first(),
-    ).toBeVisible();
-    await expect(frame.getByRole("button", { name: "Approve sign-in" })).toHaveCount(0);
-    await expect(frame.getByRole("button", { name: "Deny" })).toHaveCount(0);
-    expect(desktopReads).toBe(0);
-    expect(callback.observation.requests).toBe(0);
-  } finally {
-    await closeCallbackListener(callback.server);
-  }
+test.describe("framed desktop authorization", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("cannot show an actionable consent page", async ({ page, stack }) => {
+    const state = randomBytes(32).toString("base64url");
+    const callback = await callbackListener(state);
+    try {
+      await signIn(page, stack, { email: "framed@example.com", name: "Framed user" });
+      const authorizationUrl = await createLoginRequest(stack, callback.uri, state);
+      let desktopReads = 0;
+      page.on("request", (request) => {
+        if (request.url().includes("/api/auth/desktop/requests/")) desktopReads += 1;
+      });
+      await page.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname !== "/" || !url.searchParams.has("desktop-frame-test")) {
+          await route.continue();
+          return;
+        }
+        const response = await route.fetch();
+        const headers = response.headers();
+        delete headers["content-security-policy"];
+        delete headers["x-frame-options"];
+        await route.fulfill({ response, headers });
+      });
+      const rootUrl = `${new URL(stack.url).origin}/?desktop-frame-test`;
+      const frameUrl = `${rootUrl}${new URL(authorizationUrl).hash}`;
+      await page.goto(`${rootUrl}#/`);
+      await expect(page.getByRole("main")).toBeVisible();
+      await page.evaluate((src) => {
+        const frame = document.createElement("iframe");
+        frame.src = src;
+        document.body.append(frame);
+      }, frameUrl);
+      await expect.poll(() => page.frames().length).toBe(2);
+      const childFrame = page.frames().find((frame) => frame.parentFrame() === page.mainFrame());
+      if (!childFrame) throw new Error("controlled desktop frame did not attach");
+      await expect.poll(() => childFrame.url()).toBe(frameUrl);
+      await expect(
+        childFrame?.getByRole("heading", { name: "Authorize desktop app" }) ??
+          page.getByRole("heading", { name: "missing" }),
+      ).toBeVisible();
+      const frame = page.frameLocator("iframe");
+      await expect(
+        frame.getByText("This authorization request is unavailable.").first(),
+      ).toBeVisible();
+      await expect(frame.getByRole("button", { name: "Approve sign-in" })).toHaveCount(0);
+      await expect(frame.getByRole("button", { name: "Deny" })).toHaveCount(0);
+      expect(desktopReads).toBe(0);
+      expect(callback.observation.requests).toBe(0);
+    } finally {
+      await closeCallbackListener(callback.server);
+    }
+  });
 });

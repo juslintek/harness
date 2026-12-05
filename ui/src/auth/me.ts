@@ -23,6 +23,7 @@ const meSchema: z.ZodType<Me> = z.object({
 export const ignored: z.ZodType<unknown> = z.unknown();
 
 export const [me, setMe] = createSignal<Me | null>(null);
+let refreshGeneration = 0;
 
 export interface RefreshMeOptions {
   isCurrent?: () => boolean;
@@ -32,23 +33,32 @@ export interface RefreshMeOptions {
 }
 
 export async function refreshMe(options?: RefreshMeOptions): Promise<Me | null> {
+  if (options?.isCurrent?.() === false) return null;
+  const generation = ++refreshGeneration;
+  const isCurrent = () => generation === refreshGeneration && options?.isCurrent?.() !== false;
   const requestIsCurrent =
     options?.redirectUnauthorized === false
       ? () => false
-      : (options?.requestIsCurrent ?? options?.isCurrent);
+      : () =>
+          generation === refreshGeneration &&
+          (options?.requestIsCurrent ?? options?.isCurrent)?.() !== false;
   const current = await api("/api/auth/me", meSchema, {
     ...(requestIsCurrent === undefined ? {} : { isCurrent: requestIsCurrent }),
   });
-  if (options?.isCurrent?.() === false || options?.publishIsCurrent?.(current) === false)
-    return null;
+  if (!isCurrent() || options?.publishIsCurrent?.(current) === false) return null;
   setMe(current);
   return current;
+}
+
+export function clearMe(): void {
+  refreshGeneration += 1;
+  setMe(null);
 }
 
 // Only navigates: the app loads the account for any route but login and enroll, so a failed load
 // shows its own retry instead of leaving a used code on the form.
 export async function leaveLogin(): Promise<void> {
-  setMe(null);
+  clearMe();
   location.hash = takeReturn();
 }
 

@@ -2,7 +2,7 @@ import { createSignal, For, type JSX, Show } from "solid-js";
 import { z } from "zod";
 import { api } from "../../api";
 import { ErrorLine } from "../../auth/error-line";
-import { ignored, setMe } from "../../auth/me";
+import { clearMe, ignored } from "../../auth/me";
 import { createLoad } from "../../load";
 import { createAction } from "../../ui/action";
 import { Button, Help } from "../../ui/atoms";
@@ -37,7 +37,7 @@ export function SessionsList(): JSX.Element {
   const signOut = (): void => {
     void action.run(async () => {
       await api("/api/auth/logout", ignored, { method: "POST", body: {} });
-      setMe(null);
+      clearMe();
       location.hash = "#/login";
     });
   };

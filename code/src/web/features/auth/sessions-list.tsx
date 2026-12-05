@@ -2,7 +2,7 @@ import { z } from "zod";
 import { api, useLoad } from "../../api";
 import { fmtTime } from "../../format";
 import { ErrorLine } from "./error-line";
-import { ignored, me } from "./me";
+import { clearMe, ignored } from "./me";
 import { useAction } from "./use-action";
 
 interface SessionRow {
@@ -35,7 +35,7 @@ export function SessionsList(): preact.JSX.Element {
   const signOut = (): Promise<void> =>
     action.run(async () => {
       await api("/api/auth/logout", ignored, { method: "POST", body: {} });
-      me.value = null;
+      clearMe();
       location.hash = "#/login";
     });
   return (

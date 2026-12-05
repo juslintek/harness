@@ -47,14 +47,39 @@ export function App(): JSX.Element {
   };
   const [loadError, setLoadError] = createSignal<string | null>(null);
   // A 401 sends the visitor to the sign-in page from inside api(); anything else is shown here.
-  const load = (): void => {
+  const load = (ownerHash = rawHash()): void => {
     setLoadError(null);
-    refreshMe().catch((err: unknown) => {
-      if (!(err instanceof ApiError && err.status === 401)) setLoadError(errorText(err));
-    });
+    refreshMe({ isCurrent: () => location.hash === ownerHash && me() === null }).catch(
+      (err: unknown) => {
+        if (
+          location.hash === ownerHash &&
+          me() === null &&
+          !(err instanceof ApiError && err.status === 401)
+        )
+          setLoadError(errorText(err));
+      },
+    );
   };
   createEffect(() => {
-    if (!me() && first() !== "login" && first() !== "enroll") load();
+    const ownerHash = rawHash();
+    if (!me() && first() !== "login" && first() !== "enroll") {
+      let live = true;
+      onCleanup(() => {
+        live = false;
+      });
+      setLoadError(null);
+      refreshMe({
+        isCurrent: () => live && location.hash === ownerHash && me() === null,
+      }).catch((err: unknown) => {
+        if (
+          live &&
+          location.hash === ownerHash &&
+          me() === null &&
+          !(err instanceof ApiError && err.status === 401)
+        )
+          setLoadError(errorText(err));
+      });
+    }
   });
   createEffect(() => {
     if (me()) setLoadError(null);
@@ -81,7 +106,7 @@ export function App(): JSX.Element {
                 <p class="error" role="alert">
                   Cannot load your account: {message()}
                 </p>
-                <Button onClick={load}>Retry</Button>
+                <Button onClick={() => load()}>Retry</Button>
               </div>
             </main>
           )}

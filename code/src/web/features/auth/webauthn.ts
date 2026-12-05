@@ -26,7 +26,7 @@ function assertSupported(): void {
     typeof PublicKeyCredential.parseCreationOptionsFromJSON !== "function" ||
     typeof PublicKeyCredential.parseRequestOptionsFromJSON !== "function"
   ) {
-    throw new Error("This browser cannot use passkeys here. Update it or use an email code.");
+    throw new Error("This browser cannot use passkeys. Update the browser.");
   }
 }
 
@@ -41,10 +41,13 @@ export async function register(options: CreationChallenge): Promise<unknown> {
   return asJson(await navigator.credentials.create({ publicKey }));
 }
 
-export async function authenticate(options: RequestChallenge): Promise<unknown> {
+export async function authenticate(
+  options: RequestChallenge,
+  signal?: AbortSignal,
+): Promise<unknown> {
   assertSupported();
   const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
-  return asJson(await navigator.credentials.get({ publicKey }));
+  return asJson(await navigator.credentials.get({ publicKey, ...(signal ? { signal } : {}) }));
 }
 
 // The caller passes its own POST so this file does not import the api module that calls it.
