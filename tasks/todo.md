@@ -1,5 +1,7 @@
 # Platform completion checklist
 
+These are historical checkpoints and remaining acceptance items. The December 6 consolidation ends the separate workstreams and uses `main` as the development baseline.
+
 ## Windows native GUI proof preparation (2026-12-06)
 
 - [x] Copy the two reviewed frozen files exactly and verify their SHA-256 hashes. Source review: `/tmp/windows-ui-argument-review.md`.

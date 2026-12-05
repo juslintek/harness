@@ -1,5 +1,9 @@
 # Current goal checkpoint
 
+## Main baseline (2026-12-06)
+
+Consolidate platform work through PR #12 and retire the side branches. The checkpoints below describe earlier development branches and proof runs. Zig runtime parity, production checkout publication and agent execution, Windows GUI proof, native sign-in callbacks, and trusted release signing remain open. The Windows proof run stopped while waiting for the fixture to start.
+
 ## Windows native GUI proof preparation (2026-12-06)
 
 - The reviewed, frozen proof files are integrated exactly: `.github/workflows/native-ui-proof.yml` SHA-256 `3dee914389e73342e95d9365ac71971cc8d7bb43e93367c559d95fe7a4253302` and `scripts/check-windows-native-ui.ps1` SHA-256 `081c496bb3f8b13d20b5b7c61a80b1d5e0098bc13cc1da1b30e1bb574e3ced2d`. This is preparation for a single opt-in hosted experiment, not Windows completion.
