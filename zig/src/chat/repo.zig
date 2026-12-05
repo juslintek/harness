@@ -4,9 +4,11 @@ const orgs = @import("../orgs/repo.zig");
 const access = @import("../orgs/access.zig");
 const sqlite = @import("../db/sqlite.zig");
 const migrate = @import("../db/migrate.zig");
+const ids = @import("../ids.zig");
+const parity = @import("../parity.zig");
 
 const Allocator = std.mem.Allocator;
-pub const Error = codes.Error || orgs.Error;
+pub const Error = codes.Error || orgs.Error || error{ BadGroupName, MemberNotInOrg, DmNeedsTwoMembers, MembersDifferentOrgs };
 
 pub const Kind = enum { org, team, project, group, dm };
 pub const ChannelView = struct {
@@ -93,6 +95,109 @@ fn readChannels(db: sqlite.Db, arena: Allocator, sql: []const u8, params: []cons
 pub fn getChannel(db: sqlite.Db, arena: Allocator, id: []const u8) Error!?ChannelView {
     const rows = try readChannels(db, arena, "SELECT id, org_id, kind, name, team_id, project_id, created_at FROM channels WHERE id = ?", &.{.{ .text = id }});
     return if (rows.len == 0) null else rows[0];
+}
+
+pub fn findDm(db: sqlite.Db, arena: Allocator, dm_key: []const u8) Error!?ChannelView {
+    const rows = try readChannels(db, arena, "SELECT id, org_id, kind, name, team_id, project_id, created_at FROM channels WHERE dm_key = ?", &.{.{ .text = dm_key }});
+    return if (rows.len == 0) null else rows[0];
+}
+
+pub fn validateGroup(db: sqlite.Db, arena: Allocator, org_id: []const u8, name: []const u8, member_ids: []const []const u8, actor_id: []const u8) Error!void {
+    const title = parity.jsTrim(name);
+    const points = parity.codePoints(title) catch return error.BadGroupName;
+    const units = parity.utf16Len(title) catch return error.BadGroupName;
+    if (points == 0 or points > 80 or units > 80) return error.BadGroupName;
+
+    var everyone: std.ArrayList([]const u8) = .empty;
+    try everyone.append(arena, actor_id);
+    for (member_ids) |member_id| {
+        var found = false;
+        for (everyone.items) |existing| if (std.mem.eql(u8, existing, member_id)) {
+            found = true;
+            break;
+        };
+        if (!found) try everyone.append(arena, member_id);
+    }
+    for (everyone.items) |member_id| {
+        const member = try orgs.memberById(db, arena, member_id) orelse return error.MemberNotInOrg;
+        if (!std.mem.eql(u8, member.orgId, org_id)) return error.MemberNotInOrg;
+    }
+}
+
+pub fn existingDm(db: sqlite.Db, arena: Allocator, first_id: []const u8, second_id: []const u8) Error!?ChannelView {
+    if (std.mem.eql(u8, first_id, second_id)) return error.DmNeedsTwoMembers;
+    const first = try orgs.memberById(db, arena, first_id) orelse return error.DmNeedsTwoMembers;
+    const second = try orgs.memberById(db, arena, second_id) orelse return error.DmNeedsTwoMembers;
+    if (!std.mem.eql(u8, first.orgId, second.orgId)) return error.MembersDifferentOrgs;
+    const first_units = try utf16Units(arena, first_id);
+    const second_units = try utf16Units(arena, second_id);
+    const ordered = std.mem.order(u16, first_units, second_units);
+    const dm_key = if (ordered == .lt) try std.fmt.allocPrint(arena, "{s}:{s}", .{ first_id, second_id }) else try std.fmt.allocPrint(arena, "{s}:{s}", .{ second_id, first_id });
+    return findDm(db, arena, dm_key);
+}
+
+fn insertChannel(db: sqlite.Db, io: std.Io, arena: Allocator, org_id: []const u8, kind: Kind, name: []const u8, dm_key: ?[]const u8) Error!ChannelView {
+    const id = ids.uuidV7(io);
+    try codes.execute(db, "INSERT INTO channels (id, org_id, kind, name, team_id, project_id, dm_key, created_at) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)", &.{ .{ .text = &id }, .{ .text = org_id }, .{ .text = @tagName(kind) }, .{ .text = name }, codes.Param.opt(dm_key), .{ .int = ids.nowMs(io) } });
+    return (try getChannel(db, arena, &id)) orelse error.CorruptRow;
+}
+
+fn addMember(db: sqlite.Db, channel_id: []const u8, member_id: []const u8) Error!void {
+    try codes.execute(db, "INSERT INTO channel_members (channel_id, member_id) VALUES (?, ?)", &.{ .{ .text = channel_id }, .{ .text = member_id } });
+}
+
+pub fn createGroup(db: sqlite.Db, io: std.Io, arena: Allocator, org_id: []const u8, name: []const u8, member_ids: []const []const u8, actor_id: []const u8) Error!ChannelView {
+    const title = parity.jsTrim(name);
+    try validateGroup(db, arena, org_id, title, member_ids, actor_id);
+
+    var everyone: std.ArrayList([]const u8) = .empty;
+    try everyone.append(arena, actor_id);
+    for (member_ids) |member_id| {
+        var found = false;
+        for (everyone.items) |existing| if (std.mem.eql(u8, existing, member_id)) {
+            found = true;
+            break;
+        };
+        if (!found) try everyone.append(arena, member_id);
+    }
+    const channel = try insertChannel(db, io, arena, org_id, .group, title, null);
+    for (everyone.items) |member_id| try addMember(db, channel.id, member_id);
+    return channel;
+}
+
+fn utf16Units(arena: Allocator, text: []const u8) Error![]u16 {
+    const length = parity.utf16Len(text) catch return error.Invalid;
+    const units = try arena.alloc(u16, length);
+    var index: usize = 0;
+    var iterator = (std.unicode.Utf8View.init(text) catch return error.Invalid).iterator();
+    while (iterator.nextCodepointSlice()) |slice| {
+        var codepoint: u21 = std.unicode.utf8Decode(slice) catch return error.Invalid;
+        if (codepoint < 0x10000) {
+            units[index] = @intCast(codepoint);
+            index += 1;
+        } else {
+            codepoint -= 0x10000;
+            units[index] = @intCast(0xd800 + (codepoint >> 10));
+            units[index + 1] = @intCast(0xdc00 + (codepoint & 0x3ff));
+            index += 2;
+        }
+    }
+    return units;
+}
+
+pub fn openDm(db: sqlite.Db, io: std.Io, arena: Allocator, first_id: []const u8, second_id: []const u8) Error!ChannelView {
+    if (std.mem.eql(u8, first_id, second_id)) return error.DmNeedsTwoMembers;
+    const first = try orgs.memberById(db, arena, first_id) orelse return error.DmNeedsTwoMembers;
+    const second = try orgs.memberById(db, arena, second_id) orelse return error.DmNeedsTwoMembers;
+    if (!std.mem.eql(u8, first.orgId, second.orgId)) return error.MembersDifferentOrgs;
+    const ordered = std.mem.order(u16, try utf16Units(arena, first_id), try utf16Units(arena, second_id));
+    const dm_key = if (ordered == .lt) try std.fmt.allocPrint(arena, "{s}:{s}", .{ first_id, second_id }) else try std.fmt.allocPrint(arena, "{s}:{s}", .{ second_id, first_id });
+    if (try findDm(db, arena, dm_key)) |channel| return channel;
+    const name = try std.fmt.allocPrint(arena, "{s}, {s}", .{ first.handle, second.handle });
+    const channel = try insertChannel(db, io, arena, first.orgId, .dm, name, dm_key);
+    try addMember(db, channel.id, first_id);
+    try addMember(db, channel.id, second_id);
+    return channel;
 }
 
 pub fn channelAccess(db: sqlite.Db, arena: Allocator, member_id: []const u8, channel_id: []const u8) Error!Permission {
@@ -291,6 +396,53 @@ test "chat repo: last-read upsert inserts and updates only the acting member" {
     try testing.expectEqualStrings("reader", (try stmt.text(0)).?);
     try testing.expectEqual(@as(i64, 300), stmt.int(1));
     try testing.expect(!try stmt.step());
+}
+
+test "chat repo: conversation writes are atomic and direct messages keep the first identity" {
+    const testing = std.testing;
+    const db = try sqlite.Db.open(testing.allocator, ":memory:");
+    defer db.close();
+    _ = try migrate.run(db, &migrate.embedded);
+    try db.exec("INSERT INTO orgs (id, slug, name, created_at) VALUES ('org', 'org', 'Org', 1), ('other_org', 'other', 'Other', 2); INSERT INTO members (id, org_id, kind, user_id, handle, display_name, role, created_at) VALUES ('a', 'org', 'human', 'a', 'alpha', 'Alpha', 'member', 1), ('b', 'org', 'human', 'b', 'beta', 'Beta', 'member', 1), ('outsider', 'other_org', 'human', 'x', 'xray', 'Xray', 'member', 1), ('😀', 'org', 'human', 'emoji', 'emoji', 'Emoji', 'member', 1), ('\u{e000}', 'org', 'human', 'bmp', 'bmp', 'BMP', 'member', 1)");
+    try db.exec("CREATE TRIGGER fail_second_group_member BEFORE INSERT ON channel_members WHEN NEW.member_id = 'b' AND (SELECT name FROM channels WHERE id = NEW.channel_id) = 'Rollback' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Context = struct {
+        arena: Allocator,
+        io: std.Io,
+        member_ids: []const []const u8,
+        fn create(ctx: @This(), transaction_db: sqlite.Db) Error!ChannelView {
+            return createGroup(transaction_db, ctx.io, ctx.arena, "org", "Planning", ctx.member_ids, "a");
+        }
+        fn open(ctx: @This(), transaction_db: sqlite.Db) Error!ChannelView {
+            return openDm(transaction_db, ctx.io, ctx.arena, ctx.member_ids[0], ctx.member_ids[1]);
+        }
+    };
+    try testing.expectError(error.MemberNotInOrg, db.transaction(Context{ .arena = arena, .io = testing.io, .member_ids = &.{"outsider"} }, Context.create));
+    try testing.expect(!try codes.exists(db, "SELECT 1 FROM channels WHERE kind = 'group'", &.{}));
+    try testing.expectError(error.Constraint, db.transaction(Context{ .arena = arena, .io = testing.io, .member_ids = &.{"b"} }, struct {
+        fn create(ctx: Context, transaction_db: sqlite.Db) Error!ChannelView {
+            return createGroup(transaction_db, ctx.io, ctx.arena, "org", "Rollback", ctx.member_ids, "a");
+        }
+    }.create));
+    try testing.expect(!try codes.exists(db, "SELECT 1 FROM channels WHERE name = 'Rollback'", &.{}));
+    const group = try db.transaction(Context{ .arena = arena, .io = testing.io, .member_ids = &.{ "a", "b", "b" } }, Context.create);
+    try testing.expectEqual(@as(i64, 2), blk: {
+        const count = try codes.prepared(db, "SELECT COUNT(*) FROM channel_members WHERE channel_id = ?", &.{.{ .text = group.id }});
+        defer count.finalize();
+        if (!try count.step()) return error.CorruptRow;
+        break :blk count.int(0);
+    });
+    const first = try db.transaction(Context{ .arena = arena, .io = testing.io, .member_ids = &.{ "a", "b" } }, Context.open);
+    const reversed = try db.transaction(Context{ .arena = arena, .io = testing.io, .member_ids = &.{ "b", "a" } }, Context.open);
+    try testing.expectEqualStrings(first.id, reversed.id);
+    try testing.expectEqualStrings("alpha, beta", reversed.name);
+    const unicode = try db.transaction(Context{ .arena = arena, .io = testing.io, .member_ids = &.{ "\u{e000}", "😀" } }, Context.open);
+    const key = try codes.prepared(db, "SELECT dm_key FROM channels WHERE id = ?", &.{.{ .text = unicode.id }});
+    defer key.finalize();
+    try testing.expect(try key.step());
+    try testing.expectEqualStrings("😀:\u{e000}", (try key.text(0)).?);
 }
 
 test {

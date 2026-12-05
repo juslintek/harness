@@ -6,8 +6,10 @@ const orgs = @import("../orgs/repo.zig");
 const codes = @import("../auth/codes.zig");
 const middleware = @import("../auth/middleware.zig");
 const parity = @import("../parity.zig");
+const json = @import("../json.zig");
 const migrate = @import("../db/migrate.zig");
 const sqlite = @import("../db/sqlite.zig");
+const fail = @import("../orgs/fail.zig");
 const headers = @import("../http/headers.zig");
 const routes = @import("../http/routes.zig");
 const ids = @import("../ids.zig");
@@ -18,6 +20,220 @@ const Args = struct { arena: Allocator, user_id: []const u8, id: []const u8, req
 const ListArgs = struct { arena: Allocator, user_id: []const u8, slug: []const u8 };
 const ReadResult = union(enum) { missing, invalid_query, channels: []repo.ChannelView, members: []repo.ChatMember, messages: []repo.MessageView };
 const MarkResult = union(enum) { missing, marked };
+const ConversationScopeData = struct { org_id: []const u8, member_id: []const u8 };
+const ConversationScope = union(enum) { missing, forbidden, found: ConversationScopeData };
+const GroupBody = struct { name: []const u8, member_ids: []const []const u8 };
+const DmBody = struct { member_id: []const u8 };
+
+fn conversationScope(db: anytype, arena: Allocator, user_id: []const u8, slug: []const u8) anyerror!ConversationScope {
+    const org = try orgs.orgBySlug(db, arena, slug) orelse return .missing;
+    const member = try orgs.memberForUser(db, arena, org.id, user_id) orelse return .missing;
+    if (!member.role.atLeast(.member)) return .forbidden;
+    return .{ .found = .{ .org_id = org.id, .member_id = member.id } };
+}
+
+fn stringValue(value: std.json.Value) ?[]const u8 {
+    return if (value == .string) value.string else null;
+}
+
+fn objectBody(req: *httpz.Request, allowed: []const []const u8) error{ InvalidBody, OutOfMemory }!std.json.ObjectMap {
+    const body = req.body() orelse return error.InvalidBody;
+    const normalized = try parity.normalizeJsonSurrogates(req.arena, body);
+    const value = std.json.parseFromSliceLeaky(std.json.Value, req.arena, normalized, json.parse_options) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidBody,
+    };
+    const object = switch (value) {
+        .object => |map| map,
+        else => return error.InvalidBody,
+    };
+    var it = object.iterator();
+    while (it.next()) |entry| {
+        var known = false;
+        for (allowed) |key| if (std.mem.eql(u8, entry.key_ptr.*, key)) {
+            known = true;
+            break;
+        };
+        if (!known) return error.InvalidBody;
+    }
+    return object;
+}
+
+fn parseGroup(req: *httpz.Request) error{ InvalidBody, OutOfMemory }!GroupBody {
+    const object = try objectBody(req, &.{ "name", "memberIds" });
+    const name = parity.jsTrim(stringValue(object.get("name") orelse return error.InvalidBody) orelse return error.InvalidBody);
+    const points = parity.codePoints(name) catch return error.InvalidBody;
+    if (points == 0 or points > 80) return error.InvalidBody;
+    const member_values = switch (object.get("memberIds") orelse return error.InvalidBody) {
+        .array => |values| values,
+        else => return error.InvalidBody,
+    };
+    if (member_values.items.len > 200) return error.InvalidBody;
+    const member_ids = try req.arena.alloc([]const u8, member_values.items.len);
+    for (member_values.items, 0..) |value, index| {
+        const member_id = stringValue(value) orelse return error.InvalidBody;
+        if (!validId(member_id)) return error.InvalidBody;
+        member_ids[index] = member_id;
+    }
+    return .{ .name = name, .member_ids = member_ids };
+}
+
+fn parseDm(req: *httpz.Request) error{ InvalidBody, OutOfMemory }!DmBody {
+    const object = try objectBody(req, &.{"memberId"});
+    const member_id = stringValue(object.get("memberId") orelse return error.InvalidBody) orelse return error.InvalidBody;
+    if (!validId(member_id)) return error.InvalidBody;
+    return .{ .member_id = member_id };
+}
+
+fn sendChatError(call: *routes.Call, err: anyerror) !void {
+    if (err == error.Conflict) return headers.sendError(call.res, 409, "conflict");
+    if (err == error.Invalid) return headers.sendError(call.res, 400, "invalid");
+    const status: u16 = switch (err) {
+        error.BadGroupName, error.MemberNotInOrg, error.DmNeedsTwoMembers, error.MembersDifferentOrgs => 400,
+        else => headers.mapError(err).status,
+    };
+    const message: []const u8 = switch (err) {
+        error.BadGroupName => "bad group name",
+        error.MemberNotInOrg => "member not in org",
+        error.DmNeedsTwoMembers => "dm needs two members",
+        error.MembersDifferentOrgs => "members in different orgs",
+        else => return headers.sendError(call.res, status, headers.mapError(err).message),
+    };
+    call.res.status = status;
+    try headers.sendJson(call.res, .{ .@"error" = "invalid", .message = message });
+}
+
+fn scopeResponse(call: *routes.Call, value: ConversationScope) !?ConversationScopeData {
+    return switch (value) {
+        .missing => {
+            try headers.sendNotFoundJson(call.res);
+            return null;
+        },
+        .forbidden => {
+            try headers.sendError(call.res, 403, "forbidden");
+            return null;
+        },
+        .found => |found| found,
+    };
+}
+
+const ScopeRequest = struct { arena: Allocator, user_id: []const u8, slug: []const u8 };
+fn scopeRequest(call: *routes.Call) anyerror!ScopeRequest {
+    const actor = call.actor orelse return error.Unauthorized;
+    const slug = try middleware.percentDecode(call.res.arena, call.req.param("org") orelse "");
+    return .{ .arena = call.res.arena, .user_id = actor.user_id, .slug = slug };
+}
+fn scopeFn(db: anytype, request: ScopeRequest) anyerror!ConversationScope {
+    return conversationScope(db, request.arena, request.user_id, request.slug);
+}
+
+const ConversationWriteResult = union(enum) { missing, forbidden, channel: repo.ChannelView };
+const GroupCheckResult = enum { missing, forbidden, valid };
+const GroupCheck = struct { scope: ScopeRequest, body: GroupBody };
+fn groupCheck(db: anytype, check: GroupCheck) anyerror!GroupCheckResult {
+    const access_result = try conversationScope(db, check.scope.arena, check.scope.user_id, check.scope.slug);
+    const found = switch (access_result) {
+        .missing => return .missing,
+        .forbidden => return .forbidden,
+        .found => |value| value,
+    };
+    try repo.validateGroup(db, check.scope.arena, found.org_id, check.body.name, check.body.member_ids, found.member_id);
+    return .valid;
+}
+const DmCheckResult = union(enum) { missing, forbidden, new, existing: repo.ChannelView };
+const DmCheck = struct { scope: ScopeRequest, body: DmBody };
+fn dmCheck(db: anytype, check: DmCheck) anyerror!DmCheckResult {
+    const access_result = try conversationScope(db, check.scope.arena, check.scope.user_id, check.scope.slug);
+    const found = switch (access_result) {
+        .missing => return .missing,
+        .forbidden => return .forbidden,
+        .found => |value| value,
+    };
+    return .{ .existing = try repo.existingDm(db, check.scope.arena, found.member_id, check.body.member_id) orelse return .new };
+}
+const GroupWrite = struct { scope: ScopeRequest, io: std.Io, body: GroupBody };
+fn groupWrite(db: anytype, request: GroupWrite) anyerror!ConversationWriteResult {
+    const access_result = try conversationScope(db, request.scope.arena, request.scope.user_id, request.scope.slug);
+    const found = switch (access_result) {
+        .missing => return .missing,
+        .forbidden => return .forbidden,
+        .found => |value| value,
+    };
+    const channel = try repo.createGroup(db, request.io, request.scope.arena, found.org_id, request.body.name, request.body.member_ids, found.member_id);
+    return .{ .channel = channel };
+}
+const DmWrite = struct { scope: ScopeRequest, io: std.Io, body: DmBody };
+fn dmWrite(db: anytype, request: DmWrite) anyerror!ConversationWriteResult {
+    const access_result = try conversationScope(db, request.scope.arena, request.scope.user_id, request.scope.slug);
+    const found = switch (access_result) {
+        .missing => return .missing,
+        .forbidden => return .forbidden,
+        .found => |value| value,
+    };
+    const channel = try repo.openDm(db, request.io, request.scope.arena, found.member_id, request.body.member_id);
+    return .{ .channel = channel };
+}
+
+fn sendWriteResult(call: *routes.Call, result: ConversationWriteResult, status: u16) !void {
+    switch (result) {
+        .missing => try headers.sendNotFoundJson(call.res),
+        .forbidden => try headers.sendError(call.res, 403, "forbidden"),
+        .channel => |channel| {
+            call.res.status = status;
+            try headers.sendJson(call.res, channel);
+        },
+    }
+}
+
+fn preflight(call: *routes.Call) anyerror!?ScopeRequest {
+    const request = scopeRequest(call) catch |err| {
+        const mapped = headers.mapError(err);
+        try headers.sendError(call.res, mapped.status, mapped.message);
+        return null;
+    };
+    const value = codes.run(call.services.app, request, scopeFn) catch |err| {
+        const mapped = headers.mapError(err);
+        try headers.sendError(call.res, mapped.status, mapped.message);
+        return null;
+    };
+    if (try scopeResponse(call, value) == null) return null;
+    return request;
+}
+
+pub fn createGroup(call: *routes.Call) anyerror!void {
+    const request = (try preflight(call)) orelse return;
+    const body = parseGroup(call.req) catch |err| switch (err) {
+        error.InvalidBody => return headers.sendError(call.res, 400, "invalid body"),
+        else => return err,
+    };
+    const checked = codes.run(call.services.app, GroupCheck{ .scope = request, .body = body }, groupCheck) catch |err| return sendChatError(call, err);
+    switch (checked) {
+        .missing => return headers.sendNotFoundJson(call.res),
+        .forbidden => return headers.sendError(call.res, 403, "forbidden"),
+        .valid => {},
+    }
+    const write = GroupWrite{ .scope = request, .io = call.services.app.io, .body = body };
+    const result = fail.inTx(call.services.app, write, groupWrite) catch |err| return sendChatError(call, err);
+    return sendWriteResult(call, result, 201);
+}
+
+pub fn openDm(call: *routes.Call) anyerror!void {
+    const request = (try preflight(call)) orelse return;
+    const body = parseDm(call.req) catch |err| switch (err) {
+        error.InvalidBody => return headers.sendError(call.res, 400, "invalid body"),
+        else => return err,
+    };
+    const checked = codes.run(call.services.app, DmCheck{ .scope = request, .body = body }, dmCheck) catch |err| return sendChatError(call, err);
+    switch (checked) {
+        .missing => return headers.sendNotFoundJson(call.res),
+        .forbidden => return headers.sendError(call.res, 403, "forbidden"),
+        .existing => |channel| return sendWriteResult(call, .{ .channel = channel }, 200),
+        .new => {},
+    }
+    const write = DmWrite{ .scope = request, .io = call.services.app.io, .body = body };
+    const result = fail.inTx(call.services.app, write, dmWrite) catch |err| return sendChatError(call, err);
+    return sendWriteResult(call, result, 200);
+}
 
 fn scope(db: anytype, arena: Allocator, user_id: []const u8, channel_id: []const u8) anyerror!Scope {
     const channel = try repo.getChannel(db, arena, channel_id) orelse return .missing;

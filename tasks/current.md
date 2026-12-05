@@ -9,15 +9,22 @@ Keep unverified acceptance items open.
 
 ## Current integration
 
-- The approved Zig chat-read checkpoint now implements channel/member/message reads, immediate
-  channel provisioning and startup backfill, plus the mark-read POST with actor scoping and SQLite
-  contention handling. The other three chat write routes remain 501. The updated shared C2 scenario
-  passed 7/7 with 87 assertions on TypeScript and on the freshly built primary Zig binary, in normal
-  order and randomized seed 3. The pinned Zig 0.17 ReleaseSafe server test root passed 782/782 and
-  the fresh ReleaseSafe server build passed. Primary binary SHA-256:
-  `b993488e3055699e53bc54d9e8d6a3a8abe158265f8b0da13640084bd7b89323`. Full 201-route parity,
-  sandbox, MCP, WebSocket semantics, and the other chat write routes remain open. Logs and numeric
-  exits: `/tmp/harness-solid-consent-integration-20261205/`.
+- The approved Zig chat slice now covers scoped channel/member/message reads, immediate channel
+  provisioning and startup backfill, actor-scoped mark-read, private group creation, and idempotent
+  same-org direct messages. Group and DM scope checks run before the write transaction and are
+  repeated inside it; constraint failures are classified before rollback. The conformance fixture
+  now waits for public `/api/health` after the listening line, which comes before first-run enrollment
+  writes to SQLite. `c2-chat-read` passed 7/7 with 87 assertions on TypeScript and Zig in normal and
+  randomized seed-3 order; `c2-chat-conversations` passed 3/3 with 52 assertions on both runtimes in
+  both orders. Full TypeScript conformance passed 124/124 with 1,800 expectations. Zig fmt, build
+  check, Debug and ReleaseSafe server test roots, and a fresh ReleaseSafe build passed. The one
+  remaining chat write route, `POST /api/channels/:id/messages`, is still 501; full 201-route parity,
+  sandbox, MCP, and WebSocket semantics remain open. Evidence and numeric exits:
+  `/tmp/harness-chat-conversation-integration-20261205/`.
+  Fresh primary Zig binary SHA-256: `efa8515c7209241df421a35936c00ab2e8d44b5afda123af0872f043b238b2a2`.
+  The clean pushed base was `1ed275e6e461417c865fe5af5c5ee8749c7d4816`; general CI
+  `47516215727` failed only the held-writer conformance fixture, now fixed locally. Native CI
+  `47516215729` was last observed running. The normal push hook and new-head CI remain pending.
 - The approved desktop browser-session API guard is integrated: JSON passkey-options, approve, and
   deny actions require the browser session id shown to the user; any supplied session header is
   validated for other Accept values, while legacy non-JSON clients may omit it. Focused desktop
@@ -32,8 +39,8 @@ Keep unverified acceptance items open.
   The primary base was clean at `f4db1028133aae6fc5cb2b0c144bbdce5481e9c0`; general CI
   `47505492855` and native packages CI `47505492854` passed all seven jobs on that base and produced
   unsigned artifacts. Normal pre-push hooks, commit/push of this head, and new-head CI remain pending.
-  Full 201-route Zig parity also remains open; three other chat write routes and WebSocket semantics
-  are not part of this bounded mark-read checkpoint.
+  Full 201-route Zig parity and WebSocket semantics remain open; the remaining message POST is not
+  part of this bounded chat-write checkpoint.
 - The reviewed macOS monitor/session follow-up is integrated from the frozen 12-path source archive;
   the original nine-file slice was already present at the primary base. Fresh pinned Zig 0.17
   ReleaseSafe build passed, and the full Swift suite passed 42/42 against that newly built binary

@@ -4,15 +4,18 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 ## Current evidence (2026-12-05)
 
-- [x] Approved bounded Zig chat-read slice: three scoped GET routes, immediate org/team/project
-  channel provisioning, startup backfill, and the actor-scoped mark-read POST. The mark-read handler
-  preflights scope before waiting for SQLite's writer lock and rechecks scope inside the transaction.
-  Updated `c2-chat-read` passed 7/7 with 87 assertions on TypeScript and on the fresh primary Zig
-  binary, both in normal and randomized seed-3 order. The pinned Zig 0.17 ReleaseSafe server test
-  root passed 782/782 and the ReleaseSafe server build passed. The other three chat write routes
-  remain 501; full 201-route parity, sandbox, MCP and WebSocket semantics remain open. Fresh primary
-  binary SHA-256 is `b993488e3055699e53bc54d9e8d6a3a8abe158265f8b0da13640084bd7b89323`. Logs and
-  numeric exits: `/tmp/harness-solid-consent-integration-20261205/`.
+- [x] Approved bounded Zig chat slice: scoped reads, immediate org/team/project channel
+  provisioning, startup backfill, actor-scoped mark-read, private group creation, and idempotent
+  same-org direct messages. Group/DM checks preflight before writing and recheck in the transaction;
+  constraint errors are mapped before rollback. `c2-chat-read` passed 7/7 with 87 assertions on
+  TypeScript and Zig in normal and randomized seed-3 order. `c2-chat-conversations` passed 3/3 with
+  52 assertions on both runtimes in both orders. The shared fixture now waits for `/api/health` after
+  the listening line so first-run enrollment writes finish before lock tests begin. Full TypeScript
+  conformance passed 124/124 with 1,800 expectations. Zig fmt, build check, Debug and ReleaseSafe
+  server test roots, and a fresh ReleaseSafe build passed. `POST /api/channels/:id/messages` remains
+  501; full 201-route parity, sandbox, MCP and WebSocket semantics remain open. Evidence and numeric
+  exits: `/tmp/harness-chat-conversation-integration-20261205/`. Fresh primary Zig binary SHA-256:
+  `efa8515c7209241df421a35936c00ab2e8d44b5afda123af0872f043b238b2a2`.
 - [x] Approved desktop browser-session API guard: JSON browser decision and passkey-options actions
   require the session id displayed to the user, and supplied session ids are checked for other
   Accept values. Focused desktop auth passed 14/14 with 161 expectations; contract freshness passed
@@ -22,11 +25,11 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
   17 consent cases. Physical authenticator behavior, Preact/provider-link consent, native callbacks,
   and full native account sign-in remain open. Logs and numeric exits:
   `/tmp/harness-solid-consent-integration-20261205/`.
-- [ ] Normal pre-push hook, commit/push, and CI for the new head remain pending. The clean primary
-  base `f4db1028133aae6fc5cb2b0c144bbdce5481e9c0` has general CI `47505492855` and native packages
-  CI `47505492854`, both green 7/7 with unsigned artifacts. New-head CI is separate evidence.
-  Full 201-route Zig parity remains open; three other chat write routes and WebSocket parity are
-  outside the mark-read checkpoint.
+- [ ] Normal pre-push hook, commit/push, and CI for the new head remain pending. The clean pushed
+  base is `1ed275e6e461417c865fe5af5c5ee8749c7d4816`; general CI `47516215727` failed only the
+  held-writer conformance fixture, now fixed locally, and native CI `47516215729` was last observed
+  running. The root will refresh CI after this push. Full 201-route Zig parity and WebSocket parity
+  remain open; the remaining message POST is outside this bounded chat slice.
 - [x] Reviewed Zig realtime fixture EINTR correction and safe failure diagnostics integrated. The
   interrupted completion wait retries `poll` inside the original two-second monotonic deadline; it
   accepts completion only with `POLLOUT` and zero `SO_ERROR`. Existing stress assertions and 25
@@ -153,9 +156,10 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 - [x] Bounded Zig board-read slice: project tasks, members and dependencies plus task detail; fresh project-scope check, repository tests, and shared HTTP scenario pass for TypeScript and Zig. Full Zig parity remains open.
 - [x] Zig board writes/effects/triage slice: task create, conditional edit, comments, committed heartbeat effects, and asynchronous estimates; reviewed SQLite timestamp and triage ordering regressions have deterministic coverage. ReleaseSafe tests and focused C2 scenarios pass on both TypeScript and Zig; full parity and sandbox remain open.
-- [x] Bounded Zig chat-read slice: three GET routes with scoped members, messages, cursor paging,
-  task visibility, startup backfill, immediate channel provisioning, and actor-scoped mark-read.
-  Three other chat write routes, full parity, sandbox, MCP, and WebSocket semantics remain open.
+- [x] Bounded Zig chat slice: scoped reads, cursor paging, task visibility, startup backfill,
+  immediate channel provisioning, actor-scoped mark-read, private group creation, and idempotent
+  same-org direct messages. Full parity, sandbox, MCP, WebSocket semantics, and message POST remain
+  open.
 - [ ] Zig owner: implement sandbox parity and tests without loosening guard policy.
 - [ ] Zig owner: implement board/chat foundation and MCP/WebSocket semantics required by the contract.
 - [ ] Zig owner: add shared conformance scenarios and prove TS passes while Zig's initial failure is meaningful.
