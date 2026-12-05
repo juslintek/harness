@@ -21,6 +21,7 @@ type Step =
       };
     }
   | { usageUpdate: number }
+  | { waitForFile: string }
   | { crash: true }
   | { hang: true };
 
@@ -93,12 +94,18 @@ async function ask(a: { command: string; kind?: string; options?: OptionSet }): 
   say(`permission ${result.outcome.outcome} ${result.outcome.optionId ?? ""}`.trim());
 }
 
-function fsOrUpdate(step: Step): boolean {
+async function fsOrUpdate(step: Step): Promise<boolean> {
   if ("say" in step) say(step.say);
   else if ("readFile" in step) fsStep("read", step.readFile);
   else if ("writeFile" in step) fsStep("write", step.writeFile);
   else if ("usageUpdate" in step) {
     update({ sessionUpdate: "usage_update", used: step.usageUpdate, size: 1000 });
+  } else if ("waitForFile" in step) {
+    const deadline = Date.now() + 30_000;
+    while (!(await Bun.file(step.waitForFile).exists())) {
+      if (Date.now() >= deadline) throw new Error("fake agent approval gate timed out");
+      await Bun.sleep(10);
+    }
   } else return false;
   return true;
 }
@@ -106,7 +113,7 @@ function fsOrUpdate(step: Step): boolean {
 async function prompt(): Promise<unknown> {
   let usage: Record<string, unknown> | null = null;
   for (const step of script) {
-    if (fsOrUpdate(step)) continue;
+    if (await fsOrUpdate(step)) continue;
     if ("ask" in step) await ask(step.ask);
     else if ("crash" in step) {
       process.stderr.write("fake agent crashing\n");

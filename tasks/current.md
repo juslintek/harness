@@ -1,5 +1,13 @@
 # Current goal checkpoint
 
+## Runs late-approval E2E checkpoint (2026-12-06)
+
+- The CI trace for general run `47570471773` (failed UI job `145831889431`, 173/174) showed the run POST succeeding and the run already present as Active while its real fake ACP agent was held before requesting approval. The later pending-approval GET had no identifiable component initiator in the trace. The exact race remains unproven; this adds deterministic lifecycle coverage, not a product-code fix.
+- The runs-list E2E removes an owned marker, starts the actual fake ACP process, returns to the mounted list, asserts Active and the original run ID, releases the marker, then retains the Waiting, ID, prompt, Review command link, and navigation assertions. `waitForFile` fails at 30 seconds. `afterEach` restores only the owned marker if an earlier assertion failed before release, without masking that failure.
+- Approved candidate helper/spec sources were hash-checked before copying. Focused browser case passed 1/1; full UI E2E passed 174/174; `cd ui && bun run check` passed including Biome, TypeScript, 32 UI tests/91 expectations, and Vite build. Full `code` `bun run check` passed 2,417 tests/10,589 expectations across 338 files, with lint, typecheck, Knip, dependency, duplicate, and size checks. Focused ACP/manager tests passed 43/43; fake-agent Biome and `git diff --check` passed. Logs and exact commands: `/tmp/harness-runs-group-integration-20261205/`.
+- Platform gates remain open: full 201-route Zig parity, `POST /api/channels/:id/messages` (501), native wake consumer, private filesystem publication, SRT and actual sandboxed agents, Windows GUI/package behavior, native callbacks, trusted signing, and phone approval. Native Linux GUI evidence and earlier CI remain bounded to their recorded environments.
+
+
 ## Scope and permissions
 
 Complete the platform work across Bun/web, Zig parity, native clients, packaging, and runtime proof.
