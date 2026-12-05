@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { staticResponse, uiDistResponse } from "./ui-dist";
+import { documentSecurityHeaders, staticResponse, uiDistResponse } from "./ui-dist";
 
 const dist = mkdtempSync(join(tmpdir(), "ui-dist-"));
 mkdirSync(join(dist, "assets"));
@@ -51,4 +51,35 @@ test("files in the dist win over the built-in PWA files, which fill in what the 
   );
   expect(await staticResponse(undefined, "GET", "/sw.js")).not.toBeNull();
   expect(await staticResponse(dist, "GET", "/api/health")).toBeNull();
+});
+
+test("document framing and referrer headers preserve existing CSP and leave assets unchanged", async () => {
+  writeFileSync(join(dist, "index.html"), "<p>hi</p>");
+  const html = await staticResponse(dist, "GET", "/_app");
+  expect(html?.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+  expect(html?.headers.get("x-frame-options")).toBe("DENY");
+  expect(html?.headers.get("referrer-policy")).toBe("no-referrer");
+  const guarded = new Response("<p>shell</p>", {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": "default-src 'self'; frame-ancestors https://old.test",
+      "x-frame-options": "SAMEORIGIN",
+    },
+  });
+  const merged = documentSecurityHeaders(guarded);
+  expect(merged.headers.get("content-security-policy")).toBe(
+    "default-src 'self'; frame-ancestors 'none'",
+  );
+  expect(
+    (await staticResponse(dist, "GET", "/assets/app.js"))?.headers.get("x-frame-options"),
+  ).toBeNull();
+  expect(
+    (await staticResponse(dist, "GET", "/icon.svg"))?.headers.get("x-frame-options"),
+  ).toBeNull();
+  const fallback = documentSecurityHeaders(
+    new Response(Bun.file(join(import.meta.dir, "../web/index.html"))),
+  );
+  expect(fallback.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+  expect(fallback.headers.get("x-frame-options")).toBe("DENY");
+  expect(fallback.headers.get("referrer-policy")).toBe("no-referrer");
 });

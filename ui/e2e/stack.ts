@@ -10,6 +10,7 @@ const LISTENING = /^harness listening on http:\/\/127\.0\.0\.1:(\d+)\/$/m;
 
 export interface Stack {
   url: string;
+  uiMode: "embedded" | "solid";
   enrollmentCode: (email: string, name: string) => string;
   // Enrollment only makes ordinary users; the instance admin flag has no HTTP path, so it is set in
   // the server's own database.
@@ -59,12 +60,14 @@ function boundPort(child: ChildProcess): Promise<number> {
 // will use. Port 0 lets the OS pick; the WebAuthn origin derives from the bound port.
 export async function startStack(): Promise<Stack> {
   const home = mkdtempSync(join(tmpdir(), "harness-ui-e2e-"));
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     HARNESS_HOME: home,
     HARNESS_PORT: "0",
-    HARNESS_UI_DIST: join(UI_DIR, "dist"),
   };
+  const uiMode = process.env.HARNESS_E2E_UI === "embedded" ? "embedded" : "solid";
+  if (uiMode === "embedded") delete env.HARNESS_UI_DIST;
+  else env.HARNESS_UI_DIST = join(UI_DIR, "dist");
   const server = spawn("bun", ["src/main.ts"], {
     cwd: CODE_DIR,
     env,
@@ -73,6 +76,20 @@ export async function startStack(): Promise<Stack> {
   let port: number;
   try {
     port = await boundPort(server);
+    const url = `http://localhost:${port}`;
+    const shell = await fetch(url);
+    const html = await shell.text();
+    const scriptPath = /<script[^>]+src="([^"]+)"/.exec(html)?.[1];
+    if (!shell.ok || !scriptPath) throw new Error("the server did not serve a UI bundle");
+    const bundle = await fetch(new URL(scriptPath, url));
+    const source = await bundle.text();
+    const servedEmbeddedBundle =
+      scriptPath.startsWith("/_bun/client/index-") &&
+      source.includes("Your signed-in account changed. Review this request before deciding.");
+    const servedSolidBundle =
+      scriptPath.startsWith("/assets/") && source.includes("Authorize desktop app");
+    if (!bundle.ok || !(uiMode === "embedded" ? servedEmbeddedBundle : servedSolidBundle))
+      throw new Error(`the server did not serve the expected ${uiMode} UI bundle`);
   } catch (err) {
     await stopChild(server);
     rmSync(home, { recursive: true, force: true });
@@ -80,6 +97,7 @@ export async function startStack(): Promise<Stack> {
   }
   return {
     url: `http://localhost:${port}`,
+    uiMode,
     enrollmentCode: (email, name) => {
       const link = execFileSync("bun", ["scripts/enroll.ts", "--email", email, "--name", name], {
         cwd: CODE_DIR,

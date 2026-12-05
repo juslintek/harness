@@ -267,6 +267,90 @@
   },
   {
     "method": "POST",
+    "path": "/api/auth/desktop/redeem",
+    "policy": {
+      "admin": false,
+      "loopback": false,
+      "orgAdmin": false,
+      "origin": true,
+      "public": true,
+      "rateLimited": true,
+      "session": false,
+      "stepUp": false
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/desktop/requests",
+    "policy": {
+      "admin": false,
+      "loopback": false,
+      "orgAdmin": false,
+      "origin": true,
+      "public": true,
+      "rateLimited": true,
+      "session": false,
+      "stepUp": false
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/desktop/requests/:id",
+    "policy": {
+      "admin": false,
+      "loopback": false,
+      "orgAdmin": false,
+      "origin": false,
+      "public": true,
+      "rateLimited": true,
+      "session": false,
+      "stepUp": false
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/desktop/requests/:id/approve",
+    "policy": {
+      "admin": false,
+      "loopback": false,
+      "orgAdmin": false,
+      "origin": true,
+      "public": false,
+      "rateLimited": true,
+      "session": true,
+      "stepUp": false
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/desktop/requests/:id/deny",
+    "policy": {
+      "admin": false,
+      "loopback": false,
+      "orgAdmin": false,
+      "origin": true,
+      "public": false,
+      "rateLimited": true,
+      "session": true,
+      "stepUp": false
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/desktop/requests/:id/passkey-options",
+    "policy": {
+      "admin": false,
+      "loopback": false,
+      "orgAdmin": false,
+      "origin": true,
+      "public": false,
+      "rateLimited": true,
+      "session": true,
+      "stepUp": false
+    }
+  },
+  {
+    "method": "POST",
     "path": "/api/auth/email/request",
     "policy": {
       "admin": false,

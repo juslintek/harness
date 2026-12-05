@@ -1,13 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createApp } from "../../http";
 import { sessionHeaders } from "../../test-support/app-kit";
 import type { OidcFake } from "../../test-support/oidc-fake";
+import { createInput } from "./desktop-test-kit";
 import { takePending } from "./oidc";
 import { makeOidcKit } from "./oidc-kit";
 
 const kit = makeOidcKit();
 const { fake, db, home, call, get, begin, finish, refusedLogin, sessionCookie } = kit;
+
+afterEach(() => setSystemTime());
 
 describe("oidc login", () => {
   test("the matching user gets a session cookie, the client secret is sent", async () => {
@@ -69,7 +73,10 @@ describe("oidc state handling", () => {
   test("a replayed callback is refused", async () => {
     const b = await begin();
     expect((await finish(b)).status).toBe(302);
-    expect((await finish(b)).status).toBe(401);
+    const replay = await finish(b);
+    expect(replay.status).toBe(401);
+    expect(replay.headers.get("cache-control")).toBe("no-store");
+    expect(replay.headers.get("referrer-policy")).toBe("no-referrer");
   });
 
   test("the state of another start is refused", async () => {
@@ -86,7 +93,88 @@ describe("oidc state handling", () => {
 
   test("a pending login expires after ten minutes", async () => {
     const b = await begin();
-    expect(takePending(b.state, Date.now() + 11 * 60_000)).toBeNull();
+    expect(takePending(b.state, kit.origin, Date.now() + 11 * 60_000)).toBeNull();
+  });
+
+  test("a wrong RP origin does not consume OIDC state", async () => {
+    const b = await begin();
+    expect(takePending(b.state, "http://127.0.0.1:4100")).toBeNull();
+    expect((await finish(b)).status).toBe(302);
+  });
+
+  test("a callback on another RP origin leaves the rightful state cookie usable", async () => {
+    const begun = await begin();
+    const otherOrigin = "http://localhost:4101";
+    const other = createApp({
+      db,
+      home,
+      port: 4101,
+      rp: { id: "localhost", name: "Harness", origin: otherOrigin },
+      instanceId: "i",
+      version: "1",
+      trustProxy: true,
+    });
+    const wrongOrigin = await other.request(
+      `/api/auth/oidc/callback${begun.callback.slice(begun.callback.indexOf("?"))}`,
+      {
+        headers: { host: "localhost:4101", cookie: begun.cookie },
+      },
+    );
+    expect(wrongOrigin.status).toBe(401);
+    expect(wrongOrigin.headers.get("set-cookie")).toBeNull();
+    expect((await finish(begun)).status).toBe(302);
+  });
+});
+
+async function createDesktopRequest(): Promise<string> {
+  const created = await call(
+    "POST",
+    "/api/auth/desktop/requests",
+    { host: kit.host, origin: kit.origin, "content-type": "application/json" },
+    JSON.stringify(createInput()),
+  );
+  return ((await created.json()) as { requestId: string }).requestId;
+}
+
+describe("oidc desktop resume", () => {
+  test("only the server-bound pending request resumes after verified login", async () => {
+    const requestId = await createDesktopRequest();
+    const begun = await begin(requestId);
+    const response = await get(`${begun.callback}&desktopRequestId=${"b".repeat(42)}A`, {
+      cookie: begun.cookie,
+    });
+    expect(response.headers.get("location")).toBe(`/#/desktop/authorize/${requestId}`);
+    expect(sessionCookie(response)).not.toBe("");
+  });
+
+  test("an expired desktop request falls back to root after OIDC login", async () => {
+    const requestId = await createDesktopRequest();
+    const begun = await begin(requestId);
+    setSystemTime(new Date(Date.now() + 301_000));
+    const response = await finish(begun);
+    expect(response.headers.get("location")).toBe("/");
+    expect(sessionCookie(response)).not.toBe("");
+  });
+});
+
+describe("oidc desktop resume input", () => {
+  test("duplicate and unavailable ids fall back to the ordinary root", async () => {
+    const invalid = `${"c".repeat(42)}A`;
+    expect((await finish(await begin(invalid))).headers.get("location")).toBe("/");
+    const duplicate = await get(
+      `/api/auth/oidc/${kit.providerId}/start?desktopRequestId=${invalid}&desktopRequestId=${invalid}`,
+    );
+    const state =
+      (duplicate.headers.get("set-cookie") ?? "").match(/harness_oidc=([^;]+)/)?.[1] ?? "";
+    const authorize = await fetch(duplicate.headers.get("location") ?? "", { redirect: "manual" });
+    const back = new URL(authorize.headers.get("location") ?? "");
+    const result = await get(
+      `/api/auth/oidc/callback?code=${back.searchParams.get("code")}&state=${state}`,
+      {
+        cookie: `harness_oidc=${state}`,
+      },
+    );
+    expect(result.headers.get("location")).toBe("/");
   });
 });
 

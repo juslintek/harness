@@ -11,6 +11,11 @@ public enum BackendState: Equatable, Sendable {
     case exited(String)
 }
 
+public enum EmailCodeDeliveryMode: Equatable, Sendable {
+    case email
+    case developmentConsole
+}
+
 private struct Failure: Error {
     let message: String
 }
@@ -20,13 +25,26 @@ public struct BackendLaunch: Sendable {
     public let executable: URL
     public let arguments: [String]
     public let directory: URL?
+    /// Added on top of the fixed child environment.
+    public let environment: [String: String]
+    public let emailCodeDeliveryMode: EmailCodeDeliveryMode
 
-    public static func zig(binary: URL) -> BackendLaunch {
-        BackendLaunch(executable: binary, arguments: ["serve"], directory: nil)
+    public init(executable: URL, arguments: [String], directory: URL?, environment: [String: String] = [:],
+                emailCodeDeliveryMode: EmailCodeDeliveryMode = .email) {
+        self.executable = executable
+        self.arguments = arguments
+        self.directory = directory
+        self.environment = environment
+        self.emailCodeDeliveryMode = emailCodeDeliveryMode
+    }
+
+    public static func zig(binary: URL, developmentConsoleCodes: Bool = false) -> BackendLaunch {
+        BackendLaunch(executable: binary, arguments: ["serve"], directory: nil,
+                      emailCodeDeliveryMode: developmentConsoleCodes ? .developmentConsole : .email)
     }
 
     /// The TypeScript server: `bun src/main.ts serve` inside the `code/` directory.
-    public static func bun(serverDir: URL) throws -> BackendLaunch {
+    public static func bun(serverDir: URL, developmentConsoleCodes: Bool) throws -> BackendLaunch {
         let fileManager = FileManager.default
         let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
         // A GUI launch has a short PATH, so the usual Homebrew locations are tried too.
@@ -42,7 +60,10 @@ public struct BackendLaunch: Sendable {
         guard fileManager.fileExists(atPath: serverDir.appendingPathComponent("node_modules").path) else {
             throw Failure(message: "\(serverDir.path) has no node_modules. Run `bun install` there.")
         }
-        return BackendLaunch(executable: bun, arguments: ["src/main.ts", "serve"], directory: serverDir)
+        let environment = developmentConsoleCodes ? ["NODE_ENV": "development"] : [:]
+        return BackendLaunch(executable: bun, arguments: ["src/main.ts", "serve"], directory: serverDir,
+                             environment: environment,
+                             emailCodeDeliveryMode: developmentConsoleCodes ? .developmentConsole : .email)
     }
 }
 
@@ -75,12 +96,17 @@ private final class LineBuffer: @unchecked Sendable {
 public final class BackendProcess {
     public static let maxLogLines = 2000
     public static let readyTimeout: TimeInterval = 10
-    public static let stopGrace: TimeInterval = 3
+    public static let stopGrace: TimeInterval = 8
+    public static let forceStopGrace: TimeInterval = 2
 
     public private(set) var state: BackendState = .stopped
     public private(set) var log: [String] = []
     public private(set) var health: Health?
     public private(set) var pid: Int32?
+    public private(set) var shutdownWarning: String?
+    public private(set) var emailCodeDeliveryMode: EmailCodeDeliveryMode = .email
+    public private(set) var emailCodeDeliveryFailureCount = 0
+    public private(set) var emailCodeDeliveryFailureMessage: String?
     public let home: URL
 
     @ObservationIgnored private let launchOverride: BackendLaunch?
@@ -88,8 +114,11 @@ public final class BackendProcess {
     @ObservationIgnored private var listeningPort: Int?
     @ObservationIgnored private var stopping = false
 
+    /// HOME does not move the default data directory (it comes from the account database), so a scratch
+    /// directory has to be asked for with HARNESS_HOME.
     public init(home: URL? = nil, launch: BackendLaunch? = nil) {
-        self.home = home ?? FileManager.default
+        let fromEnv = ProcessInfo.processInfo.environment["HARNESS_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+        self.home = home ?? fromEnv.map { URL(fileURLWithPath: $0) } ?? FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Harness")
         self.launchOverride = launch
@@ -104,12 +133,13 @@ public final class BackendProcess {
         stopping = false
         do {
             let launch = try resolveLaunch()
+            emailCodeDeliveryMode = launch.emailCodeDeliveryMode
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
             let child = Process()
             child.executableURL = launch.executable
             child.arguments = launch.arguments
             child.currentDirectoryURL = launch.directory
-            child.environment = childEnvironment()
+            child.environment = childEnvironment(launch.environment)
             child.standardInput = FileHandle.nullDevice
             let out = Pipe()
             let err = Pipe()
@@ -132,18 +162,50 @@ public final class BackendProcess {
     }
 
     /// Blocks for at most `stopGrace` seconds, so it is safe to call from applicationWillTerminate.
-    public func stop() {
+    @discardableResult
+    public func stop() -> Bool {
         stopping = true
-        defer { state = .stopped }
-        guard let child = process else { return }
+        shutdownWarning = nil
+        guard let child = process else {
+            state = .stopped
+            stopping = false
+            return true
+        }
         if child.isRunning { child.terminate() }
         wait(for: child, seconds: Self.stopGrace)
         if child.isRunning {
-            kill(child.processIdentifier, SIGKILL)
-            wait(for: child, seconds: Self.stopGrace)
+            recordShutdownWarning("backend did not stop gracefully within \(Int(Self.stopGrace)) seconds; sending SIGKILL")
+            if kill(child.processIdentifier, SIGKILL) != 0 && errno != ESRCH {
+                recordShutdownWarning("could not send SIGKILL to backend (errno \(errno))")
+                state = .failed(shutdownWarning ?? "backend shutdown failed")
+                stopping = false
+                return false
+            }
+            wait(for: child, seconds: Self.forceStopGrace)
+        }
+        guard !child.isRunning else {
+            recordShutdownWarning("backend remained alive after SIGKILL")
+            state = .failed(shutdownWarning ?? "backend shutdown failed")
+            stopping = false
+            return false
+        }
+        if child.terminationReason == .uncaughtSignal && child.terminationStatus != SIGKILL {
+            recordShutdownWarning("backend exited on signal \(child.terminationStatus) during shutdown")
+        } else if child.terminationStatus != 0 && shutdownWarning == nil {
+            recordShutdownWarning("backend exited with status \(child.terminationStatus) during shutdown")
         }
         process = nil
         pid = nil
+        listeningPort = nil
+        health = nil
+        state = .stopped
+        stopping = false
+        return true
+    }
+
+    private func recordShutdownWarning(_ warning: String) {
+        shutdownWarning = warning
+        append([warning])
     }
 
     private func wait(for child: Process, seconds: TimeInterval) {
@@ -156,7 +218,7 @@ public final class BackendProcess {
         let fileManager = FileManager.default
         let environment = ProcessInfo.processInfo.environment
         if let serverDir = environment["HARNESS_SERVER_DIR"], !serverDir.isEmpty {
-            return try .bun(serverDir: URL(fileURLWithPath: serverDir))
+            return try .bun(serverDir: URL(fileURLWithPath: serverDir), developmentConsoleCodes: true)
         }
         let fromEnv = environment["HARNESS_BIN"].flatMap { $0.isEmpty ? nil : $0 }
         let bundled = Bundle.main.resourceURL?.appendingPathComponent("harness").path
@@ -170,16 +232,17 @@ public final class BackendProcess {
             """)
     }
 
-    private func childEnvironment() -> [String: String] {
+    private func childEnvironment(_ extra: [String: String]) -> [String: String] {
         let parent = ProcessInfo.processInfo.environment
         // Built from scratch so HARNESS_RUN_TOKEN, SANDBOX_RUNTIME and any secrets in the parent never reach the child.
         return [
             "PATH": parent["PATH"] ?? "/usr/bin:/bin",
             "HOME": parent["HOME"] ?? NSHomeDirectory(),
+        ].merging(extra) { _, new in new }.merging([
             "HARNESS_HOST": "127.0.0.1",
             "HARNESS_PORT": "0",
             "HARNESS_HOME": home.path,
-        ]
+        ]) { _, new in new }
     }
 
     private func attach(_ pipe: Pipe) {
@@ -203,7 +266,17 @@ public final class BackendProcess {
                 listeningPort = Int(line[range.upperBound...].prefix(while: \.isNumber))
             }
         }
-        log.append(contentsOf: lines)
+        for line in lines where line == "email code delivery failed" {
+            emailCodeDeliveryFailureCount += 1
+            emailCodeDeliveryFailureMessage = "Email code delivery failed. Configure SMTP and retry. For first administrator setup, use harness enroll."
+        }
+        let visibleLines = lines.map { line in
+            if emailCodeDeliveryMode != .developmentConsole, line.hasPrefix("email code for ") {
+                return "email sign-in code hidden outside development console mode"
+            }
+            return line
+        }
+        log.append(contentsOf: visibleLines)
         if log.count > Self.maxLogLines { log.removeFirst(log.count - Self.maxLogLines) }
     }
 

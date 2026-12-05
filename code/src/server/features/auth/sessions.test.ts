@@ -68,6 +68,14 @@ test("recovery and enroll sessions start with step-up, email ones never do", () 
   expect(sessionFromToken(db, token)?.stepUpAt).toBeNull();
 });
 
+test("desktop login can explicitly clear recovery freshness without changing the default", () => {
+  const { db, userId } = setup();
+  const standard = createSession(db, userId, "recovery", null);
+  const desktop = createSession(db, userId, "recovery", null, { stepUpAt: null });
+  expect(sessionFromToken(db, standard.token)?.stepUpAt).not.toBeNull();
+  expect(sessionFromToken(db, desktop.token)?.stepUpAt).toBeNull();
+});
+
 test("revoked or expired session token returns null", () => {
   const { db, userId } = setup();
   const revoked = createSession(db, userId, "passkey", null);

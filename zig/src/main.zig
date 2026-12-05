@@ -97,6 +97,7 @@ test {
     _ = @import("orgs/routes.zig");
     _ = @import("board/repo.zig");
     _ = @import("chat/repo.zig");
+    _ = @import("heartbeat/repo.zig");
     _ = @import("guard/lexer.zig");
     _ = @import("guard/l1.zig");
     _ = @import("guard/eval.zig");
@@ -107,9 +108,14 @@ test {
     _ = @import("guard/check.zig");
     _ = @import("heartbeat/triggers.zig");
     _ = @import("laya/client.zig");
+    _ = @import("laya/task.zig");
+    _ = @import("laya/wake.zig");
+    _ = @import("router/service_test.zig");
+    _ = @import("tracking/estimates.zig");
     _ = @import("mcp/server.zig");
     _ = @import("agents/specs.zig");
     _ = @import("runtimes/process.zig");
+    _ = @import("runtimes/checkout_owners.zig");
     _ = @import("usage/tail.zig");
     _ = @import("usage/boot.zig");
 }

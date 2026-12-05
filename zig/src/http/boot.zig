@@ -23,12 +23,14 @@ const hub_mod = @import("../realtime/hub.zig");
 const runtime_manager = @import("../runtimes/manager.zig");
 const runtime_routes = @import("../runtimes/routes.zig");
 const runtime_types = @import("../runtimes/types.zig");
+const task_triage = @import("../router/service.zig");
 const logs_api = @import("../logs/api.zig");
 const usage_summary = @import("../usage/summary.zig");
 const usage_quota = @import("../usage/quota.zig");
 const ws = @import("ws.zig");
 const usage_boot = @import("../usage/boot.zig");
 const approvals = @import("../guard/approvals.zig");
+const chat_channels = @import("../chat/channels.zig");
 
 const RuntimeLinks = struct {
     gpa: std.mem.Allocator,
@@ -104,6 +106,7 @@ pub const Home = struct {
         self.db = try sqlite.Db.open(gpa, db_path);
         errdefer self.db.close();
         self.schema_version = try migrate.run(self.db, &migrate.embedded);
+        try chat_channels.backfill(self.db, io, gpa);
 
         const instance_id = try health.ensureInstance(gpa, io, self.db);
         defer gpa.free(instance_id);
@@ -118,6 +121,7 @@ pub const Home = struct {
     pub fn close(self: *Home) void {
         const io = self.app.io;
         self.app.withLock({}, uninstall);
+        self.app.deinit();
         self.db.close();
         self.home_lock.release();
         self.dir.close(io);
@@ -169,6 +173,9 @@ pub fn serveHome(
     var sweeps: std.Io.Group = .init;
     defer sweeps.cancel(io);
     try sweeps.concurrent(io, approvals.sweepLoop, .{&home.app});
+    const triage = try task_triage.Service.init(gpa, io, &home.app, if (options.env) |env| env.get("OLLAYA_URL") else null);
+    defer triage.deinit();
+    wired.triage = triage;
     var link_context: RuntimeLinks = .{ .gpa = gpa, .io = io, .app = &home.app, .hub = wired.hub.? };
     var owned_manager: ?runtime_manager.Manager = null;
     if (options.manager) |external| {
@@ -187,6 +194,10 @@ pub fn serveHome(
     var serve_error: ?anyerror = null;
     server.run(gpa, io, &home.app, home.health, wired, out) catch |err| {
         serve_error = err;
+    };
+    triage.stopAndDrain() catch |err| {
+        std.log.err("task triage worker did not join; exiting before freeing its resources: {t}", .{err});
+        std.process.exit(1);
     };
     if (owned_manager) |*manager| {
         manager.shutdown(5000) catch |err| {

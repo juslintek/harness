@@ -138,14 +138,37 @@ test("start funnel with confirmPublic runs tailscale funnel --bg, stop disables 
 });
 
 test("status timeout kills an unresponsive Tailscale process before cleanup", async () => {
-  const { tunnel, calls } = setup({
+  const { tunnel, calls, home } = setup({
     env: { FAKE_TAILSCALE_HANG_STATUS: "1" },
     statusTimeoutMs: 25,
   });
-  expect((await tunnel.start("tailscale-serve")).ok).toBe(true);
-  expect(await tunnel.stop()).toMatchObject({ ok: false, status: 409 });
-  expect(calls()).toBe("tailscale serve --bg 4100\ntailscale serve status --json\n");
-  expect(tunnel.running()).toBe("tailscale-serve");
+  const spawnSpy = spyOn(Bun, "spawn");
+  const tailscaleBin = join(FAKE_BIN, "tailscale");
+  const callsLog = join(home, "calls.log");
+  try {
+    expect((await tunnel.start("tailscale-serve")).ok).toBe(true);
+    expect(await tunnel.stop()).toMatchObject({ ok: false, status: 409 });
+    expect(calls()).toBe("tailscale serve --bg 4100\n");
+    expect(tunnel.running()).toBe("tailscale-serve");
+
+    const trackedSpawns = spawnSpy.mock.calls.flatMap(([argv, options], index) =>
+      argv[0] === tailscaleBin && options?.env?.FAKE_BIN_LOG === callsLog ? [{ argv, index }] : [],
+    );
+    expect(trackedSpawns.map(({ argv }) => argv)).toEqual([
+      [tailscaleBin, "serve", "--bg", "4100"],
+      [tailscaleBin, "serve", "status", "--json"],
+    ]);
+    const statusResult = spawnSpy.mock.results[trackedSpawns.at(-1)?.index ?? -1];
+    if (trackedSpawns.at(-1)?.index === undefined || statusResult?.type !== "return") {
+      throw new Error("Tailscale status spawn did not return a child process");
+    }
+    expect(spawnSpy.mock.calls[trackedSpawns.at(-1)?.index ?? -1]?.[1]?.timeout).toBe(25);
+    expect(spawnSpy.mock.calls[trackedSpawns.at(-1)?.index ?? -1]?.[1]?.killSignal).toBe("SIGKILL");
+    expect(await statusResult.value.exited).not.toBe(0);
+    expect(statusResult.value.signalCode).toBe("SIGKILL");
+  } finally {
+    spawnSpy.mockRestore();
+  }
 });
 
 test("a failing tailscale start is reported and leaves nothing marked running", async () => {

@@ -2,6 +2,101 @@
 //! the Zig port has to accept and refuse exactly the same inputs. See working-docs/zig-plan.md 2.6.
 const std = @import("std");
 
+fn escapedCodeUnit(text: []const u8, slash: usize) ?u16 {
+    if (slash + 6 > text.len or text[slash] != '\\' or text[slash + 1] != 'u') return null;
+    return std.fmt.parseInt(u16, text[slash + 2 .. slash + 6], 16) catch null;
+}
+
+pub fn normalizeJsonSurrogates(arena: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error![]const u8 {
+    var in_string = false;
+    var i: usize = 0;
+    var first_lone: ?usize = null;
+    while (i < text.len) {
+        if (!in_string) {
+            if (text[i] == '"') in_string = true;
+            i += 1;
+            continue;
+        }
+        if (text[i] == '"') {
+            in_string = false;
+            i += 1;
+            continue;
+        }
+        if (text[i] != '\\') {
+            i += 1;
+            continue;
+        }
+        if (escapedCodeUnit(text, i)) |unit| {
+            if (unit >= 0xd800 and unit <= 0xdbff) {
+                const next = escapedCodeUnit(text, i + 6);
+                if (next == null or next.? < 0xdc00 or next.? > 0xdfff) {
+                    first_lone = i;
+                    break;
+                }
+                i += 12;
+            } else if (unit >= 0xdc00 and unit <= 0xdfff) {
+                first_lone = i;
+                break;
+            } else {
+                i += 6;
+            }
+            continue;
+        }
+        i += @min(2, text.len - i);
+    }
+    const start = first_lone orelse return text;
+
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, text[0..start]);
+    in_string = true;
+    i = start;
+    while (i < text.len) {
+        if (in_string) if (escapedCodeUnit(text, i)) |unit| {
+            if ((unit >= 0xd800 and unit <= 0xdbff) or (unit >= 0xdc00 and unit <= 0xdfff)) {
+                const next = escapedCodeUnit(text, i + 6);
+                if (unit >= 0xd800 and unit <= 0xdbff and next != null and next.? >= 0xdc00 and next.? <= 0xdfff) {
+                    try out.appendSlice(arena, text[i .. i + 12]);
+                    i += 12;
+                } else {
+                    try out.appendSlice(arena, "\\uFFFD");
+                    i += 6;
+                }
+                continue;
+            }
+            try out.appendSlice(arena, text[i .. i + 6]);
+            i += 6;
+            continue;
+        };
+        const ch = text[i];
+        try out.append(arena, ch);
+        if (in_string and ch == '\\') {
+            if (i + 1 < text.len) {
+                i += 1;
+                try out.append(arena, text[i]);
+            }
+        } else if (ch == '"') {
+            in_string = !in_string;
+        }
+        i += 1;
+    }
+    return out.items;
+}
+
+test "parity: JSON surrogate normalization follows JSON.parse string escaping" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "{\"title\":\"a\\ud800b\"}", "{\"title\":\"a\\uFFFDb\"}" },
+        .{ "{\"title\":\"a\\udc00b\"}", "{\"title\":\"a\\uFFFDb\"}" },
+        .{ "{\"title\":\"\\ud83e\\uddea\"}", "{\"title\":\"\\ud83e\\uddea\"}" },
+        .{ "{\"title\":\"\\\\ud800\"}", "{\"title\":\"\\\\ud800\"}" },
+        .{ "{\"title\":\"\\ud800\\u12z4\"}", "{\"title\":\"\\uFFFD\\u12z4\"}" },
+    };
+    for (cases) |case| try std.testing.expectEqualStrings(case[1], try normalizeJsonSurrogates(arena.allocator(), case[0]));
+    const unchanged = "{\"title\":\"ordinary\"}";
+    try std.testing.expectEqual(@intFromPtr(unchanged.ptr), @intFromPtr((try normalizeJsonSurrogates(arena.allocator(), unchanged)).ptr));
+}
+
 /// The length zod 4.6 enforces for string `.min(n)` and `.max(n)`: Unicode code points, so one
 /// emoji counts 1 (zod `checks.js`, `util.codePointLength`). Invalid UTF-8 is an error: JSON.parse
 /// could never have produced it. Use this for every schema limit, never `utf16Len`.

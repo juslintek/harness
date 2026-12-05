@@ -13,6 +13,8 @@ interface PendingLogin {
   nonce: string;
   verifier: string;
   expiresAt: number;
+  rpOrigin: string;
+  desktopRequestId?: string;
 }
 
 // Lost on restart on purpose: a login that was in flight just starts again.
@@ -80,6 +82,8 @@ const s256 = (verifier: string): string =>
 export async function beginAuthorization(
   provider: OidcProvider,
   redirectUri: string,
+  rpOrigin: string,
+  desktopRequestId?: string,
   now: number = Date.now(),
 ): Promise<{ location: string; state: string } | null> {
   const doc = await discover(provider.issuer);
@@ -88,7 +92,12 @@ export async function beginAuthorization(
   if (pending.size >= MAX_PENDING) return null;
   const state = random();
   const entry = { providerId: provider.id, nonce: random(), verifier: random() };
-  pending.set(state, { ...entry, expiresAt: now + PENDING_TTL_MS });
+  pending.set(state, {
+    ...entry,
+    expiresAt: now + PENDING_TTL_MS,
+    rpOrigin,
+    ...(desktopRequestId ? { desktopRequestId } : {}),
+  });
   const url = new URL(doc.authorization_endpoint);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", provider.clientId);
@@ -102,10 +111,15 @@ export async function beginAuthorization(
 }
 
 // One use: the entry is gone whether or not the rest of the login succeeds.
-export function takePending(state: string, now: number = Date.now()): PendingLogin | null {
+export function takePending(
+  state: string,
+  rpOrigin: string,
+  now: number = Date.now(),
+): PendingLogin | null {
   const entry = pending.get(state);
+  if (!entry || entry.rpOrigin !== rpOrigin) return null;
   pending.delete(state);
-  return entry && entry.expiresAt > now ? entry : null;
+  return entry.expiresAt > now ? entry : null;
 }
 
 const tokenResponse = z.object({ id_token: z.string().min(1) });

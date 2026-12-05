@@ -1,6 +1,7 @@
 const std = @import("std");
 const lexer = @import("lexer.zig");
 const shell = @import("shell.zig");
+const test_alloc = @import("test_alloc.zig");
 
 const gpa = std.testing.allocator;
 
@@ -197,7 +198,8 @@ test "shell: allocation failure at every point leaks nothing" {
         "echo 'unterminated",
         "sudo -D /x ls",
     };
-    for (inputs) |src| try std.testing.checkAllAllocationFailures(gpa, parseOnce, .{src});
+    var counted: test_alloc.NoResize = .{ .inner = gpa };
+    for (inputs) |src| try std.testing.checkAllAllocationFailures(counted.allocator(), parseOnce, .{src});
 }
 
 const alphabet = [_][]const u8{

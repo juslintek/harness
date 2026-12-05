@@ -125,6 +125,16 @@ test.each(["tailscale-serve", "tailscale-funnel", "cloudflare"] as const)(
         })
       ).status,
     ).toBe(403);
+    const desktopPeerRejected = await kit.request(
+      new URL(kit.local).host,
+      "/api/auth/desktop/requests/example",
+      undefined,
+      { forwarded: "host=remote.example" },
+    );
+    expect(desktopPeerRejected.status).toBe(403);
+    expect(desktopPeerRejected.headers.get("cache-control")).toBe("no-store");
+    expect(desktopPeerRejected.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(desktopPeerRejected.headers.get("x-frame-options")).toBe("SAMEORIGIN");
     expect((await tunnel.stop()).ok).toBe(true);
     expect((await kit.request(hostname, "/.well-known/oauth-authorization-server")).status).toBe(
       403,

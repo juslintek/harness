@@ -26,18 +26,25 @@ export class ApiError extends Error {
 }
 
 export interface ApiInit {
-  method: "POST" | "PUT" | "PATCH" | "DELETE";
+  method?: "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
+  desktopSessionId?: string;
+  isCurrent?: () => boolean;
 }
 
 const send = (path: string, init: ApiInit | undefined): Promise<Response> =>
   fetch(path, {
+    headers: {
+      accept: "application/json",
+      ...(init?.desktopSessionId === undefined
+        ? {}
+        : { "x-harness-browser-session": init.desktopSessionId }),
+      ...(init?.body === undefined ? {} : { "content-type": "application/json" }),
+    },
     ...(init
       ? {
           method: init.method,
-          ...(init.body === undefined
-            ? {}
-            : { headers: { "content-type": "application/json" }, body: JSON.stringify(init.body) }),
+          ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
         }
       : {}),
     credentials: "same-origin",
@@ -81,7 +88,12 @@ export async function api<T>(path: string, schema: z.ZodType<T>, init?: ApiInit)
     } catch (err) {
       // A cancelled prompt or a refused assertion ("step-up failed", also a 401) keeps the session;
       // any other 401 from the ceremony means the session is gone.
-      if (err instanceof ApiError && err.status === 401 && err.message !== STEP_UP_FAILED) {
+      if (
+        err instanceof ApiError &&
+        err.status === 401 &&
+        err.message !== STEP_UP_FAILED &&
+        init?.isCurrent?.() !== false
+      ) {
         sessionLost();
       }
       throw err;
@@ -89,7 +101,12 @@ export async function api<T>(path: string, schema: z.ZodType<T>, init?: ApiInit)
     res = await send(path, init);
     body = await res.json().catch(() => null);
   }
-  if (res.status === 401) sessionLost();
+  const desktopAssertionRefused =
+    res.status === 401 &&
+    errorOf(body) === "step_up_failed" &&
+    /^\/api\/auth\/desktop\/requests\/[A-Za-z0-9_-]{43}\/approve$/.test(path);
+  if (res.status === 401 && !desktopAssertionRefused && init?.isCurrent?.() !== false)
+    sessionLost();
   if (!res.ok)
     throw new ApiError(
       res.status,

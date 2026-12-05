@@ -29,8 +29,10 @@ import {
   worktreeOf,
 } from "./runs-repo";
 import { dropScratchCheckout } from "./scratch-checkout";
-import { type Live, stopAll, storeAccount } from "./shutdown";
+import { type Live, isShuttingDown as shutdownStarted, stopAll, storeAccount } from "./shutdown";
 import { NotAGitRepo } from "./worktree";
+
+export const isShuttingDown: (db: Database) => boolean = shutdownStarted;
 
 export interface StartInput {
   agentId: string;
@@ -52,20 +54,13 @@ const live = new Map<string, Live>();
 const waits = new Map<string, Promise<RunRow>>();
 const listeners = new Set<(runId: string, e: NewEvent) => void>();
 
-// Per db handle so an in-process test that shuts one harness down does not stop the next one.
-const shuttingDown = new WeakSet<Database>();
-
-export function isShuttingDown(db: Database): boolean {
-  return shuttingDown.has(db);
-}
-
 export function isHalted(db: Database): boolean {
   return getFlag(db, "halted") === "1";
 }
 
 export function killRun(db: Database, runId: string, reason = "killed_by_user"): boolean {
   const run = live.get(runId);
-  if (!run) return false;
+  if (!run || run.db !== db) return false;
   run.killReason ??= reason;
   run.abort.abort();
   expireRunApprovals(db, runId);
@@ -74,15 +69,14 @@ export function killRun(db: Database, runId: string, reason = "killed_by_user"):
 
 export function setHalted(db: Database, halted: boolean): void {
   setFlag(db, "halted", halted ? "1" : "0");
-  if (halted) for (const id of [...live.keys()]) killRun(db, id, "halted");
+  if (halted) for (const [id, run] of live) if (run.db === db) killRun(db, id, "halted");
 }
 
 export function shutdownRuns(db: Database, graceMs = 5000): Promise<void> {
-  shuttingDown.add(db);
   const finish = (id: string, run: Live): void => {
-    finalize(db, id, run.agent, "killed", run.killReason ?? "harness_shutdown");
+    finalize(run.db, id, run.agent, "killed", run.killReason ?? "harness_shutdown");
   };
-  return stopAll(live, waits, finish, graceMs);
+  return stopAll(live, waits, db, finish, graceMs);
 }
 
 export function onRunEvent(listener: (runId: string, e: NewEvent) => void): () => void {
@@ -267,6 +261,7 @@ export async function startRun(
     accountId: input.account?.id,
   });
   const run: Live = {
+    db,
     abort: new AbortController(),
     killReason: null,
     denied: false,

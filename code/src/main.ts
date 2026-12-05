@@ -5,6 +5,7 @@ import { loadConfig } from "./server/config";
 import { ensureInstance, lockHome, migrate, openDb } from "./server/db/db";
 import { migrations } from "./server/db/migrations";
 import { firstRunEnrollment } from "./server/features/auth/api";
+import { startDesktopAuthorizationPruning } from "./server/features/auth/desktop-routes";
 import { wireBoard } from "./server/features/board/api";
 import { startBridges } from "./server/features/bridge/api";
 import { startBudgets } from "./server/features/budgets/api";
@@ -43,7 +44,7 @@ import { createOriginApp } from "./server/origin-app";
 import { isCompiledBinary, resolveUiDist } from "./server/packaged";
 import { closeRealtimeSockets, type WsData, websocket, wireRealtime } from "./server/realtime";
 import { drainStops } from "./server/shutdown";
-import { staticResponse } from "./server/ui-dist";
+import { documentSecurityHeaders, staticResponse } from "./server/ui-dist";
 import { version } from "./server/version";
 import indexHtml from "./web/index.html";
 
@@ -137,6 +138,7 @@ function wireServices(
   const hiring = wireHiring(db, { runDeps, home: bound.home });
   const stopMemory = startMemory(db, { home: bound.home });
   const stopLoops = [
+    startDesktopAuthorizationPruning(db),
     ...[startRouter, startBudgets, startTracking].map((start) => start(db)),
     startHiring(db, hiring.deps),
     hiring.stop,
@@ -186,7 +188,7 @@ async function startServer(): Promise<void> {
       if (asset) return asset;
       const entry = pathname === "/";
       if (entry && req.headers.get("host") !== `127.0.0.1:${srv.port}`) {
-        return fetch(new URL("/_app", srv.url));
+        return documentSecurityHeaders(await fetch(new URL("/_app", srv.url)));
       }
       return app.fetch(req, { server: srv });
     },

@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,12 +7,15 @@ import { join } from "node:path";
 setDefaultTimeout(30_000);
 
 const script = join(import.meta.dir, "../../../../scripts/guard-hook.ts");
+const hookHome = mkdtempSync(join(tmpdir(), "harness-hook-home-"));
 const baseEnv: Record<string, string> = {
   PATH: process.env.PATH ?? "",
   HARNESS_SCOPE_ROOT: "/work/tree",
   HARNESS_DEFAULT_BRANCH: "main",
-  HOME: "/home/u",
+  HOME: hookHome,
 };
+
+afterAll(() => rmSync(hookHome, { recursive: true, force: true }));
 
 async function hook(
   stdin: string,
@@ -61,7 +64,7 @@ test("reading a credential path is denied", async () => {
   const res = await hook(
     JSON.stringify({
       tool_name: "Read",
-      tool_input: { file_path: "/home/u/.ssh/id_rsa" },
+      tool_input: { file_path: join(hookHome, ".ssh", "id_rsa") },
       cwd: "/work/tree",
     }),
   );

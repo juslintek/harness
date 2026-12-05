@@ -125,6 +125,16 @@ test("foreign Host is 403 everywhere, including health and the auth endpoints", 
   }
 });
 
+test("desktop Host rejection keeps the response policy", async () => {
+  const res = await app.request("/api/auth/desktop/requests/example", {
+    headers: { host: "evil.test" },
+  });
+  expect(res.status).toBe(403);
+  expect(res.headers.get("cache-control")).toBe("no-store");
+  expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(res.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+});
+
 test("GET / on the loopback IP redirects to the configured origin", async () => {
   const res = await send("/", {}, LOOPBACK);
   expect(res.status).toBe(302);

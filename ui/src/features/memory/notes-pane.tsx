@@ -200,13 +200,29 @@ export function NotesPane(props: {
               detail={props.detail}
               onClose={() => setCreating(false)}
               onCreated={(id) => {
+                void list.reload();
+                void facets.reload();
                 setCreating(false);
                 location.hash = notesHash(slug(), id);
               }}
             />
           </Show>
           <Show when={!creating() && props.selectedId} keyed>
-            {(id) => <NoteView detail={props.detail} id={id} topic={props.topic} />}
+            {(id) => (
+              <NoteView
+                detail={props.detail}
+                id={id}
+                topic={props.topic}
+                onDeleted={() => {
+                  void list.reload();
+                  void facets.reload();
+                }}
+                onSaved={() => {
+                  void list.reload();
+                  void facets.reload();
+                }}
+              />
+            )}
           </Show>
           <Show when={!creating() && !props.selectedId && !empty()}>
             <div class="memory-select-hint">

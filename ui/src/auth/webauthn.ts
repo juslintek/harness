@@ -39,14 +39,17 @@ function assertSupported(): void {
     typeof PublicKeyCredential.parseCreationOptionsFromJSON !== "function" ||
     typeof PublicKeyCredential.parseRequestOptionsFromJSON !== "function"
   ) {
-    throw new Error("This browser cannot use passkeys here. Update it or use an email code.");
+    throw new Error("This browser cannot use passkeys. Update the browser.");
   }
 }
 
-export async function authenticate(options: RequestChallenge): Promise<unknown> {
+export async function authenticate(
+  options: RequestChallenge,
+  signal?: AbortSignal,
+): Promise<unknown> {
   assertSupported();
   const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
-  const credential = await navigator.credentials.get({ publicKey });
+  const credential = await navigator.credentials.get({ publicKey, ...(signal ? { signal } : {}) });
   if (!(credential instanceof PublicKeyCredential)) throw new Error("No passkey was returned.");
   return credential.toJSON();
 }

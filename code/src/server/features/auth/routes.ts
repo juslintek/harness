@@ -29,6 +29,7 @@ import {
   useRecoveryCode,
   verifyEmailCode,
 } from "./api";
+import { pendingDesktopDescription } from "./desktop-repo";
 import { setSessionCookie } from "./middleware";
 import { mobilePublicRoutes } from "./mobile-routes";
 import { oidcPublicRoutes } from "./oidc-routes";
@@ -181,10 +182,12 @@ export function publicAuthRoutes(deps: AuthDeps): Hono {
     db: deps.db,
     home: deps.home,
     origin: deps.rp.origin,
-    login: (c, userId) =>
-      openSession(c, deps, userId, "email")
-        ? c.redirect("/")
-        : c.json({ error: "unauthorized" }, 401),
+    login: (c, userId, desktopRequestId) => {
+      if (!openSession(c, deps, userId, "email")) return c.json({ error: "unauthorized" }, 401);
+      const resume =
+        desktopRequestId && pendingDesktopDescription(deps.db, deps.rp.origin, desktopRequestId);
+      return c.redirect(resume ? `/#/desktop/authorize/${desktopRequestId}` : "/");
+    },
   });
   return app;
 }

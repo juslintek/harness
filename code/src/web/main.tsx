@@ -1,9 +1,10 @@
 import { render } from "preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { AgentsPage } from "./features/agents/agents-page";
 import { ApprovalPage } from "./features/approvals/approval-page";
 import { PendingApprovals } from "./features/approvals/approvals";
 import { AccountPage } from "./features/auth/account-page";
+import { DesktopAuthorization } from "./features/auth/desktop-authorization";
 import { EnrollPage } from "./features/auth/enroll-page";
 import { LoginPage } from "./features/auth/login-page";
 import { canDecideApprovals, me, refreshMe } from "./features/auth/me";
@@ -25,7 +26,7 @@ import { RunsPage } from "./features/runs/runs-page";
 import { SearchPage } from "./features/search/search-page";
 import { UpdatesPage } from "./features/selfupdate/selfupdate-page";
 import { Header } from "./header";
-import { routeParts } from "./route";
+import { rawRouteHash, routeParts } from "./route";
 
 function OrgRoute({ parts }: { parts: string[] }): preact.JSX.Element {
   const slug = parts[1] ?? "";
@@ -86,19 +87,48 @@ function Page(): preact.JSX.Element {
 
 function App(): preact.JSX.Element {
   const parts = routeParts();
+  const rawHash = rawRouteHash();
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const desktopRoute = /^#\/desktop\/authorize(?:\/|$)/.test(rawHash);
   const loggedIn = me.value !== null;
   useEffect(() => {
-    if (!me.value && parts[0] !== "login" && parts[0] !== "enroll") {
-      refreshMe().catch((err: unknown) => console.error("cannot load the account", err));
+    let live = true;
+    const shouldLoad = !me.value && parts[0] !== "login" && parts[0] !== "enroll";
+    setLoadError(null);
+    if (shouldLoad) {
+      refreshMe({ isCurrent: () => live && location.hash === rawHash && me.value === null }).catch(
+        (err: unknown) => {
+          if (live && location.hash === rawHash && me.value === null)
+            setLoadError(err instanceof Error ? err.message : String(err));
+        },
+      );
     }
-  }, [parts[0]]);
+    return () => {
+      live = false;
+    };
+  }, [rawHash, loadAttempt]);
   let body: preact.JSX.Element;
   if (parts[0] === "login") body = <LoginPage />;
   else if (parts[0] === "enroll" && parts[1]) body = <EnrollPage code={parts[1]} key={parts[1]} />;
-  else body = loggedIn ? <Page /> : <p class="muted">Loading…</p>;
+  else if (desktopRoute && loggedIn)
+    body = <DesktopAuthorization requestId={parts[2] ?? ""} key={rawHash} />;
+  else if (loggedIn) body = <Page />;
+  else if (loadError)
+    body = (
+      <div class="auth-page">
+        <p class="error" role="alert">
+          Cannot load your account: {loadError}
+        </p>
+        <button type="button" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
+          Retry
+        </button>
+      </div>
+    );
+  else body = <p class="muted">Loading…</p>;
   return (
     <>
-      <Header />
+      {!desktopRoute && <Header />}
       <main>{body}</main>
     </>
   );

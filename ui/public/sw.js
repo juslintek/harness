@@ -1,5 +1,5 @@
 // A different name from the Preact shell's cache, so switching frontends on one origin installs and precaches fresh.
-const CACHE = "harness-shell-solid-v1";
+const CACHE = "harness-shell-solid-v2";
 const LIVE = ["/api/", "/ws", "/mcp"];
 
 // The cache keys (path plus query) to drop once a new shell is complete: everything except "/" and
