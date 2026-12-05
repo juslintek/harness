@@ -6,9 +6,10 @@ const sqlite = @import("../db/sqlite.zig");
 const migrate = @import("../db/migrate.zig");
 const ids = @import("../ids.zig");
 const parity = @import("../parity.zig");
+const parse = @import("parse.zig");
 
 const Allocator = std.mem.Allocator;
-pub const Error = codes.Error || orgs.Error || error{ BadGroupName, MemberNotInOrg, DmNeedsTwoMembers, MembersDifferentOrgs };
+pub const Error = codes.Error || orgs.Error || error{ BadGroupName, MemberNotInOrg, DmNeedsTwoMembers, MembersDifferentOrgs, BadMessageBody, ChannelNotFound, NoWriteAccess, BadThreadRoot, ReplyToReply, NotInTransaction };
 
 pub const Kind = enum { org, team, project, group, dm };
 pub const ChannelView = struct {
@@ -362,6 +363,80 @@ fn hydrate(db: sqlite.Db, arena: Allocator, raw: []const RawMessage, reader_id: 
     return messages.items;
 }
 
+fn oneMessage(db: sqlite.Db, arena: Allocator, id: []const u8) Error!?RawMessage {
+    const stmt = try codes.prepared(db, "SELECT m.id, m.channel_id, m.thread_root_id, m.author_id, m.body, m.created_at, m.edited_at, (SELECT COUNT(*) FROM messages r WHERE r.thread_root_id = m.id) FROM messages m WHERE m.id = ?", &.{.{ .text = id }});
+    defer stmt.finalize();
+    if (!try stmt.step()) return null;
+    return try readMessage(stmt, arena);
+}
+
+pub fn getMessage(db: sqlite.Db, arena: Allocator, id: []const u8, reader_id: []const u8) Error!?MessageView {
+    const raw = try oneMessage(db, arena, id) orelse return null;
+    const messages = try hydrate(db, arena, &.{raw}, reader_id);
+    return messages[0];
+}
+
+pub const PostMessage = struct { channel_id: []const u8, author_id: []const u8, body: []const u8, thread_root_id: ?[]const u8 = null };
+
+pub fn validateMessageBody(body: []const u8) Error!void {
+    const length = parity.codePoints(body) catch return error.BadMessageBody;
+    if (length == 0 or length > 8000) return error.BadMessageBody;
+}
+
+pub fn validatePost(db: sqlite.Db, arena: Allocator, input: PostMessage) Error!ChannelView {
+    try validateMessageBody(input.body);
+    const channel = try getChannel(db, arena, input.channel_id) orelse return error.ChannelNotFound;
+    if (try channelAccess(db, arena, input.author_id, channel.id) != .write) return error.NoWriteAccess;
+    if (input.thread_root_id) |root_id| {
+        const root = try oneMessage(db, arena, root_id) orelse return error.BadThreadRoot;
+        if (!std.mem.eql(u8, root.channel_id, channel.id)) return error.BadThreadRoot;
+        if (root.thread_id != null) return error.ReplyToReply;
+    }
+    return channel;
+}
+
+fn resolveMentions(db: sqlite.Db, arena: Allocator, channel_id: []const u8, handles: []const []const u8) Error![]const []const u8 {
+    if (handles.len == 0) return &.{};
+    const members = try channelMembers(db, arena, channel_id) orelse return error.NotFound;
+    var resolved: std.ArrayList([]const u8) = .empty;
+    for (handles) |handle| {
+        var match: ?[]const u8 = null;
+        var count: usize = 0;
+        for (members) |member| if (std.mem.eql(u8, member.handle, handle)) {
+            count += 1;
+            match = member.id;
+        };
+        if (count == 1) try resolved.append(arena, match.?);
+    }
+    return resolved.items;
+}
+
+fn resolveTasks(db: sqlite.Db, arena: Allocator, channel: ChannelView, numbers: []const i64) Error![]const []const u8 {
+    if (numbers.len == 0 or !try codes.exists(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'", &.{})) return &.{};
+    var task_ids: std.ArrayList([]const u8) = .empty;
+    const lookup = try codes.prepared(db, "SELECT id FROM tasks WHERE org_id = ? AND (? IS NULL OR project_id = ?) AND number = ?", &.{ .{ .text = channel.orgId }, codes.Param.opt(channel.projectId), codes.Param.opt(channel.projectId), .{ .int = 0 } });
+    defer lookup.finalize();
+    for (numbers) |number| {
+        try lookup.bindInt(4, number);
+        while (try lookup.step()) try task_ids.append(arena, try str(lookup, arena, 0));
+        try lookup.reset();
+    }
+    return task_ids.items;
+}
+
+pub fn postMessageInTx(db: sqlite.Db, io: std.Io, arena: Allocator, input: PostMessage) Error!MessageView {
+    if (!db.inTransaction()) return error.NotInTransaction;
+    const channel = try validatePost(db, arena, input);
+    const parsed = try parse.parseMessage(arena, input.body);
+    const mentions = try resolveMentions(db, arena, channel.id, parsed.handles);
+    const task_ids = try resolveTasks(db, arena, channel, parsed.task_numbers);
+    const id = ids.uuidV7(io);
+    try codes.execute(db, "INSERT INTO messages (id, channel_id, thread_root_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)", &.{ .{ .text = &id }, .{ .text = channel.id }, codes.Param.opt(input.thread_root_id), .{ .text = input.author_id }, .{ .text = input.body }, .{ .int = ids.nowMs(io) } });
+    for (mentions) |member_id| try codes.execute(db, "INSERT INTO message_mentions (message_id, member_id) VALUES (?, ?)", &.{ .{ .text = &id }, .{ .text = member_id } });
+    for (task_ids) |task_id| try codes.execute(db, "INSERT INTO message_tasks (message_id, task_id) VALUES (?, ?)", &.{ .{ .text = &id }, .{ .text = task_id } });
+    return (try getMessage(db, arena, &id, input.author_id)) orelse error.CorruptRow;
+}
+
 pub fn queryMessages(db: sqlite.Db, arena: Allocator, channel_id: []const u8, reader_id: []const u8, query: MessageQuery) Error![]MessageView {
     const cursor = query.before orelse 9007199254740991;
     const cursor_id = query.before_id orelse "";
@@ -445,7 +520,105 @@ test "chat repo: conversation writes are atomic and direct messages keep the fir
     try testing.expectEqualStrings("😀:\u{e000}", (try key.text(0)).?);
 }
 
+test "chat repo: message posts validate, link eligible members and tasks, hydrate threads, and roll back associations" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(testing.io, &path_buf);
+    const path = try std.fmt.allocPrint(testing.allocator, "{s}/chat.db", .{path_buf[0..dir_len]});
+    defer testing.allocator.free(path);
+    const db = try sqlite.Db.open(testing.allocator, path);
+    defer db.close();
+    _ = try migrate.run(db, &migrate.embedded);
+    try db.exec("INSERT INTO orgs (id, slug, name, created_at) VALUES ('org', 'org', 'Org', 1), ('grantee', 'grantee', 'Grantee', 2), ('outside', 'outside', 'Outside', 3); INSERT INTO members (id, org_id, kind, user_id, handle, display_name, role, created_at) VALUES ('author', 'org', 'human', 'same_user', 'author', 'Author', 'member', 1), ('alpha', 'org', 'human', 'alpha', 'alpha', 'Alpha', 'member', 1), ('own_dup', 'org', 'human', 'own_dup', 'dup', 'Own duplicate', 'viewer', 1), ('grant_reader', 'grantee', 'human', 'grant_reader', 'reader', 'Grant reader', 'viewer', 1), ('grant_dup', 'grantee', 'human', 'grant_dup', 'dup', 'Grant duplicate', 'member', 1), ('outsider', 'outside', 'human', 'same_user', 'outsider', 'Outsider', 'member', 1); UPDATE members SET paused = 1 WHERE id = 'grant_reader'; INSERT INTO projects (id, org_id, key, name, created_at) VALUES ('p', 'org', 'P', 'Project P', 1), ('p2', 'org', 'P2', 'Project P2', 2), ('gp', 'grantee', 'GP', 'Grantee project', 3); INSERT INTO grants (id, project_id, org_id, permission, granted_by, created_at) VALUES ('grant', 'p', 'grantee', 'read', 'author', 1); INSERT INTO channels (id, org_id, kind, name, project_id, created_at) VALUES ('channel', 'org', 'project', 'Project channel', 'p', 1), ('foreign', 'org', 'org', 'Other channel', NULL, 1); INSERT INTO tasks (id, org_id, project_id, number, title, status, rank, created_by, created_at, updated_at) VALUES ('task_p', 'org', 'p', 1, 'Task P', 'todo', 1, 'author', 1, 1), ('task_p2', 'org', 'p2', 2, 'Task P2', 'todo', 2, 'author', 1, 1), ('task_grantee', 'grantee', 'gp', 1, 'Grantee task', 'todo', 3, 'grant_reader', 1, 1)");
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Counts = struct {
+        messages: i64,
+        mentions: i64,
+        tasks: i64,
+        fn read(count_db: sqlite.Db) !@This() {
+            const stmt = try count_db.prepare("SELECT (SELECT COUNT(*) FROM messages), (SELECT COUNT(*) FROM message_mentions), (SELECT COUNT(*) FROM message_tasks)");
+            defer stmt.finalize();
+            if (!try stmt.step()) return error.Step;
+            return .{ .messages = stmt.int(0), .mentions = stmt.int(1), .tasks = stmt.int(2) };
+        }
+    };
+    const Context = struct {
+        arena: Allocator,
+        io: std.Io,
+        channel_id: []const u8,
+        body: []const u8,
+        thread_root_id: ?[]const u8 = null,
+        author_id: []const u8 = "author",
+        fn post(ctx: @This(), transaction_db: sqlite.Db) Error!MessageView {
+            return postMessageInTx(transaction_db, ctx.io, ctx.arena, .{ .channel_id = ctx.channel_id, .author_id = ctx.author_id, .body = ctx.body, .thread_root_id = ctx.thread_root_id });
+        }
+        fn postWithDeferredFailure(ctx: @This(), transaction_db: sqlite.Db) Error!MessageView {
+            const message = try post(ctx, transaction_db);
+            try transaction_db.exec("INSERT INTO commit_fixture_child (parent_id) VALUES ('missing')");
+            return message;
+        }
+    };
+
+    const root = try db.transaction(Context{ .arena = arena, .io = testing.io, .channel_id = "channel", .body = "@reader @dup #1 #2" }, Context.post);
+    try testing.expectEqual(@as(i64, 0), root.replyCount);
+    try testing.expectEqual(@as(usize, 1), root.mentions.len);
+    try testing.expectEqualStrings("grant_reader", root.mentions[0]);
+    try testing.expectEqual(@as(usize, 1), root.taskIds.len);
+    try testing.expectEqualStrings("task_p", root.taskIds[0]);
+    try testing.expectEqual(@as(i64, 1), root.tasks[0].number);
+    try testing.expectEqualStrings("p", root.tasks[0].projectId);
+    const hidden = (try getMessage(db, arena, root.id, "outsider")).?;
+    try testing.expectEqualStrings(root.id, hidden.id);
+    try testing.expectEqualStrings(root.authorId.?, hidden.authorId.?);
+    try testing.expectEqual(@as(usize, 0), hidden.taskIds.len);
+    try testing.expectEqual(@as(usize, 1), hidden.mentions.len);
+    try testing.expectEqualStrings("grant_reader", hidden.mentions[0]);
+
+    const writer_db = try sqlite.Db.open(testing.allocator, path);
+    defer writer_db.close();
+    try writer_db.begin();
+    try testing.expectError(error.NoWriteAccess, validatePost(db, arena, .{ .channel_id = "channel", .author_id = "grant_reader", .body = "bad" }));
+    try writer_db.rollback();
+
+    const reply = try db.transaction(Context{ .arena = arena, .io = testing.io, .channel_id = "channel", .body = "reply", .thread_root_id = root.id }, Context.post);
+    try testing.expectEqualStrings(root.id, reply.threadRootId.?);
+    try testing.expectEqual(@as(i64, 1), (try getMessage(db, arena, root.id, "author")).?.replyCount);
+    try testing.expectError(error.BadThreadRoot, db.transaction(Context{ .arena = arena, .io = testing.io, .channel_id = "channel", .body = "bad", .thread_root_id = "missing" }, Context.post));
+    try testing.expectError(error.BadThreadRoot, db.transaction(Context{ .arena = arena, .io = testing.io, .channel_id = "foreign", .body = "bad", .thread_root_id = root.id }, Context.post));
+    try testing.expectError(error.ReplyToReply, db.transaction(Context{ .arena = arena, .io = testing.io, .channel_id = "channel", .body = "bad", .thread_root_id = reply.id }, Context.post));
+    try testing.expectError(error.NoWriteAccess, db.transaction(Context{ .arena = arena, .io = testing.io, .channel_id = "channel", .body = "bad", .author_id = "grant_reader" }, Context.post));
+    try testing.expectError(error.NotInTransaction, postMessageInTx(db, testing.io, arena, .{ .channel_id = "channel", .author_id = "author", .body = "bad" }));
+
+    try db.exec("CREATE TRIGGER fail_second_chat_mention BEFORE INSERT ON message_mentions WHEN NEW.member_id = 'grant_reader' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+    const before_association_failure = try Counts.read(db);
+    try testing.expectError(error.Constraint, db.transaction(Context{ .arena = arena, .io = testing.io, .channel_id = "channel", .body = "rollback @alpha @reader" }, Context.post));
+    try testing.expectEqualDeep(before_association_failure, try Counts.read(db));
+
+    try db.exec("CREATE TABLE commit_fixture_parent (id TEXT PRIMARY KEY) STRICT; CREATE TABLE commit_fixture_child (parent_id TEXT REFERENCES commit_fixture_parent(id) DEFERRABLE INITIALLY DEFERRED) STRICT");
+    const before_commit_failure = try Counts.read(db);
+    try testing.expectError(error.Constraint, db.transaction(Context{ .arena = arena, .io = testing.io, .channel_id = "channel", .body = "commit failure @alpha #1" }, Context.postWithDeferredFailure));
+    try testing.expectEqualDeep(before_commit_failure, try Counts.read(db));
+
+    try validateMessageBody("🙂");
+    const exact_limit = try arena.alloc(u8, 8000);
+    @memset(exact_limit, 'a');
+    try validateMessageBody(exact_limit);
+    try testing.expectError(error.BadMessageBody, validateMessageBody(""));
+    const too_long = try arena.alloc(u8, 8001 * 4);
+    var cursor: usize = 0;
+    for (0..8001) |_| {
+        @memcpy(too_long[cursor .. cursor + 4], "🙂");
+        cursor += 4;
+    }
+    try testing.expectError(error.BadMessageBody, validateMessageBody(too_long));
+}
+
 test {
+    _ = @import("parse.zig");
     _ = @import("channels.zig");
     _ = @import("routes.zig");
 }
