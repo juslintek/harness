@@ -2,7 +2,39 @@
 
 Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must end with evidence or an explicit blocker, owner, and next action. Do not call an item complete from a source diff alone.
 
-## Current integration checkpoint (checkout ownership store, pre-push, 2026-12-05)
+## Latest integration checkpoint (journal and native board, pre-push, 2026-12-05)
+
+- [x] Start clean at `81078f650628772b754dfd526978abaa7a5ba44b`, equal to the remote feature head.
+  Parent general CI `47536526210` and native packages CI `47536526225` passed all seven jobs on that
+  SHA; native artifacts are unsigned. The older general run was cancelled when a later head
+  superseded it, due to CI concurrency, not a proven test timeout. PR #12 remains a draft.
+- [x] Integrate the reviewed checkout-publication journal transitions and three SQLite tests in
+  `zig/src/runtimes/checkout_owners.zig`. This is DB storage only and adds no publisher, checkout,
+  sandbox, launch, heartbeat, or route claim. Pinned Zig 0.17.0 formatting passed; full ReleaseSafe
+  tests passed 803/803 across 16/16 steps and a fresh ReleaseSafe build passed 8/8. The candidate
+  named run passed 7/7 and repository run 37/37. Evidence and numeric exits:
+  `/tmp/harness-journal-board-integration-20261205/zig/` and `/tmp/zig-checkout-journal-proof/`.
+- [x] Integrate the reviewed `BoardView.ShowNoSelection` fix and a first-create native regression
+  boundary. The test removes the seeded selection, settles a real board read, observes fixture HTTP
+  201, then releases the held real task-list response and checks the exact successful status and
+  enabled create control. Full Desktop.Check passed; the same full check with the original
+  BoardView failed at the intended assertion. Logs and numeric exits:
+  `/tmp/harness-journal-board-integration-20261205/desktop/`.
+- [x] Record native Chat access proof only: private-group membership removal produced a real GET
+  404 and the 30-second fallback cleared scoped state while the org socket remained active;
+  org-membership removal cleared the old view and correctly scoped the replacement picker. No
+  Chat source was copied. Findings 3 (paging) and 6 (pickers) remain open, as do the message POST
+  (`501`), native wake consumer, full 201-route parity, trusted signing, and phone approval. Evidence:
+  `/tmp/native-chat-access-remaining-proof/passover.md`.
+- [ ] Create the two reviewed commits, run the normal hook, and make one push. Then record the new
+  SHA, remote equality, new CI handles, and draft PR #12 status in both checkpoint notes and
+  `/tmp/harness-resume.md`.
+- [ ] The final full Desktop.Check run passed. An earlier run intermittently failed the existing
+  hashless editor capability assertion near `WorkspaceCheck.cs:342`, before the new create test;
+  root owns diagnosis; preserve it rather than marking it resolved. Raw log:
+  `/tmp/harness-journal-board-integration-20261205/desktop/initial-fullcheck-failure.log`.
+
+## Earlier integration checkpoint (checkout ownership store, 2026-12-05)
 
 - [x] Start clean at `de7cf945e1b066d79cca3c85c0bbf3299bd76957`, equal to the remote feature head.
   Native packages run `47533637578` passed all seven jobs with unsigned artifacts. General run

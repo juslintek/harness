@@ -7,7 +7,40 @@ Commit and push verified changes to `feat/platform-completion-20261204` and draf
 merge `main`, tag, publish, purchase identities, access signing credentials, or deploy production.
 Keep unverified acceptance items open.
 
-## Current integration (checkout ownership store, pre-push, 2026-12-05)
+## Latest integration checkpoint (journal and native board, 2026-12-05)
+
+- The clean integration base was `81078f650628772b754dfd526978abaa7a5ba44b`, equal to
+  `origin/feat/platform-completion-20261204`. Parent general CI `47536526210` and native packages
+  CI `47536526225` both passed all seven jobs on that exact head; the native artifacts are unsigned.
+  The earlier general run was cancelled when a later head superseded it; that cancellation was
+  concurrency behavior, not an observed test timeout. PR #12 remains a draft.
+- The reviewed SQLite checkout-publication journal transitions and three tests are integrated in
+  `zig/src/runtimes/checkout_owners.zig`. This remains DB storage only: no Git or filesystem
+  publisher, checkout, sandbox, launch, heartbeat, or route claim was added. The pinned Zig 0.17.0
+  formatter passed; full ReleaseSafe tests passed 803/803 across 16/16 steps and a fresh ReleaseSafe
+  build passed 8/8. Source, compiler, commands, logs, and numeric exits are under
+  `/tmp/harness-journal-board-integration-20261205/zig/`; the candidate's named and repository
+  parity runs are under `/tmp/zig-checkout-journal-proof/` (7/7 named tests and 37/37 total).
+- The reviewed `BoardView.ShowNoSelection` fix is integrated with a focused first-create boundary
+  in `WorkspaceCheck.cs`. The test deselects the seeded task, settles a real board read, waits for
+  the fixture's HTTP 201 receipt, and holds/releases the ensuing real task-list response. Restoring
+  the original `BoardView.cs` made the full check fail at the intended status assertion; the fixed
+  source passed the full Desktop.Check suite. Build and raw logs/exits are under
+  `/tmp/harness-journal-board-integration-20261205/desktop/`.
+- Two native Chat access findings have green proof: removed private-group membership returns a real
+  history GET 404 and the 30-second fallback clears group/history/thread/member/draft state while a
+  real org socket remains active; removed org membership clears the old view and scopes the
+  replacement picker. Findings 3 (paging) and 6 (pickers) remain open. No Chat source was copied;
+  `POST /api/channels/:id/messages` remains 501 and there is no native wake consumer. Proof and
+  boundaries are in `/tmp/native-chat-access-remaining-proof/passover.md`.
+- A prior full Desktop.Check attempt failed at the existing hashless task-editor assertion near
+  `WorkspaceCheck.cs:342`, before the new create boundary. The final complete run passed; the
+  intermittent assertion is preserved in `initial-fullcheck-failure.log` for root follow-up and was
+  not changed as part of this integration.
+- Two commits and one normal push are the remaining delivery steps. New-head CI, remote equality,
+  and draft PR #12 must be checked after the push.
+
+## Earlier integration snapshots (2026-12-05)
 
 - The clean starting head was `de7cf945e1b066d79cca3c85c0bbf3299bd76957`, matching
   `origin/feat/platform-completion-20261204`. Earlier in this session the chat and wake helper

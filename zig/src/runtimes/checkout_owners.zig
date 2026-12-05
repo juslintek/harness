@@ -1,6 +1,7 @@
 const std = @import("std");
 const sqlite = @import("../db/sqlite.zig");
 const migrate = @import("../db/migrate.zig");
+const parity = @import("../parity.zig");
 
 pub const ObjectFormat = enum { sha1, sha256 };
 pub const State = enum { preparing, ready, publishing, conflict };
@@ -236,6 +237,74 @@ pub fn markReady(db: sqlite.Db, arena: std.mem.Allocator, observed: Owner, now: 
     return db.transaction(ctx, readyTransaction);
 }
 
+const StagePublicationContext = struct { arena: std.mem.Allocator, observed: Owner, expected_oid: []const u8, new_oid: []const u8, now: i64 };
+fn stagePublicationTransaction(ctx: StagePublicationContext, db: sqlite.Db) Error!Owner {
+    const owner = try requireObserved(db, ctx.arena, ctx.observed);
+    try validateOid(ctx.expected_oid, owner.objectFormat);
+    try validateOid(ctx.new_oid, owner.objectFormat);
+    if (owner.state == .ready and std.mem.eql(u8, owner.publishedOid, ctx.new_oid)) return owner;
+    if (owner.state == .publishing and std.mem.eql(u8, owner.pendingExpectedOid orelse "", ctx.expected_oid) and std.mem.eql(u8, owner.pendingNewOid orelse "", ctx.new_oid)) return owner;
+    if (owner.state != .ready or !std.mem.eql(u8, owner.publishedOid, ctx.expected_oid)) return error.Conflict;
+
+    const update = try db.prepare("UPDATE private_git_owners SET state = 'publishing', pending_expected_oid = ?, pending_new_oid = ?, revision = revision + 1, publication_generation = revision + 1, updated_at = ? WHERE owner_id = ?");
+    defer update.finalize();
+    try update.bindText(1, ctx.expected_oid);
+    try update.bindText(2, ctx.new_oid);
+    try update.bindInt(3, ctx.now);
+    try update.bindText(4, owner.ownerId);
+    _ = try update.step();
+    return try require(db, ctx.arena, owner.ownerId);
+}
+
+pub fn stagePublication(db: sqlite.Db, arena: std.mem.Allocator, observed: Owner, expected_oid: []const u8, new_oid: []const u8, now: i64) Error!Owner {
+    try validateId(observed.ownerId);
+    const ctx: StagePublicationContext = .{ .arena = arena, .observed = observed, .expected_oid = expected_oid, .new_oid = new_oid, .now = now };
+    return db.transaction(ctx, stagePublicationTransaction);
+}
+
+const FinishPublicationContext = struct { arena: std.mem.Allocator, observed: Owner, generation: ?i64, now: i64 };
+fn finishPublicationTransaction(ctx: FinishPublicationContext, db: sqlite.Db) Error!Owner {
+    const generation = ctx.generation orelse return error.InvalidInput;
+    if (generation < 1 or generation > 9007199254740991) return error.InvalidInput;
+    const update = try db.prepare("UPDATE private_git_owners SET published_oid = pending_new_oid, state = 'ready', pending_expected_oid = NULL, pending_new_oid = NULL, revision = revision + 1, updated_at = ? WHERE owner_id = ? AND state = 'publishing' AND publication_generation = ? AND revision = ? RETURNING " ++ owner_columns);
+    defer update.finalize();
+    try update.bindInt(1, ctx.now);
+    try update.bindText(2, ctx.observed.ownerId);
+    try update.bindInt(3, generation);
+    try update.bindInt(4, ctx.observed.revision);
+    if (try update.step()) return try readOwner(update, ctx.arena);
+    const owner = try requireObserved(db, ctx.arena, ctx.observed);
+    if (owner.state == .ready and owner.publicationGeneration == generation) return owner;
+    return error.Conflict;
+}
+
+pub fn finishPublication(db: sqlite.Db, arena: std.mem.Allocator, observed: Owner, generation: ?i64, now: i64) Error!Owner {
+    try validateId(observed.ownerId);
+    if (generation == null or generation.? < 1 or generation.? > 9007199254740991) return error.InvalidInput;
+    const ctx: FinishPublicationContext = .{ .arena = arena, .observed = observed, .generation = generation, .now = now };
+    return db.transaction(ctx, finishPublicationTransaction);
+}
+
+const MarkConflictContext = struct { arena: std.mem.Allocator, observed: Owner, reason: []const u8, now: i64 };
+fn markConflictTransaction(ctx: MarkConflictContext, db: sqlite.Db) Error!Owner {
+    const update = try db.prepare("UPDATE private_git_owners SET state = 'conflict', conflict_reason = ?, revision = revision + 1, updated_at = ? WHERE owner_id = ? AND revision = ? AND (state != 'conflict' OR conflict_reason != ?) RETURNING " ++ owner_columns);
+    defer update.finalize();
+    try update.bindText(1, ctx.reason);
+    try update.bindInt(2, ctx.now);
+    try update.bindText(3, ctx.observed.ownerId);
+    try update.bindInt(4, ctx.observed.revision);
+    try update.bindText(5, ctx.reason);
+    if (try update.step()) return try readOwner(update, ctx.arena);
+    return try requireObserved(db, ctx.arena, ctx.observed);
+}
+
+pub fn markConflict(db: sqlite.Db, arena: std.mem.Allocator, observed: Owner, reason: []const u8, now: i64) Error!Owner {
+    try validateId(observed.ownerId);
+    if (parity.jsTrim(reason).len == 0) return error.InvalidInput;
+    const ctx: MarkConflictContext = .{ .arena = arena, .observed = observed, .reason = reason, .now = now };
+    return db.transaction(ctx, markConflictTransaction);
+}
+
 const owner_a = "018e1234-5678-7abc-8def-0123456789ab";
 const owner_b = "018e1234-5678-7abc-8def-0123456789ac";
 const run_a = "018e1234-5678-7abc-8def-0123456789ad";
@@ -353,4 +422,118 @@ test "checkout owners: ready transition increments revision and accepts only cur
     const current = try require(fixture.db, arena, owner_a);
     try std.testing.expectEqual(State.ready, current.state);
     try std.testing.expectEqual(@as(i64, 1), current.revision);
+}
+
+test "checkout owners: publication journal validates OIDs, generations and current retries" {
+    var fixture = try TestDb.init();
+    defer fixture.db.close();
+    var test_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer test_arena.deinit();
+    const arena = test_arena.allocator();
+    const initial = try fixture.owner(arena, owner_a);
+    const ready = try markReady(fixture.db, arena, initial, 20);
+    const next = "2222222222222222222222222222222222222222";
+    const alternate = "3333333333333333333333333333333333333333";
+    try std.testing.expectError(error.InvalidInput, stagePublication(fixture.db, arena, ready, "BAD", next, 21));
+    const pending = try stagePublication(fixture.db, arena, ready, base_oid, next, 21);
+    try std.testing.expectEqual(pending.revision, pending.publicationGeneration.?);
+    try std.testing.expectEqual(pending.revision, (try stagePublication(fixture.db, arena, pending, base_oid, next, 22)).revision);
+    try std.testing.expectError(error.Conflict, stagePublication(fixture.db, arena, pending, base_oid, alternate, 22));
+    try std.testing.expectError(error.InvalidInput, finishPublication(fixture.db, arena, pending, null, 23));
+    try std.testing.expectError(error.InvalidInput, finishPublication(fixture.db, arena, pending, 0, 23));
+    try std.testing.expectError(error.InvalidInput, finishPublication(fixture.db, arena, pending, 9007199254740992, 23));
+    try std.testing.expectError(error.Conflict, finishPublication(fixture.db, arena, pending, pending.revision + 1, 23));
+    const finished = try finishPublication(fixture.db, arena, pending, pending.publicationGeneration, 24);
+    try std.testing.expectEqualStrings(next, finished.publishedOid);
+    try std.testing.expectEqual(State.ready, finished.state);
+    try std.testing.expectEqual(pending.revision + 1, finished.revision);
+    try std.testing.expectEqual(pending.publicationGeneration, finished.publicationGeneration);
+    try std.testing.expectEqual(finished.revision, (try finishPublication(fixture.db, arena, finished, pending.publicationGeneration, 25)).revision);
+    try std.testing.expectEqual(finished.revision, (try stagePublication(fixture.db, arena, finished, base_oid, next, 26)).revision);
+    try std.testing.expectError(error.Conflict, finishPublication(fixture.db, arena, pending, pending.publicationGeneration, 27));
+
+    const sha256_id = run_a;
+    var sha256_oid: [64]u8 = undefined;
+    @memset(&sha256_oid, 'a');
+    const sha256 = try createOwner(fixture.db, arena, .{ .ownerId = sha256_id, .canonicalSourceRepo = "/repos/sha256", .sourceGitDir = "/repos/sha256/.git", .checkoutPath = "/work/sha256", .privateGitDir = "/private/sha256", .objectFormat = .sha256, .baseOid = &sha256_oid }, 30);
+    const sha256_ready = try markReady(fixture.db, arena, sha256, 31);
+    var sha256_next: [64]u8 = undefined;
+    @memset(&sha256_next, 'b');
+    try std.testing.expectError(error.InvalidInput, stagePublication(fixture.db, arena, sha256_ready, base_oid, &sha256_next, 32));
+    const sha256_pending = try stagePublication(fixture.db, arena, sha256_ready, &sha256_oid, &sha256_next, 33);
+    try std.testing.expectEqualStrings(&sha256_next, (try finishPublication(fixture.db, arena, sha256_pending, sha256_pending.publicationGeneration, 34)).publishedOid);
+}
+
+test "checkout owners: publication generations reject stale observations across SQLite connections" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path_len = try tmp.dir.realPath(std.testing.io, &path_buf);
+    const path = try std.fmt.allocPrint(std.testing.allocator, "{s}/harness.db", .{path_buf[0..path_len]});
+    defer std.testing.allocator.free(path);
+    var first_db = try sqlite.Db.open(std.testing.allocator, path);
+    defer first_db.close();
+    _ = try migrate.run(first_db, &migrate.embedded);
+    try first_db.exec("INSERT INTO runs (id, agent_id, repo, prompt, state, created_at) VALUES ('" ++ owner_a ++ "', 'test', '/source', 'p', 'queued', 1)");
+    var test_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer test_arena.deinit();
+    const arena = test_arena.allocator();
+    const created = try createOwner(first_db, arena, .{ .ownerId = owner_a, .canonicalSourceRepo = "/repos/source", .sourceGitDir = "/repos/source/.git", .checkoutPath = "/work/owner-a", .privateGitDir = "/private/owner-a", .objectFormat = .sha1, .baseOid = base_oid }, 10);
+    const ready = try markReady(first_db, arena, created, 11);
+    var second_db = try sqlite.Db.open(std.testing.allocator, path);
+    defer second_db.close();
+    const next = "2222222222222222222222222222222222222222";
+    const first = try stagePublication(second_db, arena, ready, base_oid, next, 12);
+    try std.testing.expectError(error.Conflict, markConflict(first_db, arena, ready, "stale source error", 13));
+    try std.testing.expectError(error.Conflict, stagePublication(first_db, arena, ready, base_oid, next, 13));
+    const published = try finishPublication(second_db, arena, first, first.publicationGeneration, 14);
+    const reverted = try stagePublication(second_db, arena, published, next, base_oid, 15);
+    const current = try finishPublication(second_db, arena, reverted, reverted.publicationGeneration, 16);
+    try std.testing.expectEqualStrings(ready.publishedOid, current.publishedOid);
+    try std.testing.expectEqual(ready.revision + 4, current.revision);
+    try std.testing.expectError(error.Conflict, stagePublication(first_db, arena, ready, base_oid, next, 17));
+    const repeated = try stagePublication(first_db, arena, current, base_oid, next, 18);
+    try std.testing.expect(repeated.publicationGeneration.? != first.publicationGeneration.?);
+    try std.testing.expectError(error.Conflict, finishPublication(first_db, arena, repeated, first.publicationGeneration, 19));
+    const repeated_finished = try finishPublication(first_db, arena, repeated, repeated.publicationGeneration, 20);
+    try std.testing.expectError(error.Conflict, finishPublication(first_db, arena, repeated_finished, first.publicationGeneration, 21));
+    try std.testing.expectError(error.Conflict, finishPublication(first_db, arena, first, first.publicationGeneration, 19));
+}
+
+test "checkout owners: conflicts preserve journal data and finish returns its own snapshot" {
+    var fixture = try TestDb.init();
+    defer fixture.db.close();
+    var test_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer test_arena.deinit();
+    const arena = test_arena.allocator();
+    const ready = try markReady(fixture.db, arena, try fixture.owner(arena, owner_a), 20);
+    const next = "2222222222222222222222222222222222222222";
+    const alternate = "3333333333333333333333333333333333333333";
+    const pending = try stagePublication(fixture.db, arena, ready, base_oid, next, 21);
+    try std.testing.expectError(error.InvalidInput, markConflict(fixture.db, arena, pending, "\u{00a0}\u{feff}", 22));
+    const conflict = try markConflict(fixture.db, arena, pending, "  source ref moved  ", 22);
+    try std.testing.expectEqualStrings("  source ref moved  ", conflict.conflictReason.?);
+    try std.testing.expectEqualStrings(pending.pendingExpectedOid.?, conflict.pendingExpectedOid.?);
+    try std.testing.expectEqualStrings(pending.pendingNewOid.?, conflict.pendingNewOid.?);
+    try std.testing.expectEqualStrings(pending.checkoutPath, conflict.checkoutPath);
+    try std.testing.expectEqualStrings(pending.privateGitDir, conflict.privateGitDir);
+    try std.testing.expectEqual(conflict.revision, (try markConflict(fixture.db, arena, conflict, "  source ref moved  ", 23)).revision);
+    try std.testing.expectError(error.Conflict, finishPublication(fixture.db, arena, conflict, pending.publicationGeneration, 24));
+
+    const trigger_owner = try markReady(fixture.db, arena, try fixture.owner(arena, owner_b), 24);
+    const trigger_pending = try stagePublication(fixture.db, arena, trigger_owner, base_oid, next, 25);
+    try fixture.db.exec("CREATE TEMP TRIGGER advance_after_publication AFTER UPDATE ON private_git_owners WHEN OLD.state = 'publishing' AND NEW.state = 'ready' AND NEW.published_oid = '" ++ next ++ "' BEGIN UPDATE private_git_owners SET state = 'publishing', pending_expected_oid = '" ++ next ++ "', pending_new_oid = '" ++ alternate ++ "', publication_generation = revision + 1, revision = revision + 1 WHERE owner_id = NEW.owner_id; UPDATE private_git_owners SET state = 'ready', published_oid = pending_new_oid, pending_expected_oid = NULL, pending_new_oid = NULL, revision = revision + 1 WHERE owner_id = NEW.owner_id; END");
+    const snapshot = try finishPublication(fixture.db, arena, trigger_pending, trigger_pending.publicationGeneration, 26);
+    try std.testing.expectEqualStrings(next, snapshot.publishedOid);
+    try std.testing.expectEqual(trigger_pending.revision + 1, snapshot.revision);
+    try std.testing.expectEqualStrings(alternate, (try require(fixture.db, arena, owner_b)).publishedOid);
+
+    try fixture.db.exec("DROP TRIGGER advance_after_publication");
+    try fixture.db.exec("UPDATE private_git_owners SET revision = 9007199254740991 WHERE owner_id = '" ++ owner_b ++ "'");
+    const before = try require(fixture.db, arena, owner_b);
+    try std.testing.expectError(error.Constraint, stagePublication(fixture.db, arena, before, alternate, next, 27));
+    const after = try require(fixture.db, arena, owner_b);
+    try std.testing.expectEqual(before.revision, after.revision);
+    try std.testing.expectEqual(before.state, after.state);
+    try std.testing.expectEqualStrings(before.publishedOid, after.publishedOid);
 }
