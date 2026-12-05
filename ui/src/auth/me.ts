@@ -4,11 +4,13 @@ import { api } from "../api";
 import { takeReturn } from "../return-hash";
 
 export interface Me {
+  session: { id: string };
   user: { id: string; email: string; name: string; instanceAdmin: boolean };
   orgs: { id: string; slug: string; name: string; role: string }[];
 }
 
 const meSchema: z.ZodType<Me> = z.object({
+  session: z.object({ id: z.string() }),
   user: z.object({
     id: z.string(),
     email: z.string(),
@@ -22,13 +24,31 @@ export const ignored: z.ZodType<unknown> = z.unknown();
 
 export const [me, setMe] = createSignal<Me | null>(null);
 
-export async function refreshMe(): Promise<void> {
-  setMe(await api("/api/auth/me", meSchema));
+export interface RefreshMeOptions {
+  isCurrent?: () => boolean;
+  publishIsCurrent?: (current: Me) => boolean;
+  requestIsCurrent?: () => boolean;
+  redirectUnauthorized?: boolean;
+}
+
+export async function refreshMe(options?: RefreshMeOptions): Promise<Me | null> {
+  const requestIsCurrent =
+    options?.redirectUnauthorized === false
+      ? () => false
+      : (options?.requestIsCurrent ?? options?.isCurrent);
+  const current = await api("/api/auth/me", meSchema, {
+    ...(requestIsCurrent === undefined ? {} : { isCurrent: requestIsCurrent }),
+  });
+  if (options?.isCurrent?.() === false || options?.publishIsCurrent?.(current) === false)
+    return null;
+  setMe(current);
+  return current;
 }
 
 // Only navigates: the app loads the account for any route but login and enroll, so a failed load
 // shows its own retry instead of leaving a used code on the form.
 export async function leaveLogin(): Promise<void> {
+  setMe(null);
   location.hash = takeReturn();
 }
 

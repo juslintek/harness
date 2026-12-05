@@ -1,10 +1,11 @@
-import { createEffect, createSignal, type JSX, Match, Switch } from "solid-js";
+import { createEffect, createSignal, type JSX, Match, onCleanup, onMount, Switch } from "solid-js";
 import { ApiError } from "./api";
 import { EnrollPage } from "./auth/enroll-page";
 import { LoginPage } from "./auth/login-page";
 import { me, refreshMe } from "./auth/me";
 import { StepUpDialog } from "./auth/step-up-dialog";
 import { AccountPage } from "./features/auth/account-page";
+import { DesktopAuthorization } from "./features/auth/desktop-authorization";
 import { BoardPage } from "./features/board/board-page";
 import { ChatPage } from "./features/chat/chat-page";
 import { DashboardPage } from "./features/dashboard/dashboard-page";
@@ -28,6 +29,12 @@ import { State } from "./ui/molecules";
 import { AppShell } from "./ui/organisms";
 
 export function App(): JSX.Element {
+  const [rawHash, setRawHash] = createSignal(location.hash);
+  const updateRawHash = (): void => {
+    setRawHash(location.hash);
+  };
+  onMount(() => window.addEventListener("hashchange", updateRawHash));
+  onCleanup(() => window.removeEventListener("hashchange", updateRawHash));
   const first = (): string | undefined => routeParts()[0];
   const enrollCode = (): string | undefined => (first() === "enroll" ? routeParts()[1] : undefined);
   const orgPage = (name: string): string | undefined => {
@@ -83,6 +90,9 @@ export function App(): JSX.Element {
           <main>
             <State kind="loading" />
           </main>
+        </Match>
+        <Match when={rawHash().startsWith("#/desktop/authorize/") ? rawHash() : null} keyed>
+          {(hash) => <DesktopAuthorization requestId={hash.slice("#/desktop/authorize/".length)} />}
         </Match>
         <Match when={first() === "oauth" && routeParts()[1]?.startsWith("consent")}>
           <ConsentPage />
