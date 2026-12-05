@@ -1,0 +1,48 @@
+# Shared desktop browser authorization contract
+
+## Scope and ownership
+
+This contract is the boundary between the native desktop client and the existing browser-authenticated Harness server. The first implementation slice owns the SQLite authorization store, its typed shared body/response shapes, and migration 044. It does not expose an HTTP endpoint or perform a WebAuthn ceremony. Later work owns HTTP routes and browser consent, passkey step-up verification, the Solid and Preact approval views, OIDC-return handling, and Windows, Linux, macOS, and Zig clients.
+
+The flow serves native Harness clients connecting to a Harness server the user already operates. It does not create accounts, change roles, add security settings, or enroll accounts with an external provider. The browser remains the authentication authority. Native clients receive the existing Harness session cookie only through the loopback exchange.
+
+## Wire contract for the later route slice
+
+All paths are under `/api/auth/desktop`. The exact public shapes are:
+
+| Request | Request body | Response |
+| --- | --- | --- |
+| `POST /requests` | `{ purpose: "login" | "step_up", codeChallengeMethod: "S256", codeChallenge, state, callbackUri }` | `201 { requestId, authorizationUrl, expiresAt }` |
+| `GET /requests/:id` | none | `200 { purpose, expiresAt }`, only while pending and only for the matching RP origin |
+| `POST /requests/:id/passkey-options` | `{}` | Existing passkey assertion options for the authenticated browser and the pending step-up target |
+| `POST /requests/:id/approve` | `{}` for login, `{ challengeId, response }` for step-up | Redirect to the registered callback with either `code` and `state`, or `error=access_denied` and `state` |
+| `POST /requests/:id/deny` | `{}` | Same denial redirect; only a pending request can be denied |
+| `POST /redeem` | `{ code, codeVerifier, state, callbackUri }` | `200 { ok: true }`; the login cookie is set only after commit |
+
+The authorization URL is exactly the configured issuer origin plus `/#/desktop/authorize/<requestId>`. No public endpoint returns a code, redirect URL, session token, or approval status. An unrecognized id, another RP origin, expiry, consumption, and denial are indistinguishable as unavailable. Route errors use the repository's `{ error: string }` body: malformed body `400 invalid_body`, missing authentication `401 unauthorized`, wrong account/origin `403 forbidden`, unavailable request `404 not_found`, a request already decided or replaced challenge `409 conflict`, and rate limiting `429 rate_limited` with `Retry-After`. Redeem failures share `400 invalid_grant`; a failed step-up assertion is `401 step_up_failed`. These errors must not distinguish wrong code, verifier, state, callback, expiry, or replay.
+
+Every POST requires `Origin` exactly equal to the canonical RP origin and rejects any `Authorization` header, including the mobile bearer prefix. Requests remain cookie-authenticated. All responses carry `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and the existing security headers. Approval is an explicit same-origin browser action; the served shell must prevent framing. The browser is never auto-approved by a GET.
+
+## Input and redirect rules
+
+`requestId`, `state`, and the one-use code are independent 32-byte cryptographic random values represented as canonical unpadded base64url (43 characters). A PKCE S256 challenge is exactly 43 base64url characters. A verifier is 43–128 ASCII characters from `[A-Za-z0-9._~-]`; the store hashes only its ASCII bytes and compares the challenge. The verifier is never persisted. State is correlation data and is checked on redeem; it is not acceptance proof by itself.
+
+The callback must be checked against its raw input before URL parsing can normalize it. Its only accepted form is `http://127.0.0.1:<port>/desktop/callback` or `http://[::1]:<port>/desktop/callback`, where the decimal port is canonical (no leading zeroes) and is from 1024 through 65535. Reject aliases, shorthand/numeric alternate IPv4 forms, `localhost`, userinfo, trailing slash, encoded path, dot segments, backslashes, whitespace, query, and fragment. The callback address must not have the same numeric host as the issuer backend, even at another port, because browser cookie scoping ignores ports. Remote HTTPS issuers may use loopback callbacks. Enforce the repository's origin policy: HTTPS, or HTTP only for `localhost`, without deriving it from `Host` or forwarding headers. Never resolve a callback hostname, fetch it from the server, or follow its redirect; it is only a browser navigation target.
+
+## Stored state and transition rules
+
+Migration 044 stores only short-lived protocol state: random request id, RP origin, purpose, raw registered callback URI, state, S256 challenge, optional target/browser session ids, existing WebAuthn challenge id, code hash, verified assertion time, timestamps, and `pending`/`approved` status. Raw codes, verifiers, cookies, session tokens, passkey responses, account metadata, and native credentials are not stored. Denial and redemption delete the row. Pending requests expire after five minutes. Approval shortens expiry to the earlier of the original expiry and 60 seconds after approval, and fails if that point is already past.
+
+The table references existing sessions for target and approving browser bindings with cascade deletion. The assertion challenge id is unique but intentionally has no foreign key because the existing WebAuthn verifier consumes that challenge row. Login requests cannot bind a target session. Step-up creation validates the live native target session and its exact cookie, then stores the pending request without a browser session because the system browser authenticates only after it opens the authorization URL. The first successful authenticated passkey-options transaction binds that same-account, distinct, live non-mobile browser session together with its challenge. That browser binding is immutable across challenge replacement, approval and denial. Before binding, a distinct same-account live browser session can deny the pending request; after binding, only the bound browser can deny it. A browser session and target session must both still be live when the authorization is approved and when the code is redeemed. The authenticating browser session method is taken from the live stored row at redeem.
+
+Every transition is origin-scoped and rechecks request status, expiry, required live session rows, account match, and binding inside one SQLite immediate transaction. The production clock is sampled once after acquiring that transaction's write lock; deterministic numeric test overrides are also applied inside the transaction. Request ids, state, code, and random bytes use the platform CSPRNG. S256 and one-use code hashes use the existing SHA-256 helper; secret comparisons use the existing constant-time comparison after fixed-length validation. There is no await, network, or cryptographic ceremony inside a database transaction. Step-up proof is verified outside the transaction by the later passkey slice, with an immutable captured request/origin/browser/target/challenge binding; the repository rechecks that exact binding and current live rows before approval.
+
+Login redemption creates a new native session with an independent id and token and explicitly sets `step_up_at` to `NULL`, regardless of the browser session's method or freshness. Recovery and enrollment retain their existing fresh-session default everywhere else. Step-up redemption updates only the bound native session's `step_up_at` to `MAX(existing, verified_at)`, preserving its id, token hash, method, user agent, and expiry. It creates no session and returns no cookie. A failed native-session write rolls back code consumption.
+
+The global active-row cap is 1000 across RP origins. Prune expired rows before the atomic count-and-insert transaction. Keep per-origin matching on all selects and transitions even though deployments currently share one database. Run pruning at startup and periodically in the later service wiring; this store slice provides the pruning operation only. Later route limits are separate buckets: create, redeem, and browser decisions 10/minute; public description 30/minute. No new limiter configuration is part of this phase.
+
+## Threat boundaries and later proof
+
+The native process, callback listener and server are separate trust boundaries. Native code must bind only `127.0.0.1` or `::1` before accepting the browser redirect, validate the raw request target, exact parameter set, state, deadline and cancellation, and use no custom URL scheme. The approval browser is untrusted until its existing session is authenticated; route handlers cannot accept user/session booleans from request bodies. Session revocation during WebAuthn verification is resolved by the final database recheck. An attacker-controlled callback can never become server-side fetch or redirect behavior.
+
+Store tests prove migration, persistence constraints, atomic state transitions, session freshness behavior, and single-use redemption with real SQLite. They do not prove WebAuthn UV or the end-to-end browser/native flow. Those remain explicit later gates: route/CSPRNG/PKCE/CSRF checks; real UV assertion binding and account isolation; both active web shells; OIDC resume through an origin-bound one-use pending request id while the normal post-login path stays `/`; Windows/Linux BCL callback and failure recovery; macOS URLSession redirect behavior; Zig portability; and finally browser/native integration with disposable fixtures. Full signed/notarized OS release proof is separate.

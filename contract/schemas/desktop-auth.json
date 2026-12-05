@@ -1,0 +1,282 @@
+{
+  "desktopAuthorizationCreated": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "authorizationUrl": {
+          "format": "uri",
+          "type": "string"
+        },
+        "expiresAt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "requestId": {
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "authorizationUrl",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "authorizationUrl": {
+          "format": "uri",
+          "type": "string"
+        },
+        "expiresAt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "requestId": {
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "authorizationUrl",
+        "expiresAt"
+      ],
+      "type": "object"
+    }
+  },
+  "desktopAuthorizationDescription": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "expiresAt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "purpose": {
+          "enum": [
+            "login",
+            "step_up"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "purpose",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "expiresAt": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "purpose": {
+          "enum": [
+            "login",
+            "step_up"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "purpose",
+        "expiresAt"
+      ],
+      "type": "object"
+    }
+  },
+  "desktopCreateBody": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "callbackUri": {
+          "type": "string"
+        },
+        "codeChallenge": {
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "type": "string"
+        },
+        "codeChallengeMethod": {
+          "const": "S256",
+          "type": "string"
+        },
+        "purpose": {
+          "enum": [
+            "login",
+            "step_up"
+          ],
+          "type": "string"
+        },
+        "state": {
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "purpose",
+        "codeChallengeMethod",
+        "codeChallenge",
+        "state",
+        "callbackUri"
+      ],
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "callbackUri": {
+          "type": "string"
+        },
+        "codeChallenge": {
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "type": "string"
+        },
+        "codeChallengeMethod": {
+          "const": "S256",
+          "type": "string"
+        },
+        "purpose": {
+          "enum": [
+            "login",
+            "step_up"
+          ],
+          "type": "string"
+        },
+        "state": {
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "purpose",
+        "codeChallengeMethod",
+        "codeChallenge",
+        "state",
+        "callbackUri"
+      ],
+      "type": "object"
+    }
+  },
+  "desktopPurpose": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "enum": [
+        "login",
+        "step_up"
+      ],
+      "type": "string"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "enum": [
+        "login",
+        "step_up"
+      ],
+      "type": "string"
+    }
+  },
+  "desktopRedeemBody": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "callbackUri": {
+          "type": "string"
+        },
+        "code": {
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "type": "string"
+        },
+        "codeVerifier": {
+          "pattern": "^[A-Za-z0-9._~-]{43,128}$",
+          "type": "string"
+        },
+        "state": {
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "codeVerifier",
+        "state",
+        "callbackUri"
+      ],
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "callbackUri": {
+          "type": "string"
+        },
+        "code": {
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "type": "string"
+        },
+        "codeVerifier": {
+          "pattern": "^[A-Za-z0-9._~-]{43,128}$",
+          "type": "string"
+        },
+        "state": {
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "codeVerifier",
+        "state",
+        "callbackUri"
+      ],
+      "type": "object"
+    }
+  },
+  "desktopRedeemed": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    }
+  }
+}

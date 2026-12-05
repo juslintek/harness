@@ -11,6 +11,16 @@ Keep unverified acceptance items open.
 
 ## Latest delivery (2026-12-05)
 
+- The desktop authorization store is integrated with schema migration 044. The focused store/auth
+  suite passed 32 tests and 1,148 expectations; contract checks passed 3 tests and 33 expectations.
+  The three C2 board scenarios passed 16 tests and 167 expectations on both TypeScript and the
+  freshly built Zig server. Zig ReleaseSafe tests passed 948 total (779 server tests), and the
+  corpus fixture binary passed 75 tests directly. This proves store and migration integration
+  only; HTTP routes, real WebAuthn user verification, and browser/native sign-in remain open.
+  Full logs are in `/tmp/harness-desktop-auth-integration-20261205/`.
+- Before this delivery, general CI run `47460042689` and native packages run `47460042704` each
+  passed all seven jobs on `f399eec`; both produced unsigned artifacts and predate the auth store.
+  CI for the new commit is pending.
 - TypeScript task effects are integrated in `c466c974` across the six approved board/heartbeat
   files. The final `bun run check` passed 2,365 tests with 0 failures and 9,011 expectations across
   324 files; both SQLite fault paths were reproduced and their retry behavior is covered. Focused C2
@@ -65,7 +75,8 @@ prove a Windows/Linux GUI install; check PR workflows separately for CI status.
 ## Other active checkpoints
 
 - Private Git storage is integrated in `f8b624e`; migration 043 tracks owner revisions and
-  publication generations. Desktop auth is reserved as migration 044. This storage contract is not
+  publication generations. The desktop authorization store and schema migration 044 are now
+  integrated; desktop auth routes and client sign-in are still open. This storage contract is not
   yet wired into runtime checkout creation or live publication. Continue from
   `docs/superpowers/plans/2026-12-04-private-git-storage.md`; rehearse legacy linked-worktree
   adoption only while quiescent, preserving index, dirty/untracked files, and operation state.

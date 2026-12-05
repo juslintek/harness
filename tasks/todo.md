@@ -34,6 +34,19 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
   live publication/recovery, SRT regression, and quiescent legacy worktree adoption remain open.
   Signing infrastructure and trusted Apple/Windows identities also remain unavailable.
 
+## Desktop authorization store checkpoint
+
+- [x] Migration 044 and the desktop authorization repository, challenge, approval, redemption, and
+  session store are integrated. Focused store/auth tests passed 32/32 with 1,148 expectations;
+  contract tests passed 3/3 with 33 expectations. The three C2 board scenarios passed 16/16 with
+  167 expectations on both TypeScript and the freshly built Zig server. Zig ReleaseSafe tests passed
+  948 total, including 779 server tests; the corpus fixture binary passed 75 tests directly.
+- [ ] HTTP routes, real WebAuthn user verification, browser/native sign-in and end-to-end account
+  flow remain open. Store evidence does not complete these gates.
+- [ ] CI for the new integration commit is pending. Before it, general CI `47460042689` and native
+  packages CI `47460042704` each passed all seven jobs on `f399eec`; both produced unsigned
+  artifacts. Local logs: `/tmp/harness-desktop-auth-integration-20261205/`.
+
 ## Private Git storage checkpoint
 
 - [x] Storage contract: migration 043, owner attempt mapping, monotonic revisions, publication generations, stale-stage/finish/readiness rejection, and operation-specific SQLite return snapshots are integrated in `f8b624e`.

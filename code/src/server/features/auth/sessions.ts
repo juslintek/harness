@@ -37,10 +37,11 @@ export function createSession(
   userId: string,
   method: SessionMethod,
   userAgent: string | null,
+  options?: { stepUpAt?: null; now?: number },
 ): { token: string; id: string } {
   const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
   const id = Bun.randomUUIDv7();
-  const now = Date.now();
+  const now = options?.now ?? Date.now();
   db.query(
     `INSERT INTO sessions
        (id, user_id, token_hash, method, user_agent, created_at, last_seen_at, expires_at, step_up_at)
@@ -54,7 +55,11 @@ export function createSession(
     now,
     now,
     now + SESSION_TTL_MS,
-    method === "recovery" || method === "enroll" ? now : null,
+    options && "stepUpAt" in options
+      ? options.stepUpAt
+      : method === "recovery" || method === "enroll"
+        ? now
+        : null,
   );
   return { token, id };
 }
