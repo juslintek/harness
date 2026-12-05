@@ -97,6 +97,7 @@ test {
     _ = @import("orgs/routes.zig");
     _ = @import("board/repo.zig");
     _ = @import("chat/repo.zig");
+    _ = @import("heartbeat/repo.zig");
     _ = @import("guard/lexer.zig");
     _ = @import("guard/l1.zig");
     _ = @import("guard/eval.zig");

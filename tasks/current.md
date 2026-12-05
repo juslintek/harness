@@ -7,7 +7,35 @@ Commit and push verified changes to `feat/platform-completion-20261204` and draf
 merge `main`, tag, publish, purchase identities, access signing credentials, or deploy production.
 Keep unverified acceptance items open.
 
-## Current integration
+## Current integration (pre-push refresh, 2026-12-05)
+
+- The clean starting head was `87693b55574175b83fd16ae5b5db0560ef555bbb`, matching
+  `origin/feat/platform-completion-20261204`. General CI `47523261727` and native packages CI
+  `47523261841` each passed all seven jobs there and produced unsigned artifacts. This combined
+  head has not been pushed yet; its CI and the PR #12 draft state need live verification after push.
+- The reviewed embedded Preact desktop-consent slice is integrated across its 18 approved files,
+  including the Solid auth ownership/timer fixes. The browser consent tests cover both UI shells;
+  default Solid E2E passed 174/174, and embedded Preact consent E2E passed 21/21 against the
+  fingerprinted `/_bun/client/index-000000004513bd38.js` bundle (SHA-256
+  `b524797820615c5fe4c9800dc76322c26bf4f9c434bf4f2092138d64291b516f`). UI check passed. The
+  initial full-suite run exposed four mobile landmark assumptions and one service-worker-controlled
+  frame request; those test-only corrections are limited to `ui/e2e/fixtures.ts` and
+  `ui/e2e/desktop-auth.spec.ts`. Browser proof does not establish native client callbacks, physical
+  authenticator behavior, or native account sign-in.
+- The approved native wake storage prerequisite is integrated in `zig/src/heartbeat/repo.zig` and
+  the test import in `zig/src/main.zig`. ReleaseSafe tests passed 784/784 across configured test
+  roots; the fresh ReleaseSafe build passed 8/8 steps. Binary SHA-256:
+  `996c31bca2116ba684e204a8ae0ca8e36a44a6042c9cfc3c759d173d38c1189e`. This is storage only: the
+  native wake consumer is absent and `POST /api/channels/:id/messages` remains 501.
+- Integration logs and exact command exits are in `/tmp/harness-preact-wake-integration-20261205/`.
+  The pre-push hook, push, and CI for the combined head are pending at this checkpoint.
+- Remaining platform work includes the seventh chat HTTP route, full 201-route Zig parity,
+  sandbox/MCP/WebSocket parity, private-Git runtime/publication, real sandboxed-agent proof,
+  Windows/Linux app-window and installed-package behavior, native chat/wake execution, trusted
+  signing, and phone approval. The separate native chat message candidate remains isolated; review
+  its parser, repository/tests, and send/copy path placement before treating it as integrated.
+
+## Earlier integrated checkpoints (2026-12-05)
 
 - The approved Zig chat slice now covers scoped channel/member/message reads, immediate channel
   provisioning and startup backfill, actor-scoped mark-read, private group creation, and idempotent
@@ -50,7 +78,7 @@ Keep unverified acceptance items open.
   native authentication, and full combined SQL044 native packaging proof remain open. The new push
   and CI are pending; prior CI runs are not evidence for this head.
 
-## Latest delivery (2026-12-05)
+## Earlier delivery notes (2026-12-05)
 
 - Desktop browser-auth backend prerequisite is integrated from the reviewed 17-file content archive
   (SHA-256 `978045aba2c7bc821276a6c88c3f66dda555562bd678cdf91454a27e554b7e79`), plus the approved

@@ -2,7 +2,28 @@
 
 Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must end with evidence or an explicit blocker, owner, and next action. Do not call an item complete from a source diff alone.
 
-## Current evidence (2026-12-05)
+## Current integration checkpoint (pre-push refresh, 2026-12-05)
+
+- [x] Start clean at `87693b55574175b83fd16ae5b5db0560ef555bbb`, equal to the remote feature head.
+  General CI `47523261727` and native packages CI `47523261841` passed all seven jobs on that base
+  with unsigned artifacts. Combined-head CI is pending.
+- [x] Integrate the approved embedded Preact consent and Solid account ownership/timer fixes.
+  `cd ui && bun run check` passed. Full default Solid E2E passed 174/174. Embedded Preact consent
+  E2E passed 21/21 against `/_bun/client/index-000000004513bd38.js`, SHA-256
+  `b524797820615c5fe4c9800dc76322c26bf4f9c434bf4f2092138d64291b516f`. Native callbacks,
+  physical authenticator behavior, and native account sign-in remain unproved.
+- [x] Integrate the native wake storage prerequisite. Pinned Zig 0.17.0 ReleaseSafe tests passed
+  784/784 across configured roots, and the fresh ReleaseSafe build passed 8/8 steps. Binary SHA-256:
+  `996c31bca2116ba684e204a8ae0ca8e36a44a6042c9cfc3c759d173d38c1189e`. The native wake consumer
+  is absent and `POST /api/channels/:id/messages` remains 501.
+- [ ] Normal pre-push hook, commit/push, and CI for the combined head are pending as of this
+  checkpoint. Evidence and exact command exits: `/tmp/harness-preact-wake-integration-20261205/`.
+- [ ] Full 201-route parity, sandbox, MCP/WebSocket behavior, private-Git runtime/publication,
+  real sandboxed-agent proof, Windows/Linux UI/package behavior, native chat/wake execution, trusted
+  signing, and phone approval remain open. The native chat message candidate stays isolated pending
+  review of parser, repository/tests, and send/copy placement.
+
+## Prior checkpoints (2026-12-05)
 
 - [x] Approved bounded Zig chat slice: scoped reads, immediate org/team/project channel
   provisioning, startup backfill, actor-scoped mark-read, private group creation, and idempotent
