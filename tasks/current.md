@@ -9,6 +9,8 @@ Keep unverified acceptance items open.
 
 ## Native Chat integration checkpoint (2026-12-05)
 
+- Native visual proof is versioned in `docs/native-desktop/`: aligned before/after Avalonia frames plus an unaltered Linux ARM64 X11 capture with fake-data receipts and reproduction steps. The first pair uses Avalonia Headless/Skia on macOS; only the Linux frame proves an actual Linux app window. The Linux package checksums matched the recorded API/package values; root and thread-reply writes returned HTTP 201 and SQLite confirmed their fake records. Both reviewed workflows passed all seven jobs on code head `0b473eba2266a352c449bf4b8dd78e86966eb964`; the documentation commit still needs its own CI refresh. Windows GUI behavior, installed-package behavior on Windows, browser-auth callbacks, trusted Apple/Windows identities, and full 201-route Zig parity remain open. Android local signed APK is artifact-only; install and public release are unverified.
+
 - The reviewed native Chat feature is integrated from the frozen source into the allowlisted .NET
   files only. It adds channel/unread navigation, paged history, threads, scoped drafts/sends, mentions,
   DMs/groups, realtime refresh, and access/session cleanup through the existing TypeScript backend.

@@ -17,6 +17,9 @@ Use `tasks/plan.md` for scope, dependencies, and pass criteria. Each item must e
 
 ## Native Chat integration checkpoint (2026-12-05)
 
+- [x] Version the aligned Avalonia before/after frames and Linux ARM64 native X11 screenshot in `docs/native-desktop/`, with checksums, fake-data receipts and reproduction steps. Avalonia frames are Headless/Skia on macOS; the Linux capture is the actual OS-window proof. Both prior workflows passed all seven jobs on code head `0b473eba2266a352c449bf4b8dd78e86966eb964`; this docs commit still needs new-head CI.
+- [ ] Windows GUI and Windows installed-package behavior, native browser-auth callbacks, trusted Apple/Windows identities, and full 201-route Zig parity remain open. Linux ARM64 actual-window proof does not establish Windows behavior. Android signed APK is artifact-only; device install and public release remain unverified.
+
 - [x] Integrate the reviewed desktop Chat client and checks through the explicit allowlist. Preserve
   the primary task capability-read handshake and diagnostics. Core.Check and Desktop.Check builds,
   both full checks, isolated strict fixture TSC, and Windows x64/Linux x64/Linux arm64 publishes
