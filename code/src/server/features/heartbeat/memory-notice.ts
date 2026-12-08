@@ -17,12 +17,12 @@ const MEMORY_ONLY_REASONS = new Set(["retro", "lesson_review"]);
 const HITS = 5;
 const DESCRIPTION_CHARS = 2000;
 const WITH_TOOL =
-  "Shared memory: the `memory` tool reads and writes notes under `/memories` (`agent` is yours, `project/<slug>` and `org` are shared with your org). Before you start a task, search it (`action: search`) for the task's topic and read (`view`) the notes that apply; follow them unless the task says otherwise. Save durable facts you learn with `create`.";
+  "Shared memory: use the `memory` tool (`/memories`: `agent`, `project/<slug>`, `org`). Search (`search`) relevant notes before starting, read (`view`) what applies, and `create` durable facts.";
 const WITH_FILE =
   "Shared memory notes are in the file named by $HARNESS_MEMORY_FILE; read it before you start.";
 
 const LESSONS_HEAD =
-  "Lessons for this project and org. Your first step, before `task_checkout`, is to read each one with the `memory` tool (`action: view`, `path` as listed) and follow it unless the task says otherwise:";
+  "Lessons for this project and org. Your first step, before `task_checkout`, is to read each one via `memory` (`view`):";
 
 // A run tied to a project gets hints from that project only; a run with no project keeps all it can read.
 // Path and title only: the body is for the agent to open, and a note could carry instructions.

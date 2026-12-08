@@ -29,6 +29,7 @@ import {
   useRecoveryCode,
   verifyEmailCode,
 } from "./api";
+import { cloudflarePublicRoutes } from "./cloudflare-access-routes";
 import { pendingDesktopDescription } from "./desktop-repo";
 import { setSessionCookie } from "./middleware";
 import { mobilePublicRoutes } from "./mobile-routes";
@@ -169,6 +170,9 @@ export function publicAuthRoutes(deps: AuthDeps): Hono {
     "/mobile/enroll/*",
     "/mobile/pair/options",
     "/mobile/pair/verify",
+    "/mobile/cloudflare/*",
+    "/cloudflare/login",
+    "/cloudflare/start",
     "/oidc/callback",
     "/oidc/:id/start",
   ])
@@ -176,6 +180,11 @@ export function publicAuthRoutes(deps: AuthDeps): Hono {
   loginRoutes(app, deps);
   enrollRoutes(app, deps);
   mobilePublicRoutes(app, deps);
+  cloudflarePublicRoutes(app, {
+    db: deps.db,
+    rp: deps.rp,
+    openEmailSession: (c, userId) => openSession(c, deps, userId, "email"),
+  });
   // An OIDC login opens the same kind of session as an email code: it proves the address, not a
   // passkey, so it never unlocks step-up.
   oidcPublicRoutes(app, {

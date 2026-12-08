@@ -73,4 +73,19 @@ describe("cross targets", () => {
       BUILD_TIMEOUT_MS,
     );
   }
+  test(
+    "windows-x64 builds a nonempty PE executable",
+    async () => {
+      const bin = await build({
+        target: parseTarget("windows-x64"),
+        out: join(dir, "windows-x64"),
+      });
+      expect(bin.endsWith("harness-windows-x64.exe")).toBe(true);
+      const file = Bun.file(bin);
+      expect(file.size).toBeGreaterThan(0);
+      const magic = Buffer.from(await file.slice(0, 2).arrayBuffer()).toString("hex");
+      expect(magic).toBe("4d5a");
+    },
+    BUILD_TIMEOUT_MS,
+  );
 });

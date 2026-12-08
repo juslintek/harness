@@ -18,6 +18,7 @@ import {
   revokeSession,
   stepUpOptions,
 } from "./api";
+import { cloudflareAdminRoutes } from "./cloudflare-access-routes";
 import { deletePasskey, listPasskeys } from "./credentials";
 import { SESSION_COOKIE, stepUpRequired } from "./middleware";
 import { mobileAccountRoutes } from "./mobile-account-routes";
@@ -121,5 +122,6 @@ export function accountRoutes(db: Database, rp: Rp, home: string): Hono<AuthEnv>
   sessionRoutes(app, db);
   mobileAccountRoutes(app, db, rp);
   oidcAdminRoutes(app, db, home);
+  cloudflareAdminRoutes(app, db);
   return app;
 }

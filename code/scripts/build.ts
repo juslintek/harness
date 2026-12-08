@@ -11,8 +11,16 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import pkg from "../package.json";
 
-export const TARGETS = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"] as const;
+export const TARGETS = [
+  "darwin-arm64",
+  "darwin-x64",
+  "linux-x64",
+  "linux-arm64",
+  "windows-x64",
+] as const;
 export type Target = (typeof TARGETS)[number];
+
+const isWindows = (target: Target): boolean => target.startsWith("windows-");
 
 export function hostTarget(
   platform: string = process.platform,
@@ -68,13 +76,14 @@ async function compileBinary(root: string, options: BuildOptions, outfile: strin
     { cwd: resolve(outfile, ".."), stdout: "inherit", stderr: "inherit" },
   );
   if ((await proc.exited) !== 0) throw new Error(`bun build failed for ${options.target}`);
-  chmodSync(outfile, 0o755);
+  if (!isWindows(options.target)) chmodSync(outfile, 0o755);
 }
 
 // Returns the binary path; the checksum goes next to it as <binary>.sha256 in `sha256sum` format.
 export async function build(options: BuildOptions): Promise<string> {
   const root = join(import.meta.dir, "..");
-  const fileName = `harness-${options.target}`;
+  const ext = isWindows(options.target) ? ".exe" : "";
+  const fileName = `harness-${options.target}${ext}`;
   const outfile = resolve(options.out, fileName);
   mkdirSync(options.out, { recursive: true });
   await compileBinary(root, options, outfile);
@@ -127,21 +136,27 @@ export async function packageDistribution(options: PackageOptions): Promise<stri
     throw new Error(`UI build not found at ${uiDist} (run \`cd ui && bun run build\` first)`);
   }
   mkdirSync(options.out, { recursive: true });
-  const archiveName = `harness-${options.target}.tar.gz`;
+  const win = isWindows(options.target);
+  const archiveName = `harness-${options.target}.${win ? "zip" : "tar.gz"}`;
   const archivePath = resolve(options.out, archiveName);
   const stage = mkdtempSync(join(tmpdir(), "harness-pkg-"));
   try {
-    await compileBinary(root, options, join(stage, "harness"));
+    const binName = win ? "harness.exe" : "harness";
+    await compileBinary(root, options, join(stage, binName));
     cpSync(uiDist, join(stage, "ui"), { recursive: true });
     await bundleAdapters(root, join(stage, "adapters"));
-    const entries = ["harness", "ui", "adapters"];
+    const entries = [binName, "ui", "adapters"];
     if (stageLinuxSeccomp(root, options.target, stage)) entries.push("vendor");
-    const tar = Bun.spawn(["tar", "-C", stage, "-czf", archivePath, ...entries], {
+    const cmd = win
+      ? ["zip", "-rq", archivePath, ...entries]
+      : ["tar", "-C", stage, "-czf", archivePath, ...entries];
+    const archive = Bun.spawn(cmd, {
+      cwd: stage,
       env: { ...process.env, COPYFILE_DISABLE: "1" },
       stdout: "inherit",
       stderr: "inherit",
     });
-    if ((await tar.exited) !== 0) throw new Error(`tar failed for ${archiveName}`);
+    if ((await archive.exited) !== 0) throw new Error(`archive failed for ${archiveName}`);
     await writeSha256(archivePath, archiveName);
     return archivePath;
   } finally {

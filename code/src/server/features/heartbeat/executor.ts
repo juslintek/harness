@@ -145,7 +145,7 @@ async function startFirst(
     repo: prev ? prev.repo : (repo ?? scratchRepo(deps.home, member.orgId)),
     prompt,
     ...(taskId == null ? {} : { taskId }),
-    member: runMember(db, member, batch.projectId, mem.index),
+    member: runMember(db, member, batch.projectId, mem.index, batch.wakes),
     ...(prev ? { reuseWorktreeOf: prev.id } : {}),
     attempt: 1,
     batchId: batchIdFor(batch, prev),

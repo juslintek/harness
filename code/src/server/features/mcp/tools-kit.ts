@@ -35,6 +35,7 @@ export interface ToolEnv {
   identity: ToolIdentity;
   harnessHome: string;
   tracking: TrackingPort;
+  visible?: Set<string>;
 }
 
 export interface MemberCtx {
@@ -73,6 +74,7 @@ interface ToolSpec<S extends z.ZodRawShape> {
   scope: TokenScope;
   description: string;
   shape: S;
+  visibleWhen?: (env: ToolEnv) => boolean;
 }
 
 function register<S extends z.ZodRawShape, C>(
@@ -82,6 +84,14 @@ function register<S extends z.ZodRawShape, C>(
   bind: (identity: ToolIdentity) => C | string,
   run: (ctx: C, args: z.infer<z.ZodObject<S>>) => unknown,
 ): void {
+  if (
+    env.visible &&
+    env.identity.scopes.includes(spec.scope) &&
+    typeof bind(env.identity) !== "string" &&
+    (spec.visibleWhen?.(env) ?? true)
+  ) {
+    env.visible.add(spec.name);
+  }
   server.registerTool(
     spec.name,
     { description: spec.description, inputSchema: spec.shape },

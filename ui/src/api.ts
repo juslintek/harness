@@ -65,7 +65,7 @@ const issuesOf = (body: unknown): string[] =>
 
 // The login and enroll pages answer 401 themselves (a wrong code is not an expired session).
 function sessionLost(): void {
-  if (/^#\/(login|enroll)(?:[/?]|$)/.test(location.hash)) return;
+  if (/^#\/(login|enroll|onboarding)(?:[/?]|$)/.test(location.hash)) return;
   rememberReturn(location.hash);
   location.hash = "#/login";
 }

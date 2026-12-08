@@ -17,6 +17,7 @@ import { LogsPage } from "./features/logs/logs-page";
 import { MemoryPage } from "./features/memory/memory-page";
 import { NowPage } from "./features/now/now";
 import { ConsentPage } from "./features/oauth/consent-page";
+import { OnboardingPage } from "./features/onboarding/onboarding-page";
 import { SettingsPage } from "./features/orgs/settings-page";
 import { PlaybooksPage } from "./features/playbooks/playbooks";
 import { PoliciesPage } from "./features/policies/policies-page";
@@ -62,7 +63,7 @@ export function App(): JSX.Element {
   };
   createEffect(() => {
     const ownerHash = rawHash();
-    if (!me() && first() !== "login" && first() !== "enroll") {
+    if (!me() && first() !== "login" && first() !== "enroll" && first() !== "onboarding") {
       let live = true;
       onCleanup(() => {
         live = false;
@@ -98,6 +99,11 @@ export function App(): JSX.Element {
               <EnrollPage code={code} />
             </main>
           )}
+        </Match>
+        <Match when={first() === "onboarding"}>
+          <main>
+            <OnboardingPage />
+          </main>
         </Match>
         <Match when={me() ? null : loadError()}>
           {(message) => (

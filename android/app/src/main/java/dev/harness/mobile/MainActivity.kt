@@ -51,7 +51,8 @@ class MainActivity : ComponentActivity() {
                     sessionRepo = sessionRepo,
                     deviceKeySigner = deviceKeySigner,
                     pendingDeepLink = deepLink,
-                    onDeepLinkConsumed = { pendingDeepLink.value = null }
+                    onDeepLinkConsumed = { pendingDeepLink.value = null },
+                    showOnboardingByDefault = true
                 )
             }
         }

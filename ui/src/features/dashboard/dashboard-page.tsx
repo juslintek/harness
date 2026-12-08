@@ -1,6 +1,7 @@
 import type { BudgetView } from "@shared/budgets";
 import type { MemberReport } from "@shared/tracking";
 import { dashboardViewSchema } from "@shared/tracking";
+import { usageEfficiencySchema } from "@shared/usage";
 import { createSignal, For, type JSX, Show } from "solid-js";
 import { me } from "../../auth/me";
 import { createLoad } from "../../load";
@@ -34,11 +35,19 @@ function scopeName(b: BudgetView, members: MemberReport[], orgName: string): str
 
 function Dashboard(props: { org: { id: string; slug: string; name: string } }): JSX.Element {
   const [range, setRange] = createSignal<Range>("month");
+  const isAdmin = (): boolean => me()?.user.instanceAdmin === true;
   const view = createLoad(
     () => `/api/orgs/${props.org.slug}/dashboard?since=${sinceOf(range(), Date.now())}`,
     dashboardViewSchema,
     [`org:${props.org.id}`],
   );
+  const efficiency = isAdmin()
+    ? createLoad(
+        () => `/api/usage/efficiency?since=${sinceOf(range(), Date.now())}`,
+        usageEfficiencySchema,
+        ["runs"],
+      )
+    : null;
   return (
     <div class="dashboard">
       <Show when={view.error()}>
@@ -157,6 +166,49 @@ function Dashboard(props: { org: { id: string; slug: string; name: string } }): 
                   </TableBox>
                 </Show>
               </Panel>
+              <Show when={efficiency?.data()}>
+                {(eff) => (
+                  <Panel title="Token efficiency">
+                    <Help>
+                      Instance-wide prompt efficiency in this range: {eff().runs} runs ·{" "}
+                      {eff().turns} turns · avg {eff().avgTokensPerRun.toLocaleString()} tokens/run
+                      ({eff().avgTurnsPerRun} turns/run) · cache hit{" "}
+                      {(eff().cacheHitRate * 100).toFixed(1)}%
+                    </Help>
+                    <Show
+                      when={eff().byAgent.length > 0}
+                      fallback={<p class="dashboard-empty">No usage events in this range.</p>}
+                    >
+                      <TableBox stack label="Efficiency per runtime">
+                        <thead>
+                          <tr>
+                            <th scope="col">Agent</th>
+                            <th scope="col">Runs</th>
+                            <th scope="col">Turns</th>
+                            <th scope="col">Avg tokens/run</th>
+                            <th scope="col">Avg turns/run</th>
+                            <th scope="col">Cache hit</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <For each={eff().byAgent}>
+                            {(row) => (
+                              <tr>
+                                <td>{row.agent}</td>
+                                <td class="num">{row.runs}</td>
+                                <td class="num">{row.turns}</td>
+                                <td class="num">{row.avgTokensPerRun.toLocaleString()}</td>
+                                <td class="num">{row.avgTurnsPerRun}</td>
+                                <td class="num">{(row.cacheHitRate * 100).toFixed(1)}%</td>
+                              </tr>
+                            )}
+                          </For>
+                        </tbody>
+                      </TableBox>
+                    </Show>
+                  </Panel>
+                )}
+              </Show>
             </>
           );
         }}

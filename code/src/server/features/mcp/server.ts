@@ -4,6 +4,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import type { HarnessToolName } from "../../../shared/harness-tools";
 import { getMember, listPositions } from "../orgs/api";
+import { buildCodeModeServer } from "./code-mode";
 import { type RunIdentity, verify } from "./tokens";
 import { registerApprovalTools } from "./tools-approvals";
 import { registerBoardTools } from "./tools-board";
@@ -23,6 +24,7 @@ export interface McpDeps {
   onReport: (runId: string, text: string) => void;
   harnessHome: string;
   tracking: TrackingPort;
+  mode?: "standard" | "code_mode";
 }
 
 function whoami(db: Database, identity: RunIdentity): unknown {
@@ -43,13 +45,19 @@ function whoami(db: Database, identity: RunIdentity): unknown {
   };
 }
 
-function buildServer(db: Database, identity: RunIdentity, deps: McpDeps): McpServer {
-  const server = new McpServer({ name: "harness", version: "1.0.0" });
-  const env = { db, identity, harnessHome: deps.harnessHome, tracking: deps.tracking };
+function populateTools(
+  server: McpServer,
+  db: Database,
+  identity: RunIdentity,
+  deps: McpDeps,
+  visible: Set<string>,
+): void {
+  if (identity.scopes.includes("report")) visible.add("report");
+  const env = { db, identity, harnessHome: deps.harnessHome, tracking: deps.tracking, visible };
   const whoamiName: HarnessToolName = "whoami";
   server.registerTool(
     whoamiName,
-    { description: "Identify the run and member this token belongs to" },
+    { description: "Identify the run and member for this token" },
     () => ({
       content: [{ type: "text", text: JSON.stringify(whoami(db, identity)) }],
     }),
@@ -78,7 +86,50 @@ function buildServer(db: Database, identity: RunIdentity, deps: McpDeps): McpSer
   registerManagerTools(server, env);
   registerMemoryTools(server, env);
   registerLessonTools(server, env);
-  return server;
+}
+
+function buildServer(
+  db: Database,
+  identity: RunIdentity,
+  deps: McpDeps,
+): {
+  server: McpServer;
+  visible: Set<string>;
+} {
+  const visible = new Set<string>(["whoami"]);
+  const mode =
+    deps.mode ?? (process.env.HARNESS_MCP_MODE === "code_mode" ? "code_mode" : "standard");
+  if (mode === "code_mode") {
+    return buildCodeModeServer(
+      (target, allowed) => populateTools(target, db, identity, deps, allowed),
+      visible,
+    );
+  }
+  const server = new McpServer({ name: "harness", version: "1.0.0" });
+  populateTools(server, db, identity, deps, visible);
+  return { server, visible };
+}
+
+async function filterListedTools(res: Response, visible: Set<string>): Promise<Response> {
+  if (!res.headers.get("content-type")?.includes("application/json")) return res;
+  const payload = (await res
+    .clone()
+    .json()
+    .catch(() => null)) as {
+    result?: { tools?: { name?: unknown }[] };
+  } | null;
+  const tools = payload?.result?.tools;
+  if (!payload?.result || !Array.isArray(tools)) return res;
+  const filtered = {
+    ...payload,
+    result: {
+      ...payload.result,
+      tools: tools.filter((t) => typeof t.name === "string" && visible.has(t.name)),
+    },
+  };
+  const headers = new Headers(res.headers);
+  headers.delete("content-length");
+  return new Response(JSON.stringify(filtered), { status: res.status, headers });
 }
 
 function bearer(req: Request): string | null {
@@ -109,10 +160,11 @@ export function createHandler(
     }
     // No sessionIdGenerator means stateless: one fresh server and transport per request.
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-    const server = buildServer(db, identity, deps);
+    const { server, visible } = buildServer(db, identity, deps);
     await server.connect(transport);
     try {
-      return await transport.handleRequest(req);
+      const res = await transport.handleRequest(req);
+      return await filterListedTools(res, visible);
     } finally {
       await server.close();
     }

@@ -1,8 +1,18 @@
+import Foundation
 import HarnessKit
 import Observation
 
+enum ServerConnectionMode: String, Sendable {
+    case localManaged
+    case remote
+}
+
 @MainActor @Observable
 final class AppModel {
+    private static let onboardingKey = "harness.macos.onboarding.completed"
+    private static let modeKey = "harness.macos.server.mode"
+    private static let remoteOriginKey = "harness.macos.remote.origin"
+
     let backend: BackendProcess
     private(set) var client: APIClient?
     private(set) var me: Me?
@@ -10,17 +20,29 @@ final class AppModel {
     private(set) var loading = false
     private(set) var errorMessage: String?
     private(set) var sessionGeneration: UInt64 = 0
+    private(set) var onboardingCompleted: Bool
+    private(set) var serverMode: ServerConnectionMode
+    private(set) var remoteOrigin: String
     private var refreshGeneration: UInt64 = 0
 
-    init(backend: BackendProcess = BackendProcess(), client: APIClient? = nil) {
+    init(backend: BackendProcess = BackendProcess(), client: APIClient? = nil, defaults: UserDefaults = .standard) {
         self.backend = backend
         self.client = client
+        self.onboardingCompleted = client != nil || defaults.bool(forKey: Self.onboardingKey)
+        let savedMode = defaults.string(forKey: Self.modeKey).flatMap(ServerConnectionMode.init(rawValue:))
+        self.serverMode = savedMode ?? .localManaged
+        self.remoteOrigin = defaults.string(forKey: Self.remoteOriginKey) ?? "https://"
     }
 
     var orgs: [Org] { me?.orgs ?? [] }
 
     func boot() async {
-        guard client == nil else { return }
+        guard onboardingCompleted, client == nil else { return }
+        if serverMode == .remote, let url = URL(string: remoteOrigin), url.scheme != nil, url.host != nil {
+            client = APIClient(origin: remoteOrigin)
+            sessionGeneration &+= 1
+            return
+        }
         let generation = sessionGeneration
         await backend.start()
         guard client == nil, sessionGeneration == generation else { return }
@@ -28,6 +50,40 @@ final class AppModel {
             client = APIClient(port: port)
             sessionGeneration &+= 1
         }
+    }
+
+    func useLocalServer(defaults: UserDefaults = .standard) async {
+        serverMode = .localManaged
+        onboardingCompleted = true
+        defaults.set(true, forKey: Self.onboardingKey)
+        defaults.set(ServerConnectionMode.localManaged.rawValue, forKey: Self.modeKey)
+        clearSession()
+        client = nil
+        sessionGeneration &+= 1
+        await boot()
+    }
+
+    func connectRemote(origin: String, defaults: UserDefaults = .standard) async throws {
+        let trimmed = origin.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let scheme = url.scheme, ["http", "https"].contains(scheme), url.host != nil else {
+            throw APIError.transport("Enter a valid http:// or https:// origin.")
+        }
+        let probe = APIClient(origin: trimmed)
+        _ = try await probe.onboardingStatus()
+        _ = backend.stop()
+        clearSession()
+        remoteOrigin = probe.origin
+        serverMode = .remote
+        onboardingCompleted = true
+        defaults.set(true, forKey: Self.onboardingKey)
+        defaults.set(ServerConnectionMode.remote.rawValue, forKey: Self.modeKey)
+        defaults.set(probe.origin, forKey: Self.remoteOriginKey)
+        client = probe
+        sessionGeneration &+= 1
+    }
+
+    func reopenOnboarding() {
+        onboardingCompleted = false
     }
 
     func restartBackend() async {
@@ -95,7 +151,9 @@ final class AppModel {
         refreshGeneration &+= 1
         clearSession()
         let replacement: APIClient?
-        if case .running(let port) = backend.state {
+        if serverMode == .remote {
+            replacement = APIClient(origin: remoteOrigin)
+        } else if case .running(let port) = backend.state {
             replacement = APIClient(port: port)
         } else {
             replacement = nil

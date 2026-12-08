@@ -27,8 +27,7 @@ export function registerTrackingTools(server: McpServer, env: ToolEnv): void {
     {
       name: "task_estimate",
       scope: "board",
-      description:
-        "Record your estimate in minutes for a task: a planner estimate sizes the work, a reviewer estimate corrects it",
+      description: "Record minutes estimate on a task (planner or reviewer)",
       shape: {
         task: z.union([z.number().int(), z.string()]),
         minutes: z.number().int().positive(),

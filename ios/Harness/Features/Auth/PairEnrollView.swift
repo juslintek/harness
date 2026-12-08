@@ -78,6 +78,13 @@ public struct PairEnrollView: View {
                         }
                     }
 
+                    CloudflareSignInSection(
+                        origin: $origin,
+                        errorMessage: $errorMessage,
+                        store: store,
+                        onSuccess: { dismiss() }
+                    )
+
                     if let errorMessage {
                         Text(errorMessage)
                             .font(.footnote)
@@ -144,6 +151,64 @@ public struct PairEnrollView: View {
                 errorMessage = error.localizedDescription
             }
             isSubmitting = false
+        }
+    }
+}
+
+private struct CloudflareSignInSection: View {
+    @Binding var origin: String
+    @Binding var errorMessage: String?
+    let store: AppSessionStore
+    let onSuccess: () -> Void
+
+    @State private var expanded = false
+    @State private var assertion = ""
+    @State private var busy = false
+
+    var body: some View {
+        DisclosureGroup("Sign in with Cloudflare Access", isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("Cloudflare Access JWT (CF_Authorization)", text: $assertion)
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("cloudflare.assertion")
+
+                Button {
+                    submit()
+                } label: {
+                    if busy {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        Text("Verify Cloudflare SSO")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(busy || origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || assertion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("cloudflare.submit")
+            }
+            .padding(.top, 8)
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func submit() {
+        let cleanOrigin = origin.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAssertion = assertion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanOrigin.isEmpty, !cleanAssertion.isEmpty else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            do {
+                try await store.signInWithCloudflare(origin: cleanOrigin, assertion: cleanAssertion)
+                onSuccess()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            busy = false
         }
     }
 }

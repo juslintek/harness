@@ -47,6 +47,7 @@ import privateGitStorage from "./migrations/043_private_git_storage.sql" with { 
 import desktopAuthorizations from "./migrations/044_desktop_authorizations.sql" with {
   type: "text",
 };
+import cloudflareAccess from "./migrations/045_cloudflare_access.sql" with { type: "text" };
 
 export const migrations: readonly Migration[] = [
   { version: 1, sql: instance },
@@ -93,4 +94,5 @@ export const migrations: readonly Migration[] = [
   { version: 42, sql: routeDecisions },
   { version: 43, sql: privateGitStorage },
   { version: 44, sql: desktopAuthorizations },
+  { version: 45, sql: cloudflareAccess },
 ];

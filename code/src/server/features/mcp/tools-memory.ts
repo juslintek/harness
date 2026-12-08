@@ -73,10 +73,7 @@ export function registerMemoryTools(server: McpServer, env: ToolEnv): void {
       name: "memory",
       scope: "memory",
       description:
-        "Shared notes under /memories: agent/ (yours), project/<key>/, org/ and global/ (read only). " +
-        "Commands: view a folder or a file, create, str_replace, insert, delete, rename, " +
-        "search (text query, optional scope, type, tag) and backlinks. Search before you start work, " +
-        "and save what a teammate would need. Never store secrets.",
+        "Shared notes under /memories (agent/, project/<key>/, org/, global/ read-only): view, create, str_replace, insert, delete, rename, search, backlinks. Never store secrets.",
       shape: memoryShape,
     },
     (ctx, a) => runCommand(opFor(ctx), a),

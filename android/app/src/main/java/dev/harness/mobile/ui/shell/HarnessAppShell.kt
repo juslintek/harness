@@ -60,6 +60,7 @@ import dev.harness.mobile.features.auth.HaltConfirmDialog
 import dev.harness.mobile.features.auth.PairEnrollScreen
 import dev.harness.mobile.features.board.BoardScreen
 import dev.harness.mobile.features.chat.ChatScreen
+import dev.harness.mobile.features.onboarding.OnboardingWizardScreen
 import dev.harness.mobile.features.runs.RunsScreen
 import dev.harness.mobile.features.workspace.WorkspaceScreen
 import dev.harness.mobile.theme.HairlineDivider
@@ -84,14 +85,26 @@ fun HarnessAppShell(
     deviceKeySigner: DeviceKeySigner,
     modifier: Modifier = Modifier,
     pendingDeepLink: DeepLinkTarget? = null,
-    onDeepLinkConsumed: () -> Unit = {}
+    onDeepLinkConsumed: () -> Unit = {},
+    showOnboardingByDefault: Boolean = false
 ) {
     val colors = StudioNorthTheme.colors
     val scope = rememberCoroutineScope()
     val sessionState by sessionRepo.sessionState.collectAsState()
+    var showWizard by remember(showOnboardingByDefault) { mutableStateOf(showOnboardingByDefault) }
 
     if (sessionState !is SessionState.Authenticated) {
         val pairLink = pendingDeepLink as? DeepLinkTarget.Pair
+        if (showWizard && pairLink == null) {
+            OnboardingWizardScreen(
+                instanceRepo = instanceRepo,
+                sessionRepo = sessionRepo,
+                deviceKeySigner = deviceKeySigner,
+                onConnectExisting = { showWizard = false },
+                modifier = modifier
+            )
+            return
+        }
         PairEnrollScreen(
             instanceRepo = instanceRepo,
             sessionRepo = sessionRepo,
@@ -101,7 +114,8 @@ fun HarnessAppShell(
             initialCode = pairLink?.code,
             onConnected = {
                 if (pairLink != null) onDeepLinkConsumed()
-            }
+            },
+            onOpenWizard = { showWizard = true }
         )
         return
     }

@@ -40,6 +40,7 @@ public final class AppSessionStore: @unchecked Sendable {
     public var pendingGuardDecision: (approvalId: String, decision: String)?
     public var isHalted: Bool = false
     public var isPairingSheetPresented: Bool = false
+    public var isOnboardingSheetPresented: Bool = false
     public var isHaltSheetPresented: Bool = false
     public var errorMessage: String?
 
@@ -80,6 +81,7 @@ public final class AppSessionStore: @unchecked Sendable {
         }
         self.instances = registry.loadInstances()
         self.activeInstanceId = instances.first?.id
+        self.isOnboardingSheetPresented = instances.isEmpty && ProcessInfo.processInfo.environment["HARNESS_TEST_ORIGIN"] == nil
     }
 
     public func switchInstance(to id: String) {
@@ -228,6 +230,52 @@ public final class AppSessionStore: @unchecked Sendable {
             sessionId: me.session.id
         )
 
+        registry.addOrUpdateInstance(record)
+        instances = registry.loadInstances()
+        activeInstanceId = record.id
+        isPairingSheetPresented = false
+    }
+
+    public func signInWithCloudflare(
+        origin: String,
+        assertion: String,
+        deviceName: String = "iPhone"
+    ) async throws {
+        let tempClient = HarnessAPIClient(
+            origin: origin,
+            tokenProvider: { nil },
+            signer: signer
+        )
+        let optRes = try await tempClient.postMobileCloudflareOptions(
+            MobileCloudflareOptionsRequest(assertion: assertion, deviceName: deviceName)
+        )
+        let canonical = "harness-mobile-pair-v1|\(optRes.rpOrigin)|\(optRes.challengeId)|\(optRes.nonce)"
+        let signature = try await signer.sign(canonicalAscii: canonical)
+        let verifyRes = try await tempClient.postMobileCloudflareVerify(
+            MobileCloudflareVerifyRequest(
+                challengeId: optRes.challengeId,
+                deviceName: deviceName,
+                publicKeySpki: signer.publicKeySpkiBase64Url,
+                signature: signature
+            )
+        )
+        let instanceId = UUID().uuidString
+        try keychain.saveToken(verifyRes.token, for: instanceId)
+        let authedClient = HarnessAPIClient(
+            origin: origin,
+            tokenProvider: { verifyRes.token },
+            signer: signer
+        )
+        let me = try await authedClient.getMe()
+        let record = InstanceRecord(
+            id: instanceId,
+            origin: origin,
+            deviceId: verifyRes.deviceId,
+            user: me.user,
+            orgs: me.orgs,
+            selectedOrgSlug: me.orgs.first(where: { $0.slug != "personal" })?.slug ?? me.orgs.first?.slug ?? "personal",
+            sessionId: me.session.id
+        )
         registry.addOrUpdateInstance(record)
         instances = registry.loadInstances()
         activeInstanceId = record.id

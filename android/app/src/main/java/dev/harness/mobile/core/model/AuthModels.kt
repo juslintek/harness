@@ -86,6 +86,35 @@ data class MobilePairVerifyResponse(
 )
 
 @Serializable
+data class CloudflareStatusResponse(
+    val enabled: Boolean,
+    val name: String = "Cloudflare Access",
+    val teamDomain: String? = null
+)
+
+@Serializable
+data class MobileCloudflareOptionsBody(
+    val assertion: String? = null,
+    val deviceName: String? = null
+)
+
+@Serializable
+data class MobileCloudflareOptionsResponse(
+    val challengeId: String,
+    val nonce: String,
+    val rpOrigin: String? = null
+)
+
+@Serializable
+data class MobileCloudflareVerifyBody(
+    val challengeId: String,
+    val deviceName: String,
+    val platform: String = "android",
+    val publicKeySpki: String,
+    val signature: String
+)
+
+@Serializable
 data class MobileEnrollOptionsBody(
     val email: String? = null,
     val name: String? = null,

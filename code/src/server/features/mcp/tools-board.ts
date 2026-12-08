@@ -74,8 +74,7 @@ function registerReads(server: McpServer, env: ToolEnv): void {
     {
       name: "board_list",
       scope: "board",
-      description:
-        "List tasks on the projects you can see; pass the returned next as cursor for the next page",
+      description: "List visible tasks; pass returned next as cursor for next page",
       shape: {
         project: z.string().optional(),
         status: status.optional(),

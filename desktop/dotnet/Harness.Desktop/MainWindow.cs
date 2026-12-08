@@ -19,6 +19,7 @@ public sealed class MainWindow : Window
     string email = "";
     string notice = "";
     bool showConnection;
+    bool showWizard;
     long viewGeneration;
     long actionGeneration;
     CancellationTokenSource? activeAction;
@@ -122,7 +123,9 @@ public sealed class MainWindow : Window
         if (notice.Length > 0)
             page.Children.Add(new TextBlock { Text = notice, Foreground = Brush("#187543"), TextWrapping = TextWrapping.Wrap });
 
-        if (session.Phase is DesktopPhase.Connecting or DesktopPhase.Disconnected || showConnection)
+        if (showWizard)
+            RenderWizard();
+        else if (session.Phase is DesktopPhase.Connecting or DesktopPhase.Disconnected || showConnection)
             RenderConnection();
         else if (session.Phase == DesktopPhase.Authenticated)
             RenderAuthenticated();
@@ -184,7 +187,9 @@ public sealed class MainWindow : Window
             page.Children.Add(Button("Cancel", () => activeAction?.Cancel(), availableWhileBusy: true));
         }
         else
-            page.Children.Add(Button("Connect", () =>
+        {
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            actions.Children.Add(Button("Connect", () =>
             {
                 var targetOrigin = originInput.Text ?? "";
                 ClearCredentials();
@@ -202,6 +207,9 @@ public sealed class MainWindow : Window
                     Render();
                 });
             }, primary: true));
+            actions.Children.Add(Button("Setup wizard", () => { showWizard = true; Render(); }, availableWhileBusy: true));
+            page.Children.Add(actions);
+        }
         page.Children.Add(new TextBlock
         {
             Text = "Remote servers need HTTPS. HTTP works only on this computer (localhost or a loopback address).",
@@ -210,8 +218,67 @@ public sealed class MainWindow : Window
         });
     }
 
+    void RenderWizard()
+    {
+        page.Children.Add(new OnboardingWizardView(
+            origin =>
+            {
+                serverOrigin = origin;
+                showWizard = false;
+                showConnection = true;
+                Render();
+            },
+            () =>
+            {
+                showWizard = false;
+                showConnection = true;
+                Render();
+            }));
+    }
+
+    CloudflareStatus? cfStatus;
+    IReadOnlyList<OidcPublicProvider> oidcProviders = [];
+    string? ssoOriginLoaded;
+
+    void LoadSsoOptions(string origin, ApiClient client)
+    {
+        if (ssoOriginLoaded == origin) return;
+        ssoOriginLoaded = origin;
+        var ui = SynchronizationContext.Current;
+        _ = Task.Run(async () =>
+        {
+            CloudflareStatus? cf = null;
+            IReadOnlyList<OidcPublicProvider> oidc = [];
+            try { cf = await client.CloudflareStatusAsync(); } catch { }
+            try { oidc = await client.OidcPublicProvidersAsync(); } catch { }
+            void Apply()
+            {
+                if (ssoOriginLoaded != origin) return;
+                cfStatus = cf;
+                oidcProviders = oidc;
+                Render();
+            }
+            if (ui is not null) ui.Post(_ => Apply(), null);
+        });
+    }
+
+    void OpenBrowserUrl(string url)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            notice = ex.Message;
+            Render();
+        }
+    }
+
     void RenderSignIn()
     {
+        if (session.Origin is { } currentOrigin && session.Client is { } activeClient)
+            LoadSsoOptions(currentOrigin, activeClient);
         page.Children.Add(Heading("Sign in"));
         var connectedServer = new TextBlock { Text = $"Connected server: {session.Origin}", TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetName(connectedServer, "Connected server");
@@ -256,6 +323,23 @@ public sealed class MainWindow : Window
                 Render();
             });
         }, enabled: !IsBusy, primary: true));
+        if (session.Origin is { } originBase && (cfStatus?.Enabled == true || oidcProviders.Count > 0))
+        {
+            if (cfStatus is { Enabled: true } cf)
+            {
+                var label = cf.Name == "Cloudflare Access" ? "Sign in with Cloudflare" : $"Sign in with {cf.Name}";
+                page.Children.Add(Button(label, () => OpenBrowserUrl($"{originBase}/api/auth/cloudflare/start"), enabled: !IsBusy));
+            }
+            foreach (var provider in oidcProviders)
+            {
+                var p = provider;
+                page.Children.Add(Button($"Sign in with {p.Name}", () => OpenBrowserUrl($"{originBase}/api/auth/oidc/{Uri.EscapeDataString(p.Id)}/start"), enabled: !IsBusy));
+            }
+        }
+        else if (session.Origin is { } fallbackOrigin)
+        {
+            page.Children.Add(Button("Sign in in browser (Cloudflare / Passkey)", () => OpenBrowserUrl($"{fallbackOrigin}/#/login"), enabled: !IsBusy));
+        }
         page.Children.Add(Button("Change server", SwitchServer, enabled: !session.SignOutPending, availableWhileBusy: !session.SignOutPending));
         if (IsBusy && !session.SignOutPending)
         {

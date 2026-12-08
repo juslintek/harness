@@ -1,0 +1,335 @@
+{
+  "onboardingCompleteBodySchema": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "confirmPublic": {
+          "type": "boolean"
+        },
+        "generateMobilePair": {
+          "type": "boolean"
+        },
+        "startTunnel": {
+          "type": "boolean"
+        },
+        "tunnelHostname": {
+          "maxLength": 253,
+          "type": "string"
+        },
+        "tunnelProvider": {
+          "enum": [
+            "tailscale-serve",
+            "tailscale-funnel",
+            "cloudflare"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "confirmPublic": {
+          "type": "boolean"
+        },
+        "generateMobilePair": {
+          "type": "boolean"
+        },
+        "startTunnel": {
+          "type": "boolean"
+        },
+        "tunnelHostname": {
+          "maxLength": 253,
+          "type": "string"
+        },
+        "tunnelProvider": {
+          "enum": [
+            "tailscale-serve",
+            "tailscale-funnel",
+            "cloudflare"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "onboardingGuidesSchema": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "guides": {
+          "items": {
+            "properties": {
+              "installCommand": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "notes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "platform": {
+                "enum": [
+                  "macos",
+                  "linux",
+                  "windows",
+                  "android",
+                  "ios"
+                ],
+                "type": "string"
+              },
+              "role": {
+                "enum": [
+                  "full_server",
+                  "control_plane",
+                  "foreground_hub"
+                ],
+                "type": "string"
+              },
+              "serviceCommand": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "platform",
+              "label",
+              "role",
+              "summary",
+              "installCommand",
+              "serviceCommand",
+              "notes"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "instanceId": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "origin",
+        "instanceId",
+        "guides"
+      ],
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "guides": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "installCommand": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "notes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "platform": {
+                "enum": [
+                  "macos",
+                  "linux",
+                  "windows",
+                  "android",
+                  "ios"
+                ],
+                "type": "string"
+              },
+              "role": {
+                "enum": [
+                  "full_server",
+                  "control_plane",
+                  "foreground_hub"
+                ],
+                "type": "string"
+              },
+              "serviceCommand": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "platform",
+              "label",
+              "role",
+              "summary",
+              "installCommand",
+              "serviceCommand",
+              "notes"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "instanceId": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "origin",
+        "instanceId",
+        "guides"
+      ],
+      "type": "object"
+    }
+  },
+  "onboardingStatusSchema": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "cloudflareAccessEnabled": {
+          "type": "boolean"
+        },
+        "hasUsers": {
+          "type": "boolean"
+        },
+        "initialized": {
+          "type": "boolean"
+        },
+        "instanceId": {
+          "type": "string"
+        },
+        "oidcProviderCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "tunnel": {
+          "properties": {
+            "origin": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "running": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "running",
+            "origin"
+          ],
+          "type": "object"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "initialized",
+        "hasUsers",
+        "instanceId",
+        "version",
+        "platform",
+        "origin",
+        "tunnel",
+        "cloudflareAccessEnabled",
+        "oidcProviderCount"
+      ],
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "cloudflareAccessEnabled": {
+          "type": "boolean"
+        },
+        "hasUsers": {
+          "type": "boolean"
+        },
+        "initialized": {
+          "type": "boolean"
+        },
+        "instanceId": {
+          "type": "string"
+        },
+        "oidcProviderCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "tunnel": {
+          "additionalProperties": false,
+          "properties": {
+            "origin": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "running": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "running",
+            "origin"
+          ],
+          "type": "object"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "initialized",
+        "hasUsers",
+        "instanceId",
+        "version",
+        "platform",
+        "origin",
+        "tunnel",
+        "cloudflareAccessEnabled",
+        "oidcProviderCount"
+      ],
+      "type": "object"
+    }
+  }
+}

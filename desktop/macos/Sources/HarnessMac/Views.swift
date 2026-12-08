@@ -7,30 +7,39 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            switch model.backend.state {
-            case .stopped, .starting:
-                VStack(spacing: 12) {
-                    ProgressView().accessibilityLabel("Starting backend")
-                    Text("Starting backend…")
-                    LogView(lines: Array(model.backend.log.suffix(12)))
-                        .frame(maxHeight: 200)
-                }
-                .padding()
-            case .failed(let reason), .exited(let reason):
-                VStack(spacing: 12) {
-                    Label(reason, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
-                        .textSelection(.enabled)
-                    Button("Retry") { confirmRestart = true }
-                        .keyboardShortcut(.defaultAction)
-                    LogView(lines: Array(model.backend.log.suffix(20)))
-                }
-                .padding()
-            case .running:
+            if !model.onboardingCompleted {
+                OnboardingWizardView()
+            } else if model.serverMode == .remote {
                 if model.me == nil { SignInView() } else { MainView() }
+            } else {
+                switch model.backend.state {
+                case .stopped, .starting:
+                    VStack(spacing: 12) {
+                        ProgressView().accessibilityLabel("Starting backend")
+                        Text("Starting backend…")
+                        LogView(lines: Array(model.backend.log.suffix(12)))
+                            .frame(maxHeight: 200)
+                    }
+                    .padding()
+                case .failed(let reason), .exited(let reason):
+                    VStack(spacing: 12) {
+                        Label(reason, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                        HStack {
+                            Button("Retry") { confirmRestart = true }
+                                .keyboardShortcut(.defaultAction)
+                            Button("Setup Wizard") { model.reopenOnboarding() }
+                        }
+                        LogView(lines: Array(model.backend.log.suffix(20)))
+                    }
+                    .padding()
+                case .running:
+                    if model.me == nil { SignInView() } else { MainView() }
+                }
             }
         }
-        .task { await model.boot() }
+        .task(id: "\(model.onboardingCompleted)-\(model.serverMode)") { await model.boot() }
         .confirmationDialog("Restart backend?", isPresented: $confirmRestart, titleVisibility: .visible) {
             Button("Restart Backend", role: .destructive) { Task { await model.restartBackend() } }
             Button("Cancel", role: .cancel) {}
@@ -61,12 +70,15 @@ struct LogView: View {
 struct SignInView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openURL) private var openURL
     @State private var email = ""
     @State private var code = ""
     @State private var codeSent = false
     @State private var busy = false
     @State private var error: String?
     @State private var deliveryFailureCountAtRequest = 0
+    @State private var cloudflareStatus: CloudflareStatus?
+    @State private var oidcProviders: [OidcPublicProvider] = []
     @FocusState private var focus: Field?
 
     private enum Field { case email, code }
@@ -112,10 +124,28 @@ struct SignInView: View {
                 }
                 if busy { ProgressView().controlSize(.small).accessibilityLabel("Working") }
             }
+            if cloudflareStatus?.enabled == true || !oidcProviders.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    if let cf = cloudflareStatus, cf.enabled {
+                        Button(cf.name == "Cloudflare Access" ? "Sign in with Cloudflare" : "Sign in with \(cf.name)") {
+                            openBrowserSSO(path: "/api/auth/cloudflare/start")
+                        }
+                    }
+                    ForEach(oidcProviders) { provider in
+                        Button("Sign in with \(provider.name)") {
+                            openBrowserSSO(path: "/api/auth/oidc/\(provider.id)/start")
+                        }
+                    }
+                }
+            }
         }
         .frame(width: 360)
         .padding()
-        .task { focus = .email }
+        .task {
+            focus = .email
+            await loadSSOOptions()
+        }
         .onChange(of: codeSent) { focus = codeSent ? .code : .email }
         .onChange(of: model.backend.emailCodeDeliveryFailureCount) { _, count in
             guard codeSent, count > deliveryFailureCountAtRequest else { return }
@@ -166,6 +196,22 @@ struct SignInView: View {
             do { try await work() } catch { self.error = error.localizedDescription }
             busy = false
         }
+    }
+
+    private func loadSSOOptions() async {
+        guard let client = model.client else { return }
+        if let cf = try? await client.cloudflareStatus() {
+            cloudflareStatus = cf
+        }
+        if let providers = try? await client.oidcPublicProviders() {
+            oidcProviders = providers
+        }
+    }
+
+    private func openBrowserSSO(path: String) {
+        guard let client = model.client,
+              let url = URL(string: "\(client.origin)\(path)") else { return }
+        openURL(url)
     }
 }
 

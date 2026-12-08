@@ -1,47 +1,85 @@
 import { expect, test } from "bun:test";
-import { migrate, openDb } from "../../db/db";
-import { migrations } from "../../db/migrations";
-import { createUser } from "../auth/api";
-import { addAgentMember, createOrg, getMember, type MemberRow } from "../orgs/api";
-import { attachProfile, createProfile } from "../profiles/api";
+import { createPosition } from "../orgs/api";
+import { setup } from "./kit";
+import type { WakeRow } from "./repo";
 import { runMember } from "./run-input";
 
-function agentWith(readOnly: boolean | null): { read: () => boolean | undefined } {
-  const db = openDb(":memory:");
-  migrate(db, migrations);
-  const ownerUserId = createUser(db, { email: "u@x.io", name: "U", instanceAdmin: false });
-  const org = createOrg(db, {
-    name: "A",
-    slug: "acme",
-    ownerUserId,
-    ownerName: "U",
-    ownerHandle: "owner1",
-  });
-  const bot = addAgentMember(db, org.id, {
-    agentId: "claude",
-    handle: "bot",
-    displayName: "Bot",
-    specialties: [],
-  });
-  if (readOnly !== null) {
-    const profile = createProfile(db, org.id, {
-      runtime: "claude",
-      model: null,
-      persona: "",
-      skills: [],
-      scope: { readOnly },
-      fallbacks: [],
-    });
-    attachProfile(db, bot.id, profile.id);
-  }
-  return { read: () => runMember(db, getMember(db, bot.id) as MemberRow, null).readOnly };
-}
-
-test("a run is read-only when the member's profile says so", () => {
-  expect(agentWith(true).read()).toBe(true);
+const wake = (reason: WakeRow["reason"]): WakeRow => ({
+  id: `w-${reason}`,
+  memberId: "m1",
+  reason,
+  taskId: null,
+  taskNumber: null,
+  channelId: null,
+  channelName: null,
+  messageId: null,
+  detail: null,
+  causedBy: null,
+  status: "started",
+  runId: null,
+  createdAt: 0,
+  startedAt: null,
+  endedAt: null,
 });
 
-test("a member whose profile allows writes, or who has no profile, stays writable", () => {
-  expect(agentWith(false).read()).toBeUndefined();
-  expect(agentWith(null).read()).toBeUndefined();
+function setupLeadAndDev() {
+  const k = setup();
+  const lead = k.agent("lead");
+  const dev = k.agent("dev");
+  const leadPos = createPosition(k.db, {
+    orgId: k.orgId,
+    title: "Lead",
+    memberId: lead.id,
+    isManager: true,
+  });
+  createPosition(k.db, { orgId: k.orgId, title: "Dev", memberId: dev.id, reportsTo: leadPos.id });
+  return { k, lead, dev };
+}
+
+test("runMember narrows MCP scopes for work and retro wakes", () => {
+  const { k, lead, dev } = setupLeadAndDev();
+  expect(runMember(k.db, dev, null, undefined, [wake("assignment")]).scopes).toEqual([
+    "report",
+    "guard_hook",
+    "memory",
+    "board",
+    "chat",
+  ]);
+  expect(runMember(k.db, lead, null, undefined, [wake("assignment")]).scopes).toEqual([
+    "report",
+    "guard_hook",
+    "memory",
+    "board",
+    "chat",
+    "approvals_decide",
+    "hiring",
+  ]);
+  expect(runMember(k.db, lead, null, undefined, [wake("retro")]).scopes).toEqual([
+    "report",
+    "guard_hook",
+    "memory",
+    "board",
+  ]);
+});
+
+test("runMember narrows MCP scopes for policy and hiring wakes", () => {
+  const { k, lead, dev } = setupLeadAndDev();
+  expect(runMember(k.db, dev, null, undefined, [wake("policy_review")]).scopes).toEqual([
+    "report",
+    "guard_hook",
+    "memory",
+    "board",
+    "chat",
+    "policy",
+  ]);
+  expect(runMember(k.db, lead, null, undefined, [wake("hire_review")]).scopes).toEqual([
+    "report",
+    "guard_hook",
+    "memory",
+    "board",
+    "chat",
+    "hiring",
+    "profile",
+    "approvals_decide",
+  ]);
 });

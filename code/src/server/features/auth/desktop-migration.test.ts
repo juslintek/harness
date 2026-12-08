@@ -11,7 +11,7 @@ function migrateFrom43() {
   expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(
     43,
   );
-  migrate(db, migrations);
+  migrate(db, migrations.slice(0, 44));
   expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(
     44,
   );

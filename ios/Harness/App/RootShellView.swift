@@ -52,6 +52,9 @@ public struct RootShellView: View {
         .sheet(isPresented: $store.isPairingSheetPresented) {
             PairEnrollView(store: store)
         }
+        .sheet(isPresented: $store.isOnboardingSheetPresented) {
+            OnboardingWizardView(store: store)
+        }
         .sheet(isPresented: $store.isHaltSheetPresented) {
             HaltConfirmSheet(store: store)
         }
@@ -77,6 +80,11 @@ public struct RootShellView: View {
                     store.isPairingSheetPresented = true
                 } label: {
                     Label("Pair New Instance...", systemImage: "plus")
+                }
+                Button {
+                    store.isOnboardingSheetPresented = true
+                } label: {
+                    Label("Setup Wizard...", systemImage: "wand.and.stars")
                 }
             } label: {
                 HStack(spacing: 4) {

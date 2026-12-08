@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { launchdPlist, systemdUnit } from "./units";
+import { launchdPlist, systemdUnit, windowsServiceScript } from "./units";
 
 const input = { binary: "/home/u/.harness/bin/harness", home: "/home/u/.harness/home", port: 4100 };
 
@@ -54,4 +54,36 @@ test("values that could change how the manager parses the file are refused", () 
     expect(() => launchdPlist({ ...input, home: bad, label: "x", logDir: "/l" })).toThrow();
   }
   expect(() => systemdUnit({ ...input, port: 70000 })).toThrow();
+});
+
+test("windowsServiceScript generates safe PowerShell scheduled task script and rejects metacharacters", () => {
+  const script = windowsServiceScript({
+    binary: "C:\\Users\\Linas Jusys\\AppData\\Local\\Harness\\bin\\harness.exe",
+    home: "C:\\Users\\Linas Jusys\\AppData\\Local\\Harness\\home",
+    port: 4100,
+  });
+  expect(script).toContain("$ServiceName = 'HarnessServer'");
+  expect(script).toContain(
+    "$Binary = 'C:\\Users\\Linas Jusys\\AppData\\Local\\Harness\\bin\\harness.exe'",
+  );
+  expect(script).toContain("Register-ScheduledTask -TaskName $ServiceName");
+  expect(script).not.toMatch(/token|secret|password/i);
+
+  for (const bad of [
+    "C:\\bin'; calc.exe",
+    "C:\\bin$env:PATH",
+    "C:\\bin`calc",
+    "C:\\bin\nInvoke-Expression",
+    "C:\\bin%COMSPEC%",
+  ]) {
+    expect(() => windowsServiceScript({ binary: bad, home: "C:\\Harness", port: 4100 })).toThrow();
+  }
+  expect(() =>
+    windowsServiceScript({
+      binary: "C:\\harness.exe",
+      home: "C:\\Harness",
+      port: 4100,
+      serviceName: "Bad;Name",
+    }),
+  ).toThrow();
 });

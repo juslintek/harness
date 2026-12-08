@@ -5,6 +5,9 @@ import { deployRequestRoutes, type RequestRouteDeps } from "./request-routes";
 import { failInterrupted } from "./requests";
 import { deployDiscoveryRoutes, discoveryDeps } from "./routes";
 import type { DiscoveryDeps } from "./targets";
+import { launchdPlist, systemdUnit, windowsServiceScript } from "./units";
+
+export { launchdPlist, systemdUnit, windowsServiceScript };
 
 export interface DeployDeps {
   home: string;

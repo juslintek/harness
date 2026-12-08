@@ -226,6 +226,44 @@ public struct MobilePairVerifyResponse: Codable, Sendable {
     public let user: User
 }
 
+public struct CloudflareStatusResponse: Codable, Sendable {
+    public let enabled: Bool
+    public let name: String
+    public let teamDomain: String?
+}
+
+public struct MobileCloudflareOptionsRequest: Codable, Sendable {
+    public let assertion: String?
+    public let deviceName: String?
+
+    public init(assertion: String? = nil, deviceName: String? = nil) {
+        self.assertion = assertion
+        self.deviceName = deviceName
+    }
+}
+
+public struct MobileCloudflareOptionsResponse: Codable, Sendable {
+    public let challengeId: String
+    public let nonce: String
+    public let rpOrigin: String
+}
+
+public struct MobileCloudflareVerifyRequest: Codable, Sendable {
+    public let challengeId: String
+    public let deviceName: String
+    public let platform: String
+    public let publicKeySpki: String
+    public let signature: String
+
+    public init(challengeId: String, deviceName: String, platform: String = "ios", publicKeySpki: String, signature: String) {
+        self.challengeId = challengeId
+        self.deviceName = deviceName
+        self.platform = platform
+        self.publicKeySpki = publicKeySpki
+        self.signature = signature
+    }
+}
+
 public struct MobileStepUpOptionsResponse: Codable, Sendable {
     public let challengeId: String
     public let nonce: String

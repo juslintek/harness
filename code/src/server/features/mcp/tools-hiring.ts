@@ -27,7 +27,7 @@ function requestTool(server: McpServer, env: ToolEnv): void {
     {
       name: "hire_request",
       scope: "hiring",
-      description: "Ask for a new team member: interviews candidates on the available runtimes",
+      description: "Request a new team member and trigger candidate interviews",
       shape: {
         team: z.string().optional(),
         title: z.string().min(1).max(60),
@@ -57,8 +57,7 @@ function listTool(server: McpServer, env: ToolEnv): void {
     {
       name: "hire_list",
       scope: "hiring",
-      description:
-        "Open hire requests of your teams, with each candidate's answers, card and scores",
+      description: "Open hire requests for your teams with candidate answers and scores",
       shape: {},
     },
     (ctx) => {
@@ -83,8 +82,7 @@ function decideTool(server: McpServer, env: ToolEnv): void {
     {
       name: "hire_decide",
       scope: "hiring",
-      description:
-        'Hire one candidate, or pass "none" to reject all; only the manager asked to decide',
+      description: 'Decide a hire ("none" rejects all); deciding manager only',
       shape: { hire: z.string(), candidate: z.string(), reason: z.string().max(500).default("") },
     },
     (ctx, a) => {

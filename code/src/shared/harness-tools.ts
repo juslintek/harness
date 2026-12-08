@@ -38,6 +38,7 @@ export const HARNESS_TOOL_NAMES = [
   "memory",
   "lesson_propose",
   "lesson_review",
+  "harness_exec",
 ] as const;
 
 export type HarnessToolName = (typeof HARNESS_TOOL_NAMES)[number];
