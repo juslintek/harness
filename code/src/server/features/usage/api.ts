@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { UsageEfficiencyAgentRow, UsageEfficiencyView } from "../../../shared/usage";
 import { appendEvent, type NewEvent } from "../logs/api";
 import {
   type CodexProbeLauncher,
@@ -205,4 +206,90 @@ export function usageSummary(
     reportedCostUsd: r.cost,
     events: r.events,
   }));
+}
+
+interface EfficiencyDbRow {
+  agent: string;
+  runs: number;
+  turns: number;
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  cost: number | null;
+}
+
+const efficiencyMetrics = (
+  runs: number,
+  turns: number,
+  input: number,
+  output: number,
+  cacheRead: number,
+) => {
+  const denom = input + cacheRead;
+  return {
+    cacheHitRate: denom > 0 ? Number((cacheRead / denom).toFixed(4)) : 0,
+    avgTokensPerRun: runs > 0 ? Math.round((input + output) / runs) : 0,
+    avgTurnsPerRun: runs > 0 ? Number((turns / runs).toFixed(2)) : 0,
+  };
+};
+
+export function usageEfficiency(db: Database, sinceMs: number): UsageEfficiencyView {
+  const agentRows = db
+    .query<EfficiencyDbRow, [number]>(
+      `SELECT COALESCE(agent, 'unknown') AS agent,
+         COUNT(DISTINCT run_id) AS runs,
+         COUNT(*) AS turns,
+         COALESCE(SUM(gen_ai_usage_input_tokens), 0) AS input,
+         COALESCE(SUM(gen_ai_usage_output_tokens), 0) AS output,
+         COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+         COALESCE(SUM(cache_write_tokens), 0) AS cache_write,
+         CASE WHEN COUNT(reported_cost_usd) = COUNT(*) THEN SUM(reported_cost_usd) END AS cost
+       FROM events WHERE kind = 'usage' AND ts >= ?
+       GROUP BY COALESCE(agent, 'unknown') ORDER BY agent`,
+    )
+    .all(sinceMs);
+  const byAgent: UsageEfficiencyAgentRow[] = agentRows.map((r) => ({
+    agent: r.agent,
+    runs: r.runs,
+    turns: r.turns,
+    inputTokens: r.input,
+    outputTokens: r.output,
+    cacheReadTokens: r.cache_read,
+    cacheWriteTokens: r.cache_write,
+    reportedCostUsd: r.cost,
+    ...efficiencyMetrics(r.runs, r.turns, r.input, r.output, r.cache_read),
+  }));
+  const tot = db
+    .query<Omit<EfficiencyDbRow, "agent">, [number]>(
+      `SELECT COUNT(DISTINCT run_id) AS runs,
+         COUNT(*) AS turns,
+         COALESCE(SUM(gen_ai_usage_input_tokens), 0) AS input,
+         COALESCE(SUM(gen_ai_usage_output_tokens), 0) AS output,
+         COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+         COALESCE(SUM(cache_write_tokens), 0) AS cache_write,
+         CASE WHEN COUNT(*) > 0 AND COUNT(reported_cost_usd) = COUNT(*) THEN SUM(reported_cost_usd) END AS cost
+       FROM events WHERE kind = 'usage' AND ts >= ?`,
+    )
+    .get(sinceMs) ?? {
+    runs: 0,
+    turns: 0,
+    input: 0,
+    output: 0,
+    cache_read: 0,
+    cache_write: 0,
+    cost: null,
+  };
+  return {
+    since: sinceMs,
+    runs: tot.runs,
+    turns: tot.turns,
+    inputTokens: tot.input,
+    outputTokens: tot.output,
+    cacheReadTokens: tot.cache_read,
+    cacheWriteTokens: tot.cache_write,
+    reportedCostUsd: tot.cost,
+    ...efficiencyMetrics(tot.runs, tot.turns, tot.input, tot.output, tot.cache_read),
+    byAgent,
+  };
 }

@@ -6,6 +6,7 @@ import { Panel, State } from "../../ui/molecules";
 import { DesktopCard } from "./desktop-card";
 import "./integrations.css";
 import { SmtpCard } from "./smtp-card";
+import { SsoCard } from "./sso-card";
 import { TunnelCard } from "./tunnel-card";
 
 export function IntegrationsPage(): JSX.Element {
@@ -21,6 +22,7 @@ export function IntegrationsPage(): JSX.Element {
           Connections from this instance to other tools. Only instance admins see this page.
         </Help>
         <TunnelCard />
+        <SsoCard />
         <SmtpCard />
         <DesktopCard />
         <Panel title="Other connections">
@@ -73,6 +75,15 @@ export function IntegrationsPage(): JSX.Element {
                 </Help>
               </span>
               <a href="#/updates">Manage updates</a>
+            </li>
+            <li>
+              <span>
+                <b>Setup wizard</b>
+                <Help small>
+                  Install Harness services across platforms and generate client pairing codes.
+                </Help>
+              </span>
+              <a href="#/onboarding">Open setup wizard</a>
             </li>
           </ul>
         </Panel>

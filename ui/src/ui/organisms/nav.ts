@@ -74,6 +74,7 @@ const KNOWN = new Set([
   "federation",
   "deploy",
   "updates",
+  "onboarding",
   "search",
   "board",
   "chat",
@@ -98,6 +99,7 @@ export function pageTitle(): string {
   if (key === "federation") return "Federation";
   if (key === "deploy") return "Deploy";
   if (key === "updates") return "Updates";
+  if (key === "onboarding") return "Setup wizard";
   return (
     navGroups()
       .flatMap((g) => g.items)

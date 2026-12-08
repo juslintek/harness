@@ -1,6 +1,9 @@
-import { createSignal, type JSX, Match, Show, Switch } from "solid-js";
+import { onboardingStatusSchema } from "@shared/onboarding";
+import { createSignal, For, type JSX, Match, onMount, Show, Switch } from "solid-js";
+import { z } from "zod";
 import { ApiError, api } from "../api";
-import { Button } from "../ui/atoms";
+import { peekReturn } from "../return-hash";
+import { Button, ButtonLink } from "../ui/atoms";
 import { Field, Notice } from "../ui/molecules";
 import "./auth.css";
 import { AuthHead } from "./auth-head";
@@ -10,6 +13,26 @@ import { ignored, leaveLogin } from "./me";
 import { authenticate, requestChallengeSchema } from "./webauthn";
 
 const post = (body: unknown): { method: "POST"; body: unknown } => ({ method: "POST", body });
+
+const cloudflareStatusSchema = z.object({
+  enabled: z.boolean(),
+  name: z.string(),
+  teamDomain: z.string().nullable(),
+});
+
+const oidcProvidersSchema = z.array(z.object({ id: z.string(), name: z.string() }));
+
+function pendingDesktopRequestId(): string | null {
+  const fromSearch = new URLSearchParams(location.search).get("desktopRequestId")?.trim();
+  if (fromSearch) return fromSearch;
+  const fromReturn = peekReturn()?.match(/^#\/desktop\/authorize\/([^/?#]+)/)?.[1];
+  return fromReturn ?? null;
+}
+
+function appendDesktopQuery(path: string): string {
+  const id = pendingDesktopRequestId();
+  return id ? `${path}?desktopRequestId=${encodeURIComponent(id)}` : path;
+}
 
 // A wrong, used or expired code all answer 401 "unauthorized", which says nothing useful on screen.
 async function codeCall(action: Action, wrong: string, call: () => Promise<void>): Promise<void> {
@@ -25,7 +48,15 @@ async function codeCall(action: Action, wrong: string, call: () => Promise<void>
 
 type View = "passkey" | "email" | "recovery";
 
-function PasskeyLogin(props: { action: Action; go: (view: View) => void }): JSX.Element {
+type CfStatus = z.infer<typeof cloudflareStatusSchema>;
+type OidcPublicProvider = z.infer<typeof oidcProvidersSchema>[number];
+
+function PasskeyLogin(props: {
+  action: Action;
+  go: (view: View) => void;
+  cfStatus: CfStatus | null;
+  oidcProviders: OidcPublicProvider[];
+}): JSX.Element {
   const signIn = (): Promise<void> =>
     props.action.run(async () => {
       const options = await api("/api/auth/login/options", requestChallengeSchema, post({}));
@@ -37,11 +68,49 @@ function PasskeyLogin(props: { action: Action; go: (view: View) => void }): JSX.
       );
       await leaveLogin();
     });
+  const signInCloudflare = (): void => {
+    void props.action.run(async () => {
+      try {
+        await api("/api/auth/cloudflare/login", ignored, post({}));
+        await leaveLogin();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          location.assign(appendDesktopQuery("/api/auth/cloudflare/start"));
+          return;
+        }
+        throw err;
+      }
+    });
+  };
   return (
     <>
       <Button tone="primary" class="wide" disabled={props.action.busy()} onClick={signIn}>
         Sign in with a passkey
       </Button>
+      <Show when={props.cfStatus?.enabled}>
+        <Button
+          tone="secondary"
+          class="wide"
+          disabled={props.action.busy()}
+          onClick={signInCloudflare}
+        >
+          {props.cfStatus?.name && props.cfStatus.name !== "Cloudflare Access"
+            ? `Sign in with ${props.cfStatus.name}`
+            : "Sign in with Cloudflare"}
+        </Button>
+      </Show>
+      <For each={props.oidcProviders}>
+        {(provider) => (
+          <a
+            class="btn wide"
+            data-tone="secondary"
+            data-size="md"
+            href={appendDesktopQuery(`/api/auth/oidc/${encodeURIComponent(provider.id)}/start`)}
+          >
+            Sign in with {provider.name}
+          </a>
+        )}
+      </For>
       <div class="auth-links">
         <p class="auth-note">No passkey on this device?</p>
         <Button size="sm" tone="ghost" onClick={() => props.go("email")}>
@@ -178,6 +247,20 @@ function RecoveryLogin(props: { action: Action }): JSX.Element {
 export function LoginPage(): JSX.Element {
   const action = createAction();
   const [view, setView] = createSignal<View>("passkey");
+  const [needsSetup, setNeedsSetup] = createSignal(false);
+  const [cfStatus, setCfStatus] = createSignal<CfStatus | null>(null);
+  const [oidcProviders, setOidcProviders] = createSignal<OidcPublicProvider[]>([]);
+  onMount(() => {
+    void api("/api/onboarding/status", onboardingStatusSchema)
+      .then((s) => setNeedsSetup(!s.hasUsers))
+      .catch(() => undefined);
+    void api("/api/auth/cloudflare/status", cloudflareStatusSchema)
+      .then((s) => setCfStatus(s))
+      .catch(() => undefined);
+    void api("/api/auth/oidc/providers/public", oidcProvidersSchema)
+      .then((list) => setOidcProviders(list))
+      .catch(() => undefined);
+  });
   return (
     <div class="auth-screen">
       <div class="auth-card">
@@ -189,10 +272,24 @@ export function LoginPage(): JSX.Element {
             </>
           }
         />
+        <Show when={view() === "passkey" && needsSetup()}>
+          <Notice
+            tone="info"
+            title="New Harness server"
+            actions={<ButtonLink href="#/onboarding">Open setup wizard</ButtonLink>}
+          >
+            No administrator is enrolled yet.
+          </Notice>
+        </Show>
         <ErrorLine message={action.error()} />
         <Switch>
           <Match when={view() === "passkey"}>
-            <PasskeyLogin action={action} go={setView} />
+            <PasskeyLogin
+              action={action}
+              go={setView}
+              cfStatus={cfStatus()}
+              oidcProviders={oidcProviders()}
+            />
           </Match>
           <Match when={view() === "email"}>
             <EmailLogin action={action} />
@@ -208,7 +305,8 @@ export function LoginPage(): JSX.Element {
         </Show>
       </div>
       <p class="auth-note">
-        New here? An admin sends you an enrolment link. Open it to create your account.
+        New here? An admin sends you an enrolment link, or{" "}
+        <a href="#/onboarding">open the setup wizard</a> to install or connect a server.
       </p>
     </div>
   );

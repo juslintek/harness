@@ -28,6 +28,7 @@ export const LOOPBACK_PATHS: ReadonlySet<string> = new Set([
   "/mcp/local",
   "/api/guard/hook",
   "/api/health",
+  "/api/onboarding/status",
 ]);
 
 export interface PeerServer {
@@ -71,8 +72,12 @@ const MOB_BEARER_RE = /^Bearer hmob_[A-Za-z0-9_-]{40,50}$/;
 const MOBILE_PUBLIC_PATHS = new Set([
   "/api/auth/mobile/pair/options",
   "/api/auth/mobile/pair/verify",
+  "/api/auth/mobile/cloudflare/options",
+  "/api/auth/mobile/cloudflare/verify",
   "/mobile/pair/options",
   "/mobile/pair/verify",
+  "/mobile/cloudflare/options",
+  "/mobile/cloudflare/verify",
 ]);
 const MOBILE_ENROLL_RE = /^(?:\/api\/auth)?\/mobile\/enroll\/[^/]+\/(options|verify)$/;
 

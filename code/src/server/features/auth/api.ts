@@ -1,3 +1,4 @@
+import { isCloudflareAccessEnabled } from "./cloudflare-access-repo";
 import {
   claimEnrollment,
   completeEnrollment,
@@ -22,6 +23,8 @@ import {
   sessionMiddleware,
   stepUpRequired,
 } from "./middleware";
+import { createMobilePairCode } from "./mobile-pair";
+import { listProviders as listOidcProviders } from "./oidc-repo";
 import {
   finishLogin,
   finishRegistration,
@@ -50,6 +53,7 @@ export {
   completeEnrollment,
   countUsers,
   createEnrollment,
+  createMobilePairCode,
   createSession,
   createUser,
   enrollmentUser,
@@ -62,7 +66,9 @@ export {
   hasFreshStepUp,
   hasPasskey,
   hostGuard,
+  isCloudflareAccessEnabled,
   isDirectLoopback,
+  listOidcProviders,
   listSessions,
   loginOptions,
   mutationOriginGuard,

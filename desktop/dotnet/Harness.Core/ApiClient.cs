@@ -139,6 +139,15 @@ public sealed partial class ApiClient : IDisposable
     public async Task<Health> HealthAsync(CancellationToken ct = default) =>
         Decode<Health>(await SendAsync(HttpMethod.Get, "/api/health", null, ct));
 
+    public async Task<OnboardingStatus> OnboardingStatusAsync(CancellationToken ct = default) =>
+        Decode<OnboardingStatus>(await SendAsync(HttpMethod.Get, "/api/onboarding/status", null, ct));
+
+    public async Task<CloudflareStatus> CloudflareStatusAsync(CancellationToken ct = default) =>
+        Decode<CloudflareStatus>(await SendAsync(HttpMethod.Get, "/api/auth/cloudflare/status", null, ct));
+
+    public async Task<IReadOnlyList<OidcPublicProvider>> OidcPublicProvidersAsync(CancellationToken ct = default) =>
+        Decode<List<OidcPublicProvider>>(await SendAsync(HttpMethod.Get, "/api/auth/oidc/providers/public", null, ct));
+
     public async Task RequestCodeAsync(string email, CancellationToken ct = default) =>
         await SendAsync(HttpMethod.Post, "/api/auth/email/request", new { email }, ct);
 

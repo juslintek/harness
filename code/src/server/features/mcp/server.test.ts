@@ -149,3 +149,17 @@ test("GET and DELETE get 405", async () => {
     expect(res.status).toBe(405);
   }
 });
+
+test("tools/list only exposes tools allowed by the token scope", async () => {
+  const client = await connect({ authorization: `Bearer ${token}` });
+  const { tools } = await client.listTools();
+  expect(tools.map((t) => t.name).sort()).toEqual(["report", "whoami"]);
+  await client.close();
+
+  const memClient = await connect({
+    authorization: `Bearer ${mintRunToken(db, "run-9", ["report", "memory"])}`,
+  });
+  const memTools = await memClient.listTools();
+  expect(memTools.tools.map((t) => t.name).sort()).toEqual(["report", "whoami"]);
+  await memClient.close();
+});

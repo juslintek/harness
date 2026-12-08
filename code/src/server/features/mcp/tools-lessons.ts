@@ -30,7 +30,7 @@ export function registerLessonTools(server: McpServer, env: ToolEnv): void {
       name: "lesson_propose",
       scope: "memory",
       description:
-        "After a task you did is done: propose 1 to 3 short, self-contained lessons a teammate will need in a later task. A reviewer accepts or rejects them. Never include secrets.",
+        "Propose 1-3 short lessons after finishing a task (no secrets); reviewed before saving.",
       shape: { taskId: z.string(), lessons: z.array(z.string()).min(1).max(3) },
     },
     async (ctx, a) => {
@@ -51,8 +51,7 @@ export function registerLessonTools(server: McpServer, env: ToolEnv): void {
     {
       name: "lesson_review",
       scope: "memory",
-      description:
-        "Accept or reject a proposed lesson of a teammate, with a short reason. You may pass `body` to tighten the wording when accepting.",
+      description: "Accept or reject a proposed lesson with reason and optional edited body.",
       shape: {
         lessonId: z.string(),
         decision: z.enum(["accept", "reject"]),

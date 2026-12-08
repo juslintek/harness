@@ -22,18 +22,40 @@ export function wakeProject(db: Database, wake: WakeRow): string | null {
   return task?.projectId ?? channel?.projectId ?? null;
 }
 
-function scopesFor(db: Database, member: MemberRow): TokenScope[] {
-  const scopes: TokenScope[] = [
-    "report",
-    "guard_hook",
-    "board",
-    "chat",
-    "hiring",
-    "profile",
-    "policy",
-    "memory",
-  ];
-  if (managerPositionsOf(db, member.id).length > 0) scopes.push("approvals_decide");
+function scopesFor(db: Database, member: MemberRow, wakes?: WakeRow[]): TokenScope[] {
+  const scopes: TokenScope[] = ["report", "guard_hook", "memory"];
+  const manager = managerPositionsOf(db, member.id).length > 0;
+  if (!wakes || wakes.length === 0) {
+    scopes.push("board", "chat", "hiring", "profile", "policy");
+    if (manager) scopes.push("approvals_decide");
+    return scopes;
+  }
+  const reasons = new Set(wakes.map((w) => w.reason));
+  if (wakes.every((w) => w.reason === "retro" || w.reason === "lesson_review")) {
+    scopes.push("board");
+    return scopes;
+  }
+  scopes.push("board", "chat");
+  const hasHiring =
+    reasons.has("hire_review") ||
+    reasons.has("hire_decision") ||
+    reasons.has("onboarding") ||
+    reasons.has("approval_resolved");
+  const hasWork =
+    reasons.has("assignment") ||
+    reasons.has("comment") ||
+    reasons.has("mention") ||
+    reasons.has("laya_mention") ||
+    reasons.has("subtask") ||
+    reasons.has("schedule") ||
+    reasons.has("run_now");
+  if (hasHiring) {
+    scopes.push("hiring", "profile");
+    if (manager) scopes.push("approvals_decide");
+  } else if (hasWork && manager) {
+    scopes.push("approvals_decide", "hiring");
+  }
+  if (reasons.has("policy_review")) scopes.push("policy");
   return scopes;
 }
 
@@ -50,11 +72,12 @@ export function runMember(
   member: MemberRow,
   projectId: string | null,
   memoryIndex?: string,
+  wakes?: WakeRow[],
 ): RunMember {
   return {
     memberId: member.id,
     orgId: member.orgId,
-    scopes: scopesFor(db, member),
+    scopes: scopesFor(db, member, wakes),
     ...(isReadOnly(db, member) ? { readOnly: true } : {}),
     ...(projectId === null ? {} : { projectId }),
     ...(memoryIndex === undefined ? {} : { memoryIndex }),

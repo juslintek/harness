@@ -1,0 +1,232 @@
+{
+  "usageEfficiencySchema": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "avgTokensPerRun": {
+          "type": "number"
+        },
+        "avgTurnsPerRun": {
+          "type": "number"
+        },
+        "byAgent": {
+          "items": {
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "avgTokensPerRun": {
+                "type": "number"
+              },
+              "avgTurnsPerRun": {
+                "type": "number"
+              },
+              "cacheHitRate": {
+                "type": "number"
+              },
+              "cacheReadTokens": {
+                "type": "number"
+              },
+              "cacheWriteTokens": {
+                "type": "number"
+              },
+              "inputTokens": {
+                "type": "number"
+              },
+              "outputTokens": {
+                "type": "number"
+              },
+              "reportedCostUsd": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "runs": {
+                "type": "number"
+              },
+              "turns": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "agent",
+              "runs",
+              "turns",
+              "inputTokens",
+              "outputTokens",
+              "cacheReadTokens",
+              "cacheWriteTokens",
+              "cacheHitRate",
+              "avgTokensPerRun",
+              "avgTurnsPerRun",
+              "reportedCostUsd"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "cacheHitRate": {
+          "type": "number"
+        },
+        "cacheReadTokens": {
+          "type": "number"
+        },
+        "cacheWriteTokens": {
+          "type": "number"
+        },
+        "inputTokens": {
+          "type": "number"
+        },
+        "outputTokens": {
+          "type": "number"
+        },
+        "reportedCostUsd": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "runs": {
+          "type": "number"
+        },
+        "since": {
+          "type": "number"
+        },
+        "turns": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "since",
+        "runs",
+        "turns",
+        "inputTokens",
+        "outputTokens",
+        "cacheReadTokens",
+        "cacheWriteTokens",
+        "cacheHitRate",
+        "avgTokensPerRun",
+        "avgTurnsPerRun",
+        "reportedCostUsd",
+        "byAgent"
+      ],
+      "type": "object"
+    },
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "avgTokensPerRun": {
+          "type": "number"
+        },
+        "avgTurnsPerRun": {
+          "type": "number"
+        },
+        "byAgent": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "avgTokensPerRun": {
+                "type": "number"
+              },
+              "avgTurnsPerRun": {
+                "type": "number"
+              },
+              "cacheHitRate": {
+                "type": "number"
+              },
+              "cacheReadTokens": {
+                "type": "number"
+              },
+              "cacheWriteTokens": {
+                "type": "number"
+              },
+              "inputTokens": {
+                "type": "number"
+              },
+              "outputTokens": {
+                "type": "number"
+              },
+              "reportedCostUsd": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "runs": {
+                "type": "number"
+              },
+              "turns": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "agent",
+              "runs",
+              "turns",
+              "inputTokens",
+              "outputTokens",
+              "cacheReadTokens",
+              "cacheWriteTokens",
+              "cacheHitRate",
+              "avgTokensPerRun",
+              "avgTurnsPerRun",
+              "reportedCostUsd"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "cacheHitRate": {
+          "type": "number"
+        },
+        "cacheReadTokens": {
+          "type": "number"
+        },
+        "cacheWriteTokens": {
+          "type": "number"
+        },
+        "inputTokens": {
+          "type": "number"
+        },
+        "outputTokens": {
+          "type": "number"
+        },
+        "reportedCostUsd": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "runs": {
+          "type": "number"
+        },
+        "since": {
+          "type": "number"
+        },
+        "turns": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "since",
+        "runs",
+        "turns",
+        "inputTokens",
+        "outputTokens",
+        "cacheReadTokens",
+        "cacheWriteTokens",
+        "cacheHitRate",
+        "avgTokensPerRun",
+        "avgTurnsPerRun",
+        "reportedCostUsd",
+        "byAgent"
+      ],
+      "type": "object"
+    }
+  }
+}

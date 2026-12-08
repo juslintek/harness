@@ -6,8 +6,7 @@ import { ensureProfile, profileOfMember, submitCard } from "../profiles/api";
 import { defineCandidateTool, defineTool, fail, type ToolEnv } from "./tools-kit";
 
 const cardShape = { card: z.record(z.string(), z.unknown()) };
-const CARD_DESCRIPTION =
-  "Submit your self-description card; invalid fields come back as text so you can retry";
+const CARD_DESCRIPTION = "Submit your profile card (validation errors return as text)";
 
 function submit(db: ToolEnv["db"], profileId: string, card: unknown): string {
   const result = submitCard(db, profileId, card);
@@ -21,7 +20,7 @@ function registerGet(server: McpServer, env: ToolEnv): void {
     {
       name: "profile_get",
       scope: "profile",
-      description: "Your own profile, or a teammate's by handle: card, runtime, model and skills",
+      description: "Profile (card, runtime, model, skills) for self or @handle",
       shape: { handle: z.string().optional() },
     },
     (ctx, a) => {

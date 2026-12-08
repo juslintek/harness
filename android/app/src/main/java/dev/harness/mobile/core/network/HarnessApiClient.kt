@@ -145,6 +145,32 @@ class HarnessApiClient(
         return execute(req)
     }
 
+    fun cloudflareStatus(): CloudflareStatusResponse {
+        val req = Request.Builder()
+            .url("$baseUrl/api/auth/cloudflare/status")
+            .get()
+            .build()
+        return execute(req)
+    }
+
+    fun cloudflareMobileOptions(body: MobileCloudflareOptionsBody): MobileCloudflareOptionsResponse {
+        val reqBody = json.encodeToString(body).toRequestBody(jsonMediaType)
+        val req = Request.Builder()
+            .url("$baseUrl/api/auth/mobile/cloudflare/options")
+            .post(reqBody)
+            .build()
+        return execute(req)
+    }
+
+    fun cloudflareMobileVerify(body: MobileCloudflareVerifyBody): MobilePairVerifyResponse {
+        val reqBody = json.encodeToString(body).toRequestBody(jsonMediaType)
+        val req = Request.Builder()
+            .url("$baseUrl/api/auth/mobile/cloudflare/verify")
+            .post(reqBody)
+            .build()
+        return execute(req)
+    }
+
     fun enrollOptions(code: String, body: MobileEnrollOptionsBody): MobileEnrollOptionsResponse {
         val reqBody = json.encodeToString(body).toRequestBody(jsonMediaType)
         val req = Request.Builder()

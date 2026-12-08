@@ -34,6 +34,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.harness.mobile.core.crypto.DeviceKeySigner
+import dev.harness.mobile.core.model.MobileCloudflareOptionsBody
+import dev.harness.mobile.core.model.MobileCloudflareVerifyBody
 import dev.harness.mobile.core.model.MobileEnrollOptionsBody
 import dev.harness.mobile.core.model.MobileEnrollVerifyBody
 import dev.harness.mobile.core.model.MobilePairVerifyBody
@@ -57,7 +59,8 @@ fun PairEnrollScreen(
     modifier: Modifier = Modifier,
     initialOrigin: String? = null,
     initialCode: String? = null,
-    onConnected: () -> Unit = {}
+    onConnected: () -> Unit = {},
+    onOpenWizard: (() -> Unit)? = null
 ) {
     val colors = StudioNorthTheme.colors
     val scope = rememberCoroutineScope()
@@ -273,6 +276,98 @@ fun PairEnrollScreen(
                     .fillMaxWidth()
                     .testTag("button.toggle_enroll_mode")
             )
+
+            Spacer(modifier = Modifier.height(8.dp))
+            var showCloudflare by remember { mutableStateOf(false) }
+            var cfAssertion by remember { mutableStateOf("") }
+            SecondaryLinkButton(
+                text = if (showCloudflare) "Hide Cloudflare Access SSO" else "Sign in with Cloudflare Access",
+                onClick = { showCloudflare = !showCloudflare },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("button.toggle_cloudflare")
+            )
+            if (showCloudflare) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = cfAssertion,
+                    onValueChange = { cfAssertion = it },
+                    label = { Text("Cloudflare Access JWT (CF_Authorization)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input.cf_assertion")
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                ActionPill(
+                    text = if (isLoading) "Verifying..." else "Verify Cloudflare SSO",
+                    enabled = !isLoading && instanceUrl.isNotBlank() && cfAssertion.isNotBlank(),
+                    modifier = Modifier.testTag("button.cloudflare_signin"),
+                    onClick = {
+                        isLoading = true
+                        errorMessage = null
+                        scope.launch {
+                            try {
+                                val cleanUrl = instanceUrl.trim().trimEnd('/')
+                                instanceRepo.addInstance("Instance", cleanUrl)
+                                val client = HarnessApiClient(
+                                    baseUrl = cleanUrl,
+                                    tokenProvider = { null },
+                                    signerProvider = { deviceKeySigner }
+                                )
+                                val token = withContext(Dispatchers.IO) {
+                                    val opt = client.cloudflareMobileOptions(
+                                        MobileCloudflareOptionsBody(
+                                            assertion = cfAssertion.trim(),
+                                            deviceName = "Android Device"
+                                        )
+                                    )
+                                    val canonical = DeviceKeySigner.buildPairPayload(
+                                        rpOrigin = opt.rpOrigin ?: cleanUrl,
+                                        challengeId = opt.challengeId,
+                                        nonce = opt.nonce
+                                    )
+                                    val sig = deviceKeySigner.sign(canonical)
+                                    val ver = client.cloudflareMobileVerify(
+                                        MobileCloudflareVerifyBody(
+                                            challengeId = opt.challengeId,
+                                            deviceName = "Android Device",
+                                            platform = "android",
+                                            publicKeySpki = deviceKeySigner.getPublicKeySpki(),
+                                            signature = sig
+                                        )
+                                    )
+                                    ver.token
+                                }
+                                val authedClient = HarnessApiClient(
+                                    baseUrl = cleanUrl,
+                                    tokenProvider = { token },
+                                    signerProvider = { deviceKeySigner }
+                                )
+                                val me = withContext(Dispatchers.IO) { authedClient.getMe() }
+                                sessionRepo.authenticate(token, me)
+                                onConnected()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                errorMessage = e.message ?: "Cloudflare sign-in failed"
+                            } finally {
+                                isLoading = false
+                            }
+                        }
+                    }
+                )
+            }
+            if (onOpenWizard != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                SecondaryLinkButton(
+                    text = "Set up or host a Harness server",
+                    onClick = onOpenWizard,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("button.open_onboarding_wizard")
+                )
+            }
         }
     }
 }

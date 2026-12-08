@@ -6,6 +6,10 @@ export function rememberReturn(hash: string): void {
   returnHash = hash;
 }
 
+export function peekReturn(): string | null {
+  return returnHash;
+}
+
 export function takeReturn(): string {
   const hash = returnHash || "#/";
   returnHash = null;

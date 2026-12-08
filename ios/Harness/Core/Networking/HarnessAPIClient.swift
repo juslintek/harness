@@ -173,4 +173,21 @@ public final class HarnessAPIClient: Sendable {
         let req = try buildRequest(path: "/api/auth/mobile/enroll/\(code)/verify", method: "POST", body: bodyData)
         return try await send(req, allowStepUpRetry: false)
     }
+
+    public func getCloudflareStatus() async throws -> CloudflareStatusResponse {
+        let req = try buildRequest(path: "/api/auth/cloudflare/status", method: "GET")
+        return try await send(req, allowStepUpRetry: false)
+    }
+
+    public func postMobileCloudflareOptions(_ body: MobileCloudflareOptionsRequest) async throws -> MobileCloudflareOptionsResponse {
+        let bodyData = try JSONEncoder().encode(body)
+        let req = try buildRequest(path: "/api/auth/mobile/cloudflare/options", method: "POST", body: bodyData)
+        return try await send(req, allowStepUpRetry: false)
+    }
+
+    public func postMobileCloudflareVerify(_ body: MobileCloudflareVerifyRequest) async throws -> MobilePairVerifyResponse {
+        let bodyData = try JSONEncoder().encode(body)
+        let req = try buildRequest(path: "/api/auth/mobile/cloudflare/verify", method: "POST", body: bodyData)
+        return try await send(req, allowStepUpRetry: false)
+    }
 }

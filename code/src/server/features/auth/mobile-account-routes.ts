@@ -10,14 +10,13 @@ import {
   getMobileDeviceById,
   getMobileDeviceForSession,
   insertMobileChallenge,
-  insertPairCode,
   listMobileDevices,
   recordStepUp,
 } from "./mobile-devices";
+import { createMobilePairCode } from "./mobile-pair";
 import type { Rp } from "./passkeys";
 import { invalidBody, parseBody } from "./routes";
 
-const FIVE_MIN_MS = 5 * 60 * 1000;
 const TWO_MIN_MS = 2 * 60 * 1000;
 
 function stepUpVerifyHandler(db: Database, rp: Rp) {
@@ -46,10 +45,7 @@ function stepUpVerifyHandler(db: Database, rp: Rp) {
 export function mobileAccountRoutes(app: Hono<AuthEnv>, db: Database, rp: Rp): void {
   app.post("/mobile/pair/start", requireStepUp, (c) => {
     const actor = c.get("actor");
-    const code = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-    const expiresAt = insertPairCode(db, actor.userId, code, FIVE_MIN_MS);
-    const uri = `harness://pair?origin=${encodeURIComponent(rp.origin)}&code=${encodeURIComponent(code)}`;
-    return c.json({ code, expiresAt, uri }, 201);
+    return c.json(createMobilePairCode(db, actor.userId, rp.origin), 201);
   });
 
   app.post("/mobile/step-up/options", (c) => {

@@ -47,6 +47,17 @@ public struct Me: Codable, Sendable, Equatable {
     public let orgs: [Org]
 }
 
+public struct CloudflareStatus: Codable, Sendable, Equatable {
+    public let enabled: Bool
+    public let name: String
+    public let teamDomain: String?
+}
+
+public struct OidcPublicProvider: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+}
+
 /// `role` is only present on the copies inside `/api/auth/me`.
 public struct Org: Codable, Sendable, Equatable, Identifiable, Hashable {
     public let id: String
@@ -248,9 +259,13 @@ public final class APIClient: Sendable {
     public let origin: String
     private let session: URLSession
 
-    public init(port: Int) {
+    public convenience init(port: Int) {
         // The server only accepts a localhost Origin/Host pair, not 127.0.0.1.
-        origin = "http://localhost:\(port)"
+        self.init(origin: "http://localhost:\(port)")
+    }
+
+    public init(origin: String) {
+        self.origin = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
         session = URLSession(configuration: configuration)
@@ -258,6 +273,18 @@ public final class APIClient: Sendable {
 
     public func health() async throws -> Health {
         try decode(await send("GET", "/api/health"))
+    }
+
+    public func onboardingStatus() async throws -> OnboardingStatus {
+        try decode(await send("GET", "/api/onboarding/status"))
+    }
+
+    public func cloudflareStatus() async throws -> CloudflareStatus {
+        try decode(await send("GET", "/api/auth/cloudflare/status"))
+    }
+
+    public func oidcPublicProviders() async throws -> [OidcPublicProvider] {
+        try decode(await send("GET", "/api/auth/oidc/providers/public"))
     }
 
     public func requestCode(email: String) async throws {
@@ -290,8 +317,9 @@ public final class APIClient: Sendable {
     /// seeded session; the app itself signs in through the email code flow.
     public func installSessionCookie(_ pair: String) {
         let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
+        let domain = URL(string: origin)?.host ?? "localhost"
         guard parts.count == 2,
-              let cookie = HTTPCookie(properties: [.name: parts[0], .value: parts[1], .domain: "localhost", .path: "/"])
+              let cookie = HTTPCookie(properties: [.name: parts[0], .value: parts[1], .domain: domain, .path: "/"])
         else { return }
         session.configuration.httpCookieStorage?.setCookie(cookie)
     }

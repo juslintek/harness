@@ -1,12 +1,10 @@
 import { z } from "zod";
+import { fetchJsonNoRedirect, isAllowedHttpsOrLocalUrl } from "./jwt-verify";
 import { type Identity, type IdTokenExpectation, verifyIdToken } from "./oidc-jwt";
 import type { OidcProvider } from "./oidc-repo";
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING = 1000;
-const FETCH_TIMEOUT_MS = 5000;
-const MAX_BODY_BYTES = 1_000_000;
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 interface PendingLogin {
   providerId: string;
@@ -20,36 +18,7 @@ interface PendingLogin {
 // Lost on restart on purpose: a login that was in flight just starts again.
 const pending = new Map<string, PendingLogin>();
 
-// Plain http is for loopback only, so tests and local development work without TLS; every
-// other provider endpoint must be https.
-export function isAllowedProviderUrl(raw: string): boolean {
-  try {
-    const url = new URL(raw);
-    if (url.username || url.password || url.hash) return false;
-    return url.protocol === "https:" || (url.protocol === "http:" && LOCAL_HOSTS.has(url.hostname));
-  } catch {
-    return false;
-  }
-}
-
-// Redirects are never followed: a provider that answers with one is treated as unavailable, so a
-// compromised or misconfigured host cannot steer these server-side requests to another host.
-async function fetchJson(url: string, init: RequestInit = {}): Promise<unknown> {
-  if (!isAllowedProviderUrl(url)) return null;
-  try {
-    const res = await fetch(url, {
-      ...init,
-      redirect: "manual",
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    const bytes = await res.arrayBuffer();
-    if (bytes.byteLength > MAX_BODY_BYTES) return null;
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    return null;
-  }
-}
+export const isAllowedProviderUrl: (raw: string) => boolean = isAllowedHttpsOrLocalUrl;
 
 interface Discovery {
   issuer: string;
@@ -66,7 +35,9 @@ const discoveryDoc: z.ZodType<Discovery> = z.object({
 });
 
 async function discover(issuer: string): Promise<Discovery | null> {
-  const body = await fetchJson(`${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`);
+  const body = await fetchJsonNoRedirect(
+    `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`,
+  );
   const doc = discoveryDoc.safeParse(body);
   if (!doc.success || doc.data.issuer !== issuer) return null;
   const urls = [doc.data.authorization_endpoint, doc.data.token_endpoint, doc.data.jwks_uri];
@@ -141,13 +112,13 @@ export async function redeemCode(
   });
   if (clientSecret) form.set("client_secret", clientSecret);
   const token = tokenResponse.safeParse(
-    await fetchJson(doc.token_endpoint, {
+    await fetchJsonNoRedirect(doc.token_endpoint, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body: form,
     }),
   );
-  const jwks = jwksDoc.safeParse(await fetchJson(doc.jwks_uri));
+  const jwks = jwksDoc.safeParse(await fetchJsonNoRedirect(doc.jwks_uri));
   if (!token.success || !jwks.success) return null;
   const want: IdTokenExpectation = {
     issuer: provider.issuer,

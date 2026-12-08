@@ -33,6 +33,7 @@ var scenarios = new (string Name, Func<Task> Run)[]
     ("stalled-child-times-out-and-is-killed", StalledChildTimesOutAndIsKilled),
     ("origin-validation", OriginValidation),
     ("chat-path-and-response-contract", ChatApiCheck.Run),
+    ("onboarding-guides-and-service-args", OnboardingGuidesCheck),
     ("remote-origin-live-backend", RemoteOriginLiveBackend),
     ("redirect-does-not-forward-verification", RedirectDoesNotForwardVerification),
     ("start-health-stop-leaves-no-child", StartHealthStop),
@@ -67,6 +68,22 @@ foreach (var (name, run) in scenarios)
     }
 }
 return failed ? 1 : 0;
+
+Task OnboardingGuidesCheck()
+{
+    var keys = OnboardingGuides.All.Select(g => g.Key).ToArray();
+    Expect(keys.SequenceEqual(["windows", "linux", "macos", "android", "ios"]), "expected all 5 platform guides");
+    var args = OnboardingGuides.ServiceInstallArguments(4100, "/tmp/harness-home");
+    Expect(args.SequenceEqual(["service", "install", "--port", "4100", "--host", "127.0.0.1", "--home", "/tmp/harness-home"]), "unexpected service install args");
+    var opts = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+    var cf = System.Text.Json.JsonSerializer.Deserialize<CloudflareStatus>(
+        """{"enabled":true,"name":"Cloudflare Access","teamDomain":"acme.cloudflareaccess.com"}""", opts);
+    Expect(cf is { Enabled: true, TeamDomain: "acme.cloudflareaccess.com" }, "cloudflare status decode mismatch");
+    var oidc = System.Text.Json.JsonSerializer.Deserialize<List<OidcPublicProvider>>(
+        """[{"id":"p1","name":"Cloudflare OIDC"}]""", opts);
+    Expect(oidc is { Count: 1 } && oidc[0].Id == "p1", "oidc provider decode mismatch");
+    return Task.CompletedTask;
+}
 
 async Task StalledChildTimesOutAndIsKilled()
 {

@@ -115,8 +115,10 @@ export function registerManagerTools(server: McpServer, env: ToolEnv): void {
       name: "team_roster",
       scope: "board",
       description:
-        "Your direct and indirect reports: handle, position, runtime, model, card summary, specialties, open assigned tasks and budget state",
+        "Reports: handle, position, runtime, model, summary, specialties, openTasks, budget",
       shape: {},
+      visibleWhen: (e) =>
+        e.identity.memberId !== null && directReportsOf(e.db, e.identity.memberId).length > 0,
     },
     (ctx) => {
       const direct = new Set(directReportsOf(ctx.db, ctx.memberId));
@@ -129,8 +131,7 @@ export function registerManagerTools(server: McpServer, env: ToolEnv): void {
     {
       name: "task_delegate",
       scope: "board",
-      description:
-        "Split off a subtask of a task and hand it to one of your reports; they are assigned and told in the project channel. Returns the subtask number",
+      description: "Split a subtask to a report and notify them in channel. Returns subtask number",
       shape: {
         task: z.union([z.number().int(), z.string()]),
         to: z.string(),
@@ -138,6 +139,8 @@ export function registerManagerTools(server: McpServer, env: ToolEnv): void {
         description: z.string().max(20000).optional(),
         estimateMinutes: z.number().int().positive().optional(),
       },
+      visibleWhen: (e) =>
+        e.identity.memberId !== null && directReportsOf(e.db, e.identity.memberId).length > 0,
     },
     (ctx, a) => delegate(env, ctx, a),
   );

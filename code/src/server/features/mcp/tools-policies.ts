@@ -44,8 +44,7 @@ function readTools(server: McpServer, env: ToolEnv): void {
     {
       name: "policy_get",
       scope: "policy",
-      description:
-        "The policies that apply to you now, each with the layer that decides it and the chain of layers above",
+      description: "Effective policies for you and deciding layer chain",
       shape: { key: key.optional() },
     },
     (ctx, a) =>
@@ -64,8 +63,7 @@ function proposeTool(server: McpServer, env: ToolEnv): void {
     {
       name: "policy_propose",
       scope: "policy",
-      description:
-        "Propose a policy value for yourself; a manager of yours or a person decides it. Name reviewers by handle to have them comment first",
+      description: "Propose a policy change for yourself with optional reviewers",
       shape: {
         key,
         value: z.unknown(),
@@ -126,8 +124,7 @@ function decideTool(server: McpServer, env: ToolEnv): void {
     {
       name: "policy_decide",
       scope: "policy",
-      description:
-        "Approve or reject a policy proposal of one of your reports; you can never approve a loosening of a tighten-only policy",
+      description: "Decide a report's policy proposal (cannot loosen tighten-only policies)",
       shape: {
         proposal: z.string(),
         decision: z.enum(["approve", "reject"]),

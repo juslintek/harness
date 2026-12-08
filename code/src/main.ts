@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { runAcpAdapter } from "./server/acp-adapter";
 import { loadConfig } from "./server/config";
+import { runCtl } from "./server/ctl";
 import { ensureInstance, lockHome, migrate, openDb } from "./server/db/db";
 import { migrations } from "./server/db/migrations";
 import { firstRunEnrollment } from "./server/features/auth/api";
@@ -43,6 +44,7 @@ import { consoleEmailCode, MAX_REQUEST_BODY_BYTES } from "./server/http";
 import { createOriginApp } from "./server/origin-app";
 import { isCompiledBinary, resolveUiDist } from "./server/packaged";
 import { closeRealtimeSockets, type WsData, websocket, wireRealtime } from "./server/realtime";
+import { runServiceCli } from "./server/service-install";
 import { drainStops } from "./server/shutdown";
 import { documentSecurityHeaders, staticResponse } from "./server/ui-dist";
 import { version } from "./server/version";
@@ -54,6 +56,8 @@ const cmd = Bun.argv[2];
 if (cmd === "swap") process.exit(await runSwapCli(Bun.argv.slice(3)));
 if (cmd === "guard-hook") process.exit(await runGuardHook());
 if (cmd === "srt") process.exit(await runSrtCli(Bun.argv.slice(3)));
+if (cmd === "service") process.exit(await runServiceCli(Bun.argv.slice(3)));
+if (cmd === "ctl") process.exit(await runCtl(Bun.argv.slice(3)));
 if (cmd === "--version" || cmd === "-v" || cmd === "version") {
   console.log(version);
   process.exit(0);
@@ -61,7 +65,7 @@ if (cmd === "--version" || cmd === "-v" || cmd === "version") {
 if (cmd === "acp-adapter") {
   await runAcpAdapter(Bun.argv.slice(3));
 } else if (cmd !== undefined && cmd !== "serve") {
-  console.error(`unknown command: ${cmd}\nusage: harness [serve | --version]`);
+  console.error(`unknown command: ${cmd}\nusage: harness [serve | service | ctl | --version]`);
   process.exit(2);
 } else {
   await startServer();

@@ -1,0 +1,72 @@
+.onb-wrap {
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 3.5rem;
+  display: grid;
+  gap: 1.25rem;
+}
+
+.onb-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.onb-head h1 {
+  margin: 0;
+  font-size: 1.5rem;
+}
+
+.onb-modes,
+.onb-platforms {
+  display: grid;
+  gap: 0.6rem;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+}
+
+.onb-choice {
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 0.8rem 0.9rem;
+  cursor: pointer;
+  display: grid;
+  gap: 0.25rem;
+  color: inherit;
+  font: inherit;
+}
+
+.onb-choice[data-selected="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+
+.onb-stack {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.onb-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.onb-notes {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.9rem;
+  color: var(--ink-muted);
+}
+
+.onb-pair-uri {
+  word-break: break-all;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}

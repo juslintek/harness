@@ -51,6 +51,8 @@ struct HarnessMacApp: App {
             // Cmd-N and Cmd-R belong to New Task and Refresh on the board.
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Harness") {
+                Button("Setup Wizard…") { model.reopenOnboarding() }
+                Divider()
                 Button("Refresh Account") { Task { await model.refresh() } }
                     .disabled(model.me == nil)
                 Button("Sign Out") { Task { await model.signOut() } }
