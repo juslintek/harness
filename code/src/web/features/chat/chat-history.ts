@@ -135,9 +135,14 @@ export class MessageHistory {
     }
   }
 
+  private rootBoundary(root?: MessageView): MessageView | undefined {
+    if (!root || root.id.length >= 64) return;
+    return { ...root, id: `${root.id}-` };
+  }
+
   async reconnect(root?: MessageView): Promise<MessageView | null | undefined> {
     if (!this.live) return;
-    const before = root ? this.beforeMessage(root.id) : undefined;
+    const before = this.rootBoundary(root);
     this.rootCursor = root && before ? { id: root.id, before } : undefined;
     const generation = ++this.generation;
     this.items = [];
@@ -149,7 +154,7 @@ export class MessageHistory {
     if (!root || latest === undefined || !this.isCurrent(generation)) return;
     const confirmed = latest.find((m) => m.id === root.id);
     if (confirmed) return confirmed;
-    if (!before) return null;
+    if (!before) return latest.length < PAGE_SIZE ? null : undefined;
     try {
       const [message] = await this.page(generation, before, 1);
       if (this.isCurrent(generation)) return message?.id === root.id ? message : null;

@@ -133,3 +133,36 @@ test("a reconnect can confirm an open older root without retaining the discarded
   absentRoot.send([]);
   expect(await secondReconnect).toBeNull();
 });
+
+test("reconnect checks the formerly newest root after a full page arrives offline", async () => {
+  const next = mockPages();
+  const history = new MessageHistory("channel", null, () => undefined);
+  const root = message("msg_a", 1);
+  const start = history.start();
+  (await next()).send([root]);
+  await start;
+  const newer = Array.from({ length: 50 }, (_, i) => message(`msg_b${i}`, 1));
+  for (const found of [true, false]) {
+    const reconnect = history.reconnect(root);
+    (await next()).send(newer);
+    const lookup = await Promise.race([next(), reconnect.then(() => null)]);
+    expect(lookup?.query.get("before")).toBe("1:msg_a-");
+    lookup?.send(found ? [root] : []);
+    expect(await reconnect).toEqual(found ? root : null);
+  }
+});
+
+test("a full page alone cannot establish deletion of a maximum-length root ID", async () => {
+  const next = mockPages();
+  const history = new MessageHistory("channel", null, () => undefined);
+  const root = message("a".repeat(64), 1);
+  const start = history.start();
+  (await next()).send([root]);
+  await start;
+  const reconnect = history.reconnect(root);
+  (await next()).send(Array.from({ length: 50 }, (_, i) => message(`m${i}`, i + 2)));
+  expect(await reconnect).toBeUndefined();
+  const deleted = history.reconnect(root);
+  (await next()).send([]);
+  expect(await deleted).toBeNull();
+});
