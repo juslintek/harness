@@ -808,12 +808,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     const replyCount = Number.isInteger(command.replyCount) ? Math.max(0, Math.min(100, command.replyCount as number)) : 0;
     const createdAt = Date.now() - 10_000;
     const roots = Array.from({ length: rootCount }, (_, index) => insertMessage(db, {
-      channelId: command.channelId as string, authorId: null, body: `fixture-chat-root-${seedSequence}-${index}`,
+      channelId: command.channelId as string, authorId: command.memberId ?? null, body: `fixture-chat-root-${seedSequence}-${index}`,
       threadRootId: null, mentions: [], taskIds: [],
     }));
     const selectedRoot = roots.at(-1);
     const replies = selectedRoot ? Array.from({ length: replyCount }, (_, index) => insertMessage(db, {
-      channelId: command.channelId as string, authorId: null, body: `fixture-chat-reply-${seedSequence}-${index}`,
+      channelId: command.channelId as string, authorId: command.memberId ?? null, body: `fixture-chat-reply-${seedSequence}-${index}`,
       threadRootId: selectedRoot.id, mentions: [], taskIds: [],
     })) : [];
     const messageIds = [...roots, ...replies].map(message => message.id);

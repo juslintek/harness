@@ -274,7 +274,7 @@ static class WorkspaceCheck
             Expect(Find<Button>(window, "Verify identity in browser").IsEnabled, "the authenticated account did not offer browser verification");
             Wait(() => !(bool)typeof(ChatView).GetField("active", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!,
                 "the native chat stayed active after leaving Workspace for Account");
-            fixture.SeedChatHistory(orgChannel.Id, 51, 51);
+            fixture.SeedChatHistory(orgChannel.Id, 51, 51, chatWorkspace.Me.Id);
             var seededChat = fixture.WaitFor("chat-history-seeded");
             var accountBoardPost = $"{chatMarker}-account-board";
             fixture.SendChatPost(orgChannel.Id, accountBoardPost);
@@ -345,6 +345,24 @@ static class WorkspaceCheck
             Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == seededReplyIds.Length + 1 &&
                 Find<TextBlock>(window, "Chat status").Text == "Messages loaded.",
                 "retrying the current thread discarded its already loaded older page");
+            var oldestReplyId = seededReplyIds.Min(StringComparer.Ordinal)!;
+            var oldestRootId = seededRootIds.Min(StringComparer.Ordinal)!;
+            nativeComposer.Text = "Keep this draft";
+            Task.Run(() => api.EditChatMessageAsync(orgChannel.Id, oldestReplyId, "Updated older reply")).GetAwaiter().GetResult();
+            Wait(() => ContainsText(window, "Updated older reply"), "a realtime edit missed a loaded reply outside the latest page");
+            Task.Run(() => api.EditChatMessageAsync(orgChannel.Id, oldestRootId, "Updated older root")).GetAwaiter().GetResult();
+            Wait(() => ContainsText(window, "Updated older root"), "a realtime edit missed a loaded root outside the latest page");
+            seededThreadRoot = Task.Run(() => api.EditChatMessageAsync(orgChannel.Id, seededThreadRootId, "Updated thread title")).GetAwaiter().GetResult();
+            Wait(() => ContainsText(window, $"Thread: {seededThreadRoot.Body}"), "the open thread kept its old title");
+            Expect(nativeComposer.Text == "Keep this draft", "a remote edit discarded the thread draft");
+            Click(window, "Account");
+            Task.Run(() => api.EditChatMessageAsync(orgChannel.Id, oldestReplyId, "Reply edited while inactive")).GetAwaiter().GetResult();
+            Task.Run(() => api.EditChatMessageAsync(orgChannel.Id, oldestRootId, "Root edited while inactive")).GetAwaiter().GetResult();
+            Click(window, "Workspace");
+            Wait(() => ContainsText(window, "Reply edited while inactive") && ContainsText(window, "Root edited while inactive"),
+                "returning to Workspace missed edits outside the latest pages");
+            Expect(nativeComposer.Text == "Keep this draft", "reactivation discarded the thread draft");
+            nativeComposer.Text = "";
             Click(window, "Close thread");
             Find<Button>(window, $"Reply ({seededReplyIds.Length + 1})");
 
@@ -3330,9 +3348,9 @@ sealed class WorkspaceFixture : IDisposable
         process.StandardInput.Flush();
     }
 
-    public void SeedChatHistory(string channelId, int rootCount, int replyCount)
+    public void SeedChatHistory(string channelId, int rootCount, int replyCount, string? memberId = null)
     {
-        process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action = "seed-chat-history", channelId, rootCount, replyCount }));
+        process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action = "seed-chat-history", channelId, rootCount, replyCount, memberId }));
         process.StandardInput.Flush();
     }
 

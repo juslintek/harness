@@ -257,7 +257,10 @@ public sealed class ChatView : UserControl, IDisposable
         _ = LoadMembers();
     }
 
-    async Task LoadHistory(bool reset, bool threadMode = false, bool mergeLatest = false)
+    static string MessageCursor(ChatMessage message) =>
+        $"{message.CreatedAt.ToString(System.Globalization.CultureInfo.InvariantCulture)}:{message.Id}";
+
+    async Task LoadHistory(bool reset, bool threadMode = false, bool mergeLatest = false, ChatChange? change = null)
     {
         var channel = selectedChannel;
         if (channel is null || !active || !Current()) return;
@@ -266,18 +269,41 @@ public sealed class ChatView : UserControl, IDisposable
         var threadVersion = threadScopeVersion;
         var requestVersion = threadMode ? ++threadHistoryRequestVersion : ++mainHistoryRequestVersion;
         var source = threadMode ? threadHistory : history;
-        var first = source.OrderBy(m => m.CreatedAt).ThenBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
-        var before = reset || first is null ? null : $"{first.CreatedAt.ToString(System.Globalization.CultureInfo.InvariantCulture)}:{first.Id}";
+        var first = source.FirstOrDefault();
+        var before = reset || first is null ? null : MessageCursor(first);
+        bool IsCurrentHistory() => IsCurrentChannelScope(channel, channelVersion) &&
+            (!threadMode || (threadScopeVersion == threadVersion && threadRoot?.Id == threadId));
         try
         {
             var loaded = await client.ListChatMessagesAsync(channel.Id, before, threadId, 50, lifetime.Token);
-            if (!IsCurrentChannelScope(channel, channelVersion) ||
-                (threadMode && (threadScopeVersion != threadVersion || threadRoot?.Id != threadId))) return;
-            var ordered = loaded.OrderBy(m => m.CreatedAt).ThenBy(m => m.Id, StringComparer.Ordinal).ToArray();
+            if (!IsCurrentHistory()) return;
+            var refreshed = new List<ChatMessage>(loaded);
+            if (mergeLatest && loaded.Length == 50 && source.Length > 0)
+            {
+                var latestIds = loaded.Select(message => message.Id).ToHashSet(StringComparer.Ordinal);
+                var targetId = threadMode ? change?.MessageId : change?.ThreadRootId ?? change?.MessageId;
+                var older = source.Where(message => !latestIds.Contains(message.Id) &&
+                    (targetId is null || message.Id == targetId)).ToArray();
+                foreach (var batch in older.Chunk(200))
+                {
+                    var newest = batch[^1];
+                    var successor = MessageCursor(newest) + "-";
+                    if (newest.Id.Length >= 64)
+                    {
+                        var next = Array.IndexOf(source, newest) + 1;
+                        if (next == source.Length) continue;
+                        successor = MessageCursor(source[next]);
+                    }
+                    var page = await client.ListChatMessagesAsync(channel.Id, successor, threadId, batch.Length, lifetime.Token);
+                    if (!IsCurrentHistory()) return;
+                    var expected = batch.Select(message => message.Id).ToHashSet(StringComparer.Ordinal);
+                    refreshed.AddRange(page.Where(message => expected.Contains(message.Id)));
+                }
+            }
             var versions = threadMode ? threadMessageVersions : mainMessageVersions;
             var current = threadMode ? threadHistory : history;
             var merged = current.ToDictionary(m => m.Id, StringComparer.Ordinal);
-            foreach (var message in ordered)
+            foreach (var message in refreshed)
             {
                 if (!merged.ContainsKey(message.Id) || requestVersion >= versions.GetValueOrDefault(message.Id))
                 {
@@ -294,6 +320,11 @@ public sealed class ChatView : UserControl, IDisposable
             else
             {
                 history = combined;
+                if (threadRoot is not null && merged.TryGetValue(threadRoot.Id, out var updatedRoot) && threadRoot != updatedRoot)
+                {
+                    threadRoot = updatedRoot;
+                    RenderMessages(threadMode: true);
+                }
                 if (loaded.Length < 50 && (!mergeLatest || current.Length == 0)) hasEarlierMain = false;
             }
             RenderMessages(threadMode);
@@ -782,19 +813,19 @@ public sealed class ChatView : UserControl, IDisposable
         {
             try
             {
-                await foreach (var channelId in client.WatchOrgChatAsync(orgId, orgSlug, selectedChannel?.Id, token))
+                await foreach (var change in client.WatchOrgChatChangesAsync(orgId, orgSlug, selectedChannel?.Id, token))
                 {
                     if (!active || !Current() || version != realtimeVersion || token.IsCancellationRequested) return;
-                    if (channelId is not null)
+                    if (change is not null)
                     {
                         await Dispatcher.UIThread.InvokeAsync(() =>
                         {
                             if (!active || version != realtimeVersion || token.IsCancellationRequested) return;
                             _ = RefreshChannels();
-                            if (channelId == selectedChannel?.Id)
+                            if (change.ChannelId == selectedChannel?.Id)
                             {
-                                _ = LoadHistory(reset: true, mergeLatest: true);
-                                if (threadRoot is not null) _ = LoadHistory(reset: true, threadMode: true, mergeLatest: true);
+                                _ = LoadHistory(reset: true, mergeLatest: true, change: change);
+                                if (threadRoot is not null) _ = LoadHistory(reset: true, threadMode: true, mergeLatest: true, change: change);
                             }
                         });
                     }

@@ -1380,6 +1380,15 @@ final class TSServerTests: XCTestCase {
         let topLevel = try await client.messages(channelId: channel.id)
         XCTAssertEqual(topLevel.first { $0.id == first.id }?.replyCount, 1)
 
+        let edited = try await client.editMessage(channelId: channel.id, messageId: first.id, body: "edited root")
+        let newest = try await client.messages(channelId: channel.id, limit: 1)
+        var refresh = ChatRefresh()
+        refresh.receive(#"{"type":"chat","channelId":"\#(channel.id)","messageId":"\#(first.id)"}"#, selection: channel.id)
+        let updates = try await refresh.olderUpdates(cached: topLevel, latest: newest) { before, limit in
+            try await client.messages(channelId: channel.id, before: before, limit: limit)
+        }
+        XCTAssertEqual(merged(topLevel, newest + updates).first, edited)
+
         try await client.markRead(channelId: channel.id)
         let after = try await client.channels(orgSlug: org.slug)
         XCTAssertEqual(after.first { $0.id == channel.id }?.unread, 0)

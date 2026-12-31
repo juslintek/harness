@@ -3,7 +3,81 @@ import SwiftUI
 
 private let pageSize = 50
 
-private func merged(_ a: [Message], _ b: [Message]) -> [Message] {
+struct ChatRefresh {
+    private struct Event: Decodable {
+        let type: String
+        let channelId: String
+        let messageId: String
+        let threadRootId: String?
+    }
+
+    private(set) var tick = 0
+    private var pending = Set<String>()
+    private var reconnecting = false
+
+    mutating func receive(_ frame: String?, selection: String?) {
+        tick += 1
+        guard let frame else {
+            reconnecting = true
+            return
+        }
+        guard let event = try? JSONDecoder().decode(Event.self, from: Data(frame.utf8)),
+              event.type == "chat", event.channelId == selection else { return }
+        pending.insert(event.threadRootId ?? event.messageId)
+    }
+
+    mutating func finish(_ snapshot: ChatRefresh) {
+        guard tick == snapshot.tick else { return }
+        pending.removeAll()
+        reconnecting = false
+    }
+
+    @MainActor
+    func olderUpdates(cached: [Message], latest: [Message],
+                      fetch: (String, Int) async throws -> [Message]) async throws -> [Message] {
+        if reconnecting {
+            let current = Set(latest.map(\.id))
+            var older = cached.filter { !current.contains($0.id) }
+            let expected = Set(older.map(\.id))
+            var updates = [Message]()
+            while let newest = older.last {
+                try Task.checkCancellation()
+                let limit = min(older.count, 200)
+                let page = try await fetch(cursorAfter(newest), limit)
+                updates.append(contentsOf: page.filter { expected.contains($0.id) })
+                guard let oldest = page.first, page.count == limit else { break }
+                older.removeLast()
+                while let next = older.last, (next.createdAt, next.id) >= (oldest.createdAt, oldest.id) {
+                    older.removeLast()
+                }
+            }
+            return updates
+        }
+        let missing = pending.subtracting(latest.map(\.id))
+        guard !missing.isEmpty else { return [] }
+        var updates = [Message]()
+        for message in cached where missing.contains(message.id) {
+            try Task.checkCancellation()
+            let page = try await fetch(cursorAfter(message), 1)
+            if let updated = page.first(where: { $0.id == message.id }) { updates.append(updated) }
+        }
+        return updates
+    }
+
+    private func cursorAfter(_ message: Message) -> String {
+        if message.id.utf8.count < 64 { return message.cursor + "-" }
+        let alphabet = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+        var prefix = message.id
+        while let last = prefix.popLast() {
+            if let next = alphabet.first(where: { $0 > last }) {
+                return "\(message.createdAt):\(prefix)\(next)"
+            }
+        }
+        return String(message.createdAt + 1)
+    }
+}
+
+func merged(_ a: [Message], _ b: [Message]) -> [Message] {
     Dictionary((a + b).map { ($0.id, $0) }, uniquingKeysWith: { ($0.editedAt ?? 0) > ($1.editedAt ?? 0) ? $0 : $1 }).values
         .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
 }
@@ -30,8 +104,7 @@ private struct OrgChatView: View {
     @State private var channels: [Channel] = []
     @State private var phase = Phase.loading
     @State private var selection: String?
-    /// Bumped on every WebSocket event so the open channel and thread refetch.
-    @State private var tick = 0
+    @State private var refresh = ChatRefresh()
     @State private var showNewChannel = false
     @State private var showDirectMessage = false
     @State private var currentMemberId: String?
@@ -66,7 +139,7 @@ private struct OrgChatView: View {
             .frame(minWidth: 160, idealWidth: 200, maxWidth: 300)
             Group {
                 if let channel = channels.first(where: { $0.id == selection }) {
-                    MessagesPane(client: client, channel: channel, tick: tick, actorId: currentMemberId,
+                    MessagesPane(client: client, channel: channel, refresh: $refresh, actorId: currentMemberId,
                                  otherOwnerSlug: channel.orgId == org.id ? nil : accountOrgs.first { $0.id == channel.orgId }?.slug,
                                  isCurrent: {
                         active && selection == channel.id
@@ -121,12 +194,12 @@ private struct OrgChatView: View {
         .onDisappear { visible = false }
         .task {
             await loadChannels()
-            await client.watch(topic: "org:\(org.id)") { _ in
-                await bump()
+            await client.watch(topic: "org:\(org.id)") { frame in
+                await bump(frame)
                 await loadChannels()
             }
         }
-        .task(id: tick) {
+        .task(id: refresh.tick) {
             guard active else { return }
             let directory = try? await client.orgChatMembers(orgSlug: org.slug)
             if active { currentMemberId = directory?.me.id }
@@ -150,7 +223,9 @@ private struct OrgChatView: View {
         }
     }
 
-    private func bump() { if active { tick += 1 } }
+    private func bump(_ frame: String?) {
+        if active { refresh.receive(frame, selection: selection) }
+    }
 
     private func loadChannels() async {
         guard active else { return }
@@ -244,7 +319,8 @@ private struct DirectMessageSheet: View {
 private struct MessagesPane: View {
     let client: APIClient
     let channel: Channel
-    let tick: Int
+    @Binding var refresh: ChatRefresh
+    private var tick: Int { refresh.tick }
     let actorId: String?
     let otherOwnerSlug: String?
     let isCurrent: () -> Bool
@@ -375,11 +451,17 @@ private struct MessagesPane: View {
 
     private func load() async {
         do {
+            let snapshot = refresh
             let latest = try await client.messages(channelId: channel.id, limit: pageSize)
             guard isCurrent(), !Task.isCancelled else { return }
+            let updates = try await snapshot.olderUpdates(cached: messages, latest: latest) { before, limit in
+                try await client.messages(channelId: channel.id, before: before, limit: limit)
+            }
+            guard isCurrent(), !Task.isCancelled else { return }
+            refresh.finish(snapshot)
             if messages.isEmpty { hasOlder = latest.count >= pageSize }
             // Keep pages the user loaded earlier and messages a busy channel pushed out of the latest window.
-            messages = merged(messages, latest)
+            messages = merged(messages, latest + updates)
             phase = .ready
             try? await client.markRead(channelId: channel.id)
             await channelsChanged()
