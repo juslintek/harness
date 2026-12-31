@@ -198,7 +198,7 @@ function Get-Element([System.Windows.Automation.AutomationElement]$Root, [string
     if ($Editable) {
       foreach ($candidate in $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
         $pattern = $null
-        if ($candidate.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { return $candidate }
+        if ($candidate.Current.IsEnabled -and $candidate.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { return $candidate }
       }
       return $false
     }
@@ -474,12 +474,20 @@ public static class NativeUiProof {
   $stage = 'unreachable local-origin connection'
   Invoke-Control (Get-Element $mainWindow 'Connect')
   $stage = 'unreachable local-origin error'
-  $errorControl = Get-Element $mainWindow 'Error' 15
-  $errorPattern = $null
-  if (-not $errorControl.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$errorPattern) -or
-      [string]::IsNullOrWhiteSpace(([System.Windows.Automation.TextPattern]$errorPattern).DocumentRange.GetText(1000))) {
-    throw 'The unreachable-origin error control contained no readable error text.'
-  }
+  $null = Wait-Until {
+    $textControls = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+    foreach ($control in $mainWindow.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textControls)) {
+      if ($control.Current.IsOffscreen) { continue }
+      if ($control.Current.Name -like 'Could not reach the backend: *') { return $true }
+      $errorPattern = $null
+      if ($control.Current.Name -eq 'Error' -and $control.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$errorPattern)) {
+        $text = ([System.Windows.Automation.TextPattern]$errorPattern).DocumentRange.GetText(1000)
+        if ($text -like 'Could not reach the backend: *') { return $true }
+      }
+    }
+    return $false
+  } 'The unreachable-origin error control contained no readable error text.' 25
   Add-Action 'unreachable-origin' 'verified' @{ origin = 'http://localhost:1'; errorControlVisible = $true }
 
   $stage = 'fixture connection and sign-in'
