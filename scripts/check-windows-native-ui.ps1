@@ -223,16 +223,26 @@ function Invoke-Control([System.Windows.Automation.AutomationElement]$Control) {
 }
 
 function Select-ComboItem([System.Windows.Automation.AutomationElement]$Root, [string]$ComboName, [string]$ItemName) {
-  $combo = Get-Element $Root $ComboName
-  $expand = $null
-  if ($combo.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
-    ([System.Windows.Automation.ExpandCollapsePattern]$expand).Expand()
-  }
+  $expand = Wait-Until {
+    $named = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $ComboName)
+    foreach ($candidate in $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $named)) {
+      $pattern = $null
+      if ($candidate.Current.IsEnabled -and $candidate.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        return $pattern
+      }
+    }
+    return $false
+  } "UI Automation control '$ComboName' did not appear." 20
+  ([System.Windows.Automation.ExpandCollapsePattern]$expand).Expand()
   $item = Wait-Until {
     $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $ItemName)
     foreach ($candidate in $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
-      $selection = $null
-      if ($candidate.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) { return $candidate }
+      $row = $candidate
+      while ($null -ne $row -and $row.Current.ProcessId -eq $Root.Current.ProcessId) {
+        $selection = $null
+        if ($row.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) { return $row }
+        $row = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($row)
+      }
     }
     return $false
   } "UI Automation selection item '$ItemName' did not appear." 15
@@ -507,7 +517,9 @@ public static class NativeUiProof {
 
   $stage = 'organisation, project, and board rows'
   Select-ComboItem $mainWindow 'Organisation' 'Owner'
+  $stage = 'project selection'
   Select-ComboItem $mainWindow 'Project' 'Owner project (OWN)'
+  $stage = 'board rows'
   $taskElement = Get-Element $mainWindow ("Task $($ready.ownerTaskNumber): $($ready.ownerTaskTitle)") 20
   Add-Action 'workspace-selection' 'verified' @{ organisation = 'Owner'; project = 'Owner project (OWN)'; taskRow = $taskElement.Current.Name }
 
@@ -617,14 +629,15 @@ public static class NativeUiProof {
 } catch {
   $metadata.failure = [string]$stage
   $metadata.failureLine = $_.InvocationInfo.ScriptLineNumber
-  $failureCode = switch -Regex ($_.Exception.Message) {
+  $exception = $_.Exception
+  $failureCode = switch -Regex ($exception.Message) {
     '^UI Automation control .+ did not appear\.$' { 'uia-control-missing'; break }
     '^UI Automation (control|item) .+ has no (ValuePattern|InvokePattern|SelectionItemPattern)\.$' { 'uia-required-pattern-missing'; break }
     '^UI Automation control .+ could not be brought into view\.$' { 'uia-control-not-visible'; break }
     '^The (unreachable-origin error control|chat root message|thread reply|fixture database relation query|fixture email code|owned application window|native window capture).+$' { 'proof-assertion-failed'; break }
     '^Timed out waiting for fixture state .+\.$' { 'fixture-event-timeout'; break }
     default {
-      switch ($_.Exception.GetType().FullName) {
+      switch ($exception.GetType().FullName) {
         'System.Management.Automation.PSInvalidOperationException' { 'powershell-runtime-failure'; break }
         'System.Windows.Automation.AutomationException' { 'uia-provider-failure'; break }
         'System.TimeoutException' { 'operation-timeout'; break }
