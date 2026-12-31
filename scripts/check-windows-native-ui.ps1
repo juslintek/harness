@@ -83,8 +83,14 @@ function Add-Action([string]$Name, [string]$State, [System.Collections.IDictiona
 function Wait-Until([scriptblock]$Condition, [string]$Failure, [int]$Seconds = 15) {
   $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
   while ([DateTime]::UtcNow -lt $deadline) {
-    $value = & $Condition
-    if ($value) { return $value }
+    try {
+      $value = & $Condition
+      if ($value) { return $value }
+    } catch {
+      $cause = $_.Exception.GetBaseException()
+      if ($cause -isnot [System.Windows.Automation.ElementNotAvailableException] -and
+          $cause -isnot [System.Runtime.InteropServices.COMException]) { throw }
+    }
     Start-Sleep -Milliseconds 100
   }
   throw $Failure
@@ -639,6 +645,7 @@ public static class NativeUiProof {
   $metadata.failure = [string]$stage
   $metadata.failureLine = $_.InvocationInfo.ScriptLineNumber
   $exception = $_.Exception
+  $metadata.failureCause = $exception.GetBaseException().GetType().FullName
   $failureCode = switch -Regex ($exception.Message) {
     '^UI Automation control .+ did not appear\.$' { 'uia-control-missing'; break }
     '^UI Automation (control|item) .+ has no (ValuePattern|InvokePattern|SelectionItemPattern)\.$' { 'uia-required-pattern-missing'; break }
