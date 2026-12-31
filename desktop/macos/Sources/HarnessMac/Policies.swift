@@ -3,8 +3,12 @@ import SwiftUI
 
 struct PolicyProposalsView: View {
     private struct Request: Equatable {
-        let status: PolicyProposal.Status
-        let revision = UUID()
+        var status: PolicyProposal.Status {
+            didSet {
+                if status != oldValue { revision = UUID() }
+            }
+        }
+        private(set) var revision = UUID()
     }
 
     let client: APIClient
@@ -19,7 +23,7 @@ struct PolicyProposalsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Status", selection: Binding(get: { request.status }, set: select)) {
+            Picker("Status", selection: $request.status) {
                 ForEach(PolicyProposal.Status.allCases, id: \.self) { status in
                     Text(status.rawValue.capitalized).tag(status)
                 }
@@ -77,11 +81,6 @@ struct PolicyProposalsView: View {
         case .unsupported: Text("Unsupported value")
         case nil: Text("None")
         }
-    }
-
-    private func select(_ status: PolicyProposal.Status) {
-        guard status != request.status else { return }
-        request = Request(status: status)
     }
 
     private func load(_ requested: Request) async {

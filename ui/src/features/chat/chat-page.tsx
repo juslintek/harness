@@ -66,12 +66,14 @@ function Conversation(props: {
   const others = (): ChatMember[] =>
     (members.data() ?? []).filter((m) => m.handle !== props.myHandle);
 
+  let threadRequest = 0;
   const checkThread = async (root: MessageView): Promise<void> => {
+    const request = ++threadRequest;
     let cursor = String(root.createdAt + 1);
     try {
       while (thread() === root) {
         const page = await fetchOlder(cursor, PAGE_SIZE);
-        if (thread() !== root) return;
+        if (thread() !== root || request !== threadRequest) return;
         const refreshed = page.find((row) => row.id === root.id);
         if (refreshed) {
           setThread(refreshed);
@@ -122,9 +124,14 @@ function Conversation(props: {
           if (thread()?.id === messageId) setThread(null);
         }
         const refreshId = e.threadRootId ?? (e.deleted ? null : messageId);
-        void messages
-          .reload()
-          .then(() => (refreshId === null ? undefined : history.refreshKnown(refreshId)));
+        void messages.reload().then(() => {
+          if (refreshId === null) return;
+          const root = thread();
+          if (root?.id === refreshId && !history.messages().some((row) => row.id === refreshId)) {
+            return checkThread(root);
+          }
+          return history.refreshKnown(refreshId);
+        });
         if (e.threadRootId && e.threadRootId === thread()?.id) {
           setThreadNudge({ reconnect: false, messageId: e.deleted ? null : messageId });
         }

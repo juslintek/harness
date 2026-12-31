@@ -224,6 +224,10 @@ test("replicated chat refreshes an older edit and clears missed deletes after re
   const panel = page.getByRole("complementary", { name: "Thread" });
   await expect(panel).toContainText("Offline root edit");
   await expect(draft).toHaveValue("unfinished reply");
+  stack.sql("UPDATE messages SET body = 'Live root edit' WHERE id = 'history-1'");
+  wire.send({ type: "chat", channelId: room.id, messageId: "history-1", threadRootId: null });
+  await expect(panel).toContainText("Live root edit");
+  await expect(draft).toHaveValue("unfinished reply");
   const count = wire.count();
   wire.close();
   stack.sql("DELETE FROM messages WHERE id IN ('history-1', 'history-52')");
