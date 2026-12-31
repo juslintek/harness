@@ -105,7 +105,19 @@ jobs:
         working-directory: zig
         run: |
           zig fmt --check --exclude zig-pkg .
-          zig build test -Doptimize=ReleaseSafe --summary all
+          test_runner=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            findmnt -rn -o TARGET,FSTYPE
+            zig build --fetch
+            test_runner=(
+              bwrap --die-with-parent --unshare-user --unshare-pid
+              --ro-bind /usr /usr --ro-bind /etc /etc --ro-bind /opt /opt
+              --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 --symlink usr/bin /bin
+              --bind "$HOME" "$HOME" --proc /proc --dev /dev --tmpfs /tmp
+              --chdir "$PWD"
+            )
+          fi
+          "${test_runner[@]}" zig build test -Doptimize=ReleaseSafe --summary all
           zig build -Doptimize=ReleaseSafe
 
   ios:

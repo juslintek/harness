@@ -150,6 +150,7 @@ fn nextRun(db: sqlite.Db, query: Query) anyerror!?manager.StartInput {
 }
 
 test "hiring deadline cancels overdue claimed runs through normal teardown" {
+    const acp = @import("acp.zig");
     const fixture_mod = @import("../auth/fixture.zig");
     const testing = std.testing;
     const fixture = try fixture_mod.Fixture.create(testing.allocator, testing.io);
@@ -175,11 +176,24 @@ test "hiring deadline cancels overdue claimed runs through normal teardown" {
         \\INSERT INTO hire_candidates (id, request_id, profile_id, status) VALUES ('c', 'hire', 'p', 'interviewing');
     );
     try rounds.enqueueBase(fixture.db, "c", 2);
+    const agent =
+        \\IFS= read -r line || exit 1
+        \\: > ready
+        \\while IFS= read -r line; do
+        \\  case "$line" in *session/cancel*) : > cancelled ;; esac
+        \\done
+    ;
     const config: Config = .{
         .scope = .{ .org_id = "org", .source = cwd, .revision = "fixture" },
-        .spec = .{ .id = "codex", .argv = &.{ "/bin/sh", "-c", "while IFS= read -r line; do :; done" } },
+        .spec = .{ .id = "codex", .argv = &.{ "/bin/sh", "-c", agent } },
     };
     const id = try runs.startRun(.{ .spec = config.spec, .repo = cwd, .prompt = "fixture", .org_id = "org" });
+    const startup_deadline = std.Io.Clock.awake.now(testing.io).addDuration(.fromSeconds(5));
+    while (true) {
+        if (temp.dir.statFile(testing.io, "ready", .{})) |_| break else |err| if (err != error.FileNotFound) return err;
+        try testing.expect(std.Io.Clock.awake.now(testing.io).nanoseconds < startup_deadline.nanoseconds);
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
     const Claim = struct {
         fn apply(db: sqlite.Db, run_id: []const u8) !void {
             try admission.claim(db, .{ .candidate_id = "c", .kind = .base }, run_id);
@@ -200,11 +214,12 @@ test "hiring deadline cancels overdue claimed runs through normal teardown" {
     try testing.expectEqual(@as(usize, 1), (try codes.run(&fixture.app, query, expiredRunIds)).len);
 
     try cancelExpired(&runs, query);
-    const deadline = std.Io.Clock.awake.now(testing.io).addDuration(.fromSeconds(5));
+    const deadline = std.Io.Clock.awake.now(testing.io).addDuration(.fromMilliseconds(acp.cancel_grace_ms + acp.kill_grace_ms + 2000));
     while (runs.liveCount() != 0) {
         try testing.expect(std.Io.Clock.awake.now(testing.io).nanoseconds < deadline.nanoseconds);
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
+    _ = try temp.dir.statFile(testing.io, "cancelled", .{});
     const ended = (try manager.getRun(fixture.db, arena, &id)).?;
     try testing.expectEqual(.killed, ended.state);
     try testing.expectEqualStrings("interview_timeout", ended.reason.?);

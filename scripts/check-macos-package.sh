@@ -99,7 +99,8 @@ cleanup() {
 trap cleanup EXIT
 
 start_app() {
-  env -u HARNESS_BIN -u HARNESS_SERVER_DIR HARNESS_HOME="$home" "$executable" > "$scratch/app.log" 2>&1 &
+  env -u HARNESS_BIN -u HARNESS_SERVER_DIR HARNESS_HOME="$home" "$executable" \
+    -harness.macos.onboarding.completed YES -harness.macos.server.mode localManaged > "$scratch/app.log" 2>&1 &
   app_pid=$!
   for ((attempt = 0; attempt < 100; attempt++)); do
     backend_pid="$(ps -axo pid=,ppid=,command= | awk -v parent="$app_pid" '$2 == parent && $0 ~ /\/Contents\/Resources\/harness serve/ && result == "" { result=$1 } END { print result }')"
