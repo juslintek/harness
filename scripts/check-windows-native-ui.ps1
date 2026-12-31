@@ -83,8 +83,14 @@ function Add-Action([string]$Name, [string]$State, [System.Collections.IDictiona
 function Wait-Until([scriptblock]$Condition, [string]$Failure, [int]$Seconds = 15) {
   $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
   while ([DateTime]::UtcNow -lt $deadline) {
-    $value = & $Condition
-    if ($value) { return $value }
+    try {
+      $value = & $Condition
+      if ($value) { return $value }
+    } catch {
+      $cause = $_.Exception.GetBaseException()
+      if ($cause -isnot [System.Windows.Automation.ElementNotAvailableException] -and
+          $cause -isnot [System.Runtime.InteropServices.COMException]) { throw }
+    }
     Start-Sleep -Milliseconds 100
   }
   throw $Failure
@@ -191,10 +197,17 @@ function Take-FixtureEvent([string]$Type, [string]$Body = $null, [int]$Seconds =
   throw "Timed out waiting for fixture state '$Type'."
 }
 
-function Get-Element([System.Windows.Automation.AutomationElement]$Root, [string]$Name, [int]$Seconds = 15) {
+function Get-Element([System.Windows.Automation.AutomationElement]$Root, [string]$Name, [int]$Seconds = 15, [switch]$Editable) {
   return Wait-Until {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
       [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+    if ($Editable) {
+      foreach ($candidate in $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+        $pattern = $null
+        if ($candidate.Current.IsEnabled -and $candidate.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { return $candidate }
+      }
+      return $false
+    }
     return $Root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
   } "UI Automation control '$Name' did not appear." $Seconds
 }
@@ -216,16 +229,26 @@ function Invoke-Control([System.Windows.Automation.AutomationElement]$Control) {
 }
 
 function Select-ComboItem([System.Windows.Automation.AutomationElement]$Root, [string]$ComboName, [string]$ItemName) {
-  $combo = Get-Element $Root $ComboName
-  $expand = $null
-  if ($combo.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
-    ([System.Windows.Automation.ExpandCollapsePattern]$expand).Expand()
-  }
+  $expand = Wait-Until {
+    $named = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $ComboName)
+    foreach ($candidate in $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $named)) {
+      $pattern = $null
+      if ($candidate.Current.IsEnabled -and $candidate.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        return $pattern
+      }
+    }
+    return $false
+  } "UI Automation control '$ComboName' did not appear." 20
+  ([System.Windows.Automation.ExpandCollapsePattern]$expand).Expand()
   $item = Wait-Until {
     $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $ItemName)
     foreach ($candidate in $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
-      $selection = $null
-      if ($candidate.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) { return $candidate }
+      $row = $candidate
+      while ($null -ne $row -and $row.Current.ProcessId -eq $Root.Current.ProcessId) {
+        $selection = $null
+        if ($row.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) { return $row }
+        $row = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($row)
+      }
     }
     return $false
   } "UI Automation selection item '$ItemName' did not appear." 15
@@ -461,27 +484,37 @@ public static class NativeUiProof {
   $metadata.mainWindowHandle = $mainWindow.Current.NativeWindowHandle
   Add-Action 'native-window' 'verified' @{ processId = $appProcess.Id; title = $mainWindow.Current.Name; sessionId = $appProcess.SessionId }
 
-  $stage = 'unreachable local-origin error'
-  $serverAddress = Get-Element $mainWindow 'Server address'
+  $stage = 'server address input'
+  $serverAddress = Get-Element $mainWindow 'Server address' -Editable
   Set-ControlValue $serverAddress 'http://localhost:1'
+  $stage = 'unreachable local-origin connection'
   Invoke-Control (Get-Element $mainWindow 'Connect')
-  $errorControl = Get-Element $mainWindow 'Error' 15
-  $errorPattern = $null
-  if (-not $errorControl.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$errorPattern) -or
-      [string]::IsNullOrWhiteSpace(([System.Windows.Automation.TextPattern]$errorPattern).DocumentRange.GetText(1000))) {
-    throw 'The unreachable-origin error control contained no readable error text.'
-  }
+  $stage = 'unreachable local-origin error'
+  $null = Wait-Until {
+    $textControls = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+    foreach ($control in $mainWindow.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textControls)) {
+      if ($control.Current.IsOffscreen) { continue }
+      if ($control.Current.Name -like 'Could not reach the backend: *') { return $true }
+      $errorPattern = $null
+      if ($control.Current.Name -eq 'Error' -and $control.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$errorPattern)) {
+        $text = ([System.Windows.Automation.TextPattern]$errorPattern).DocumentRange.GetText(1000)
+        if ($text -like 'Could not reach the backend: *') { return $true }
+      }
+    }
+    return $false
+  } 'The unreachable-origin error control contained no readable error text.' 25
   Add-Action 'unreachable-origin' 'verified' @{ origin = 'http://localhost:1'; errorControlVisible = $true }
 
   $stage = 'fixture connection and sign-in'
-  Set-ControlValue (Get-Element $mainWindow 'Server address') $fixtureOrigin
+  Set-ControlValue (Get-Element $mainWindow 'Server address' -Editable) $fixtureOrigin
   Invoke-Control (Get-Element $mainWindow 'Connect')
-  $emailField = Get-Element $mainWindow 'Email address' 20
+  $emailField = Get-Element $mainWindow 'Email address' -Editable -Seconds 20
   Set-ControlValue $emailField 'owner@desktop-check.example'
   Invoke-Control (Get-Element $mainWindow 'Request email code')
   $null = Take-FixtureEvent 'email-code-ready' $null 15
   if ([string]::IsNullOrWhiteSpace($fixtureOtp)) { throw 'Fixture email code was not delivered to the private control pipe.' }
-  Set-ControlValue (Get-Element $mainWindow 'Verification code') $fixtureOtp
+  Set-ControlValue (Get-Element $mainWindow 'Verification code' -Editable) $fixtureOtp
   $fixtureOtp = $null
   Invoke-Control (Get-Element $mainWindow 'Verify and sign in')
   Wait-Until { $null -ne $mainWindow.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Organisation'))) } 'The authenticated workspace did not appear.' 20
@@ -490,8 +523,16 @@ public static class NativeUiProof {
 
   $stage = 'organisation, project, and board rows'
   Select-ComboItem $mainWindow 'Organisation' 'Owner'
+  $stage = 'project selection'
   Select-ComboItem $mainWindow 'Project' 'Owner project (OWN)'
-  $taskElement = Get-Element $mainWindow ("Task $($ready.ownerTaskNumber): $($ready.ownerTaskTitle)") 20
+  $stage = 'board rows'
+  $taskElement = Wait-Until {
+    $label = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty, "Task $($ready.ownerTaskNumber): $($ready.ownerTaskTitle)")
+    $text = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty, "#$($ready.ownerTaskNumber)  $($ready.ownerTaskTitle)")
+    return $mainWindow.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.OrCondition]::new($label, $text))
+  } 'The seeded task number and title did not appear on the board.' 20
   Add-Action 'workspace-selection' 'verified' @{ organisation = 'Owner'; project = 'Owner project (OWN)'; taskRow = $taskElement.Current.Name }
 
   $stage = 'chat message and thread reply'
@@ -499,7 +540,7 @@ public static class NativeUiProof {
   Ensure-Visible $channel
   $messageBody = 'native-ui-proof-' + [guid]::NewGuid().ToString('N')
   $replyBody = $messageBody + '-reply'
-  $composer = Get-Element $mainWindow 'Message composer'
+  $composer = Get-Element $mainWindow 'Message composer' -Editable
   Ensure-Visible $composer
   Set-ControlValue $composer $messageBody
   Invoke-Control (Get-Element $mainWindow 'Send')
@@ -507,10 +548,13 @@ public static class NativeUiProof {
   if ($rootPost.status -ne 201 -or [string]::IsNullOrWhiteSpace($rootPost.id) -or -not [string]::IsNullOrWhiteSpace($rootPost.threadRootId)) {
     throw 'The chat root message did not receive a valid HTTP 201 response.'
   }
+  $stage = 'open posted chat thread'
   $replyButton = Get-Element $mainWindow 'Reply (0)' 15
   Ensure-Visible $replyButton
   Invoke-Control $replyButton
-  $composer = Get-Element $mainWindow 'Message composer'
+  $stage = 'post thread reply'
+  $null = Get-Element $mainWindow ("Thread: $messageBody") 15
+  $composer = Get-Element $mainWindow 'Message composer' -Editable
   Ensure-Visible $composer
   Set-ControlValue $composer $replyBody
   Invoke-Control (Get-Element $mainWindow 'Send')
@@ -534,7 +578,7 @@ public static class NativeUiProof {
 
   $stage = 'native window capture'
   Ensure-Visible (Get-Element $mainWindow 'Chat channel')
-  $visibleComposer = Get-Element $mainWindow 'Message composer'
+  $visibleComposer = Get-Element $mainWindow 'Message composer' -Editable
   Ensure-Visible $visibleComposer
   if ($visibleComposer.Current.IsOffscreen) { throw 'The final native screenshot would not show the Chat controls.' }
   $windowHandle = [IntPtr]$mainWindow.Current.NativeWindowHandle
@@ -599,14 +643,17 @@ public static class NativeUiProof {
   Add-Action 'overall' 'passed' @{ host = $env:ImageOS; sessionId = $sessionId; rendering = 'packaged Avalonia Win32 window'; captureMethod = $captureMethod }
 } catch {
   $metadata.failure = [string]$stage
-  $failureCode = switch -Regex ($_.Exception.Message) {
+  $metadata.failureLine = $_.InvocationInfo.ScriptLineNumber
+  $exception = $_.Exception
+  $metadata.failureCause = $exception.GetBaseException().GetType().FullName
+  $failureCode = switch -Regex ($exception.Message) {
     '^UI Automation control .+ did not appear\.$' { 'uia-control-missing'; break }
     '^UI Automation (control|item) .+ has no (ValuePattern|InvokePattern|SelectionItemPattern)\.$' { 'uia-required-pattern-missing'; break }
     '^UI Automation control .+ could not be brought into view\.$' { 'uia-control-not-visible'; break }
     '^The (unreachable-origin error control|chat root message|thread reply|fixture database relation query|fixture email code|owned application window|native window capture).+$' { 'proof-assertion-failed'; break }
     '^Timed out waiting for fixture state .+\.$' { 'fixture-event-timeout'; break }
     default {
-      switch ($_.Exception.GetType().FullName) {
+      switch ($exception.GetType().FullName) {
         'System.Management.Automation.PSInvalidOperationException' { 'powershell-runtime-failure'; break }
         'System.Windows.Automation.AutomationException' { 'uia-provider-failure'; break }
         'System.TimeoutException' { 'operation-timeout'; break }
