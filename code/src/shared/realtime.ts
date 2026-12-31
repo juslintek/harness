@@ -11,7 +11,14 @@ export type WsMessage =
   | { type: "run"; run: RunView }
   | { type: "approval"; approval: ApprovalView }
   | { type: "task"; projectId: string; taskId: string; kind: string }
-  | { type: "chat"; channelId: string; messageId: string; threadRootId: string | null }
+  | {
+      type: "chat";
+      channelId: string;
+      messageId: string;
+      threadRootId: string | null;
+      deleted?: true | undefined;
+    }
+  | { type: "chatChannels" }
   | { type: "dashboard" }
   | { type: "memory"; orgId: string };
 
@@ -34,7 +41,9 @@ export const wsMessageSchema: z.ZodType<WsMessage> = z.discriminatedUnion("type"
     channelId: z.string(),
     messageId: z.string(),
     threadRootId: z.string().nullable(),
+    deleted: z.literal(true).optional(),
   }),
+  z.object({ type: z.literal("chatChannels") }),
   z.object({ type: z.literal("dashboard") }),
   z.object({ type: z.literal("memory"), orgId: z.string() }),
 ]);

@@ -14,6 +14,7 @@ import {
   grantProject,
   listGrantOrgIds,
   listProjects,
+  mutateProjectGrants,
   onGrantChanged,
   revokeGrant,
 } from "./projects";
@@ -76,6 +77,7 @@ export {
   listTeams,
   managerPositionsOf,
   memberForUser,
+  mutateProjectGrants,
   onGrantChanged,
   onMemberDemoted,
   onMemberRemoved,

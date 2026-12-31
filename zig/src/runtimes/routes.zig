@@ -81,6 +81,7 @@ const StartBody = struct {
     repo: []const u8,
     prompt: []const u8,
     model: ?[]const u8 = null,
+    accountId: ?[]const u8 = null,
 };
 
 fn parseStartBody(arena: std.mem.Allocator, bytes: []const u8) error{InvalidBody}!StartBody {
@@ -90,6 +91,11 @@ fn parseStartBody(arena: std.mem.Allocator, bytes: []const u8) error{InvalidBody
     }) catch return error.InvalidBody;
     if (value != .object) return error.InvalidBody;
     if (value.object.get("model")) |model| if (model != .string) return error.InvalidBody;
+    if (value.object.get("accountId")) |account| {
+        if (account != .string) return error.InvalidBody;
+        const length = std.unicode.utf8CountCodepoints(account.string) catch return error.InvalidBody;
+        if (length == 0 or length > 100) return error.InvalidBody;
+    }
     const body = std.json.parseFromSliceLeaky(StartBody, arena, bytes, .{
         .duplicate_field_behavior = .use_last,
         .ignore_unknown_fields = true,
@@ -114,31 +120,56 @@ pub fn start(call: *Call) anyerror!void {
     const body = parseStartBody(call.res.arena, body_bytes) catch return headers.sendError(call.res, 400, "invalid body");
 
     const agent_ctx = call.services.agents orelse return callNotImplemented(call);
-    const test_mode = agent_ctx.env.get("HARNESS_TEST") != null and std.mem.eql(u8, agent_ctx.env.get("HARNESS_TEST").?, "1");
-    const override = agent_ctx.env.get("HARNESS_TEST_AGENTS");
-    if (!test_mode or override == null or override.?.len == 0)
-        return headers.sendError(call.res, 503, "sandbox unavailable");
+    const test_mode = std.mem.eql(u8, agent_ctx.env.get("HARNESS_TEST") orelse "", "1");
+    const override: []const u8 = agent_ctx.env.get("HARNESS_TEST_AGENTS") orelse "";
+    const fixture = test_mode and override.len > 0;
+    const fresh = if (fixture or test_mode) null else m.fresh_linux;
+    if (!fixture and fresh == null) return headers.sendError(call.res, 503, "sandbox unavailable");
+    if (fresh) |config| {
+        if (!std.mem.eql(u8, config.source, body.repo) or !std.mem.eql(u8, config.agent_id, body.agentId))
+            return headers.sendError(call.res, 503, "sandbox unavailable");
+    }
     if (m.shutting_down.load(.acquire)) return headers.sendError(call.res, 409, "harness is shutting down");
     if (try m.isHalted()) return headers.sendError(call.res, 409, "harness is halted");
     const spec = specs.find(agent_ctx.specs, body.agentId) orelse return headers.sendError(call.res, 404, "unknown agent");
-    const argv = try call.res.arena.alloc([]const u8, spec.args.len + 1);
-    argv[0] = spec.bin;
-    @memcpy(argv[1..], spec.args);
-    const mode_option = if (spec.mode_option) |option|
-        types.Spec.ModeOption{ .config_id = option.config_id, .value = option.value }
-    else
-        null;
     const id = m.startRun(.{
-        .spec = .{ .id = spec.id, .argv = argv, .mode_option = mode_option, .claude_meta = spec.claude_meta },
+        .fresh_linux = fresh != null,
+        .fixture_home = if (fixture) agent_ctx.home else null,
+        .spec = try launchSpec(call.res.arena, spec, if (fresh) |config| config.agent_executable else spec.bin),
         .repo = body.repo,
         .prompt = body.prompt,
         .model = body.model,
-    }) catch |err| switch (err) {
+        .account_id = body.accountId,
+    }) catch |err| switch (@as(anyerror, err)) {
         error.ShuttingDown => return headers.sendError(call.res, 409, "harness is shutting down"),
+        error.SourceBusy => return headers.sendError(call.res, 409, "source is busy"),
+        error.SandboxUnavailable, error.PrivateGitCleanupUnconfirmed, error.UnsupportedSourceRepository => return headers.sendError(call.res, 503, "sandbox unavailable"),
+        error.AccountUnknown => return headers.sendError(call.res, 404, "account unavailable: unknown"),
+        error.AccountWrongRuntime => return headers.sendError(call.res, 409, "account unavailable: belongs to another runtime"),
+        error.AccountPending => return headers.sendError(call.res, 409, "account unavailable: pending"),
+        error.AccountLoggedOut => return headers.sendError(call.res, 409, "account unavailable: logged_out"),
+        error.AccountProbeFailed => return headers.sendError(call.res, 409, "account unavailable: probe_failed"),
+        error.AccountDisabled => return headers.sendError(call.res, 409, "account unavailable: disabled"),
+        error.AccountRemoving => return headers.sendError(call.res, 409, "account unavailable: removing"),
+        error.AccountRemoved => return headers.sendError(call.res, 409, "account unavailable: removed"),
+        error.AccountNotDefault => return headers.sendError(call.res, 409, "account unavailable: runtime cannot isolate logins"),
         else => return err,
     };
     call.res.status = 201;
     try headers.sendJson(call.res, .{ .id = id[0..] });
+}
+
+pub fn launchSpec(arena: std.mem.Allocator, spec: *const specs.Spec, executable: []const u8) !types.Spec {
+    const argv = try arena.alloc([]const u8, spec.args.len + 1);
+    argv[0] = executable;
+    @memcpy(argv[1..], spec.args);
+    return .{
+        .id = spec.id,
+        .argv = argv,
+        .mode_option = if (spec.mode_option) |option| .{ .config_id = option.config_id, .value = option.value } else null,
+        .claude_meta = spec.claude_meta,
+        .egress = spec.egress,
+    };
 }
 
 const GetCtx = struct { arena: std.mem.Allocator, id: []const u8 };

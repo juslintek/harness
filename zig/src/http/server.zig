@@ -11,6 +11,8 @@
 //!   7. public routes, then the session gate for everything else under `/api` (also for paths that
 //!      match no route, so an unknown `/api/x` is 401 without a session and 404 with one).
 //!   8. `/ws`: session, then Origin.
+const desktop_store = @import("../auth/desktop_requests.zig");
+const auth_middleware = @import("../auth/middleware.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const httpz = @import("httpz");
@@ -36,17 +38,26 @@ const keepalive_timeout_s: u32 = 15;
 const header_buffer_bytes: usize = 16 * 1024;
 
 const origin_buf_len = 64;
+const tunnel_origin_capacity = @import("../tunnel/config.zig").origin_capacity;
 
 /// Runs once after the listening line is written, with the bound port and stdout; main.ts prints
 /// the first-run enrollment link at this point.
 pub const OnListening = struct {
     ctx: *anyopaque,
     call: *const fn (ctx: *anyopaque, port: u16, out: *std.Io.Writer) anyerror!void,
+    before_stop: ?*const fn (ctx: *anyopaque) void = null,
+};
+
+pub const OnBound = struct {
+    ctx: *anyopaque,
+    call: *const fn (*anyopaque, u16) anyerror!void,
 };
 
 pub const Options = struct {
     env: ?*const std.process.Environ.Map = null,
     on_listening: ?OnListening = null,
+    on_bound: ?OnBound = null,
+    stop_signal: ?*std.atomic.Value(bool) = null,
     host: []const u8,
     /// 0 binds a free port.
     port: u16,
@@ -62,15 +73,24 @@ pub const Options = struct {
     trust_proxy: bool = false,
     /// Installed by `harness serve`; null leaves the agents routes at 501.
     agents: ?*@import("../agents/routes.zig").Ctx = null,
+    email_delivery: ?*@import("../auth/routes.zig").EmailQueue = null,
+    smtp_owner: ?*@import("../notify/smtp_worker.zig").Owner = null,
+    chat_email: ?*@import("../notify/chat_email.zig").Dispatcher = null,
     /// The realtime hub behind `/ws`. It must outlive the listener; null leaves `/ws` at 501.
     hub: ?*hub_mod.Hub = null,
     /// The manager for run routes. It must outlive the listener and all run tasks.
     manager: ?*runtime_manager.Manager = null,
     /// The per-home task triage service; it must outlive the listener.
     triage: ?*task_triage = null,
+    deploy_runner: ?*@import("../deploy/request_run.zig").Runner = null,
+    selfupdate_runner: ?*@import("../selfupdate/request_run.zig").Runner = null,
+    embedded_updates: ?*@import("../selfupdate/request_run.zig").Mailbox = null,
+    tunnel: ?*@import("../tunnel/service.zig").Service = null,
     /// HARNESS_HOME as expanded by the configuration; empty in tests that never reach the approvals.
     home: []const u8 = "",
     threads: ?u16 = null,
+    embedded_parent_pid: ?std.posix.pid_t = null,
+    startup_control: ?*@import("../selfupdate/control_startup.zig").Connection = null,
 };
 
 /// The httpz handler. `dispatch`, `notFound` and `uncaughtError` are the hooks httpz looks for.
@@ -100,15 +120,20 @@ pub const Server = struct {
         };
     }
 
-    /// `deps.rp.origin`: HARNESS_ORIGIN, or `http://localhost:<port>` (config.ts:35).
-    fn originFor(self: *const Server, buf: *[origin_buf_len]u8) []const u8 {
+    fn requestOrigin(self: *const Server, req: *const httpz.Request, host: ?[]const u8, local_buf: *[origin_buf_len]u8, tunnel_buf: *[tunnel_origin_capacity]u8) ?[]const u8 {
+        const local = std.fmt.bufPrint(local_buf, "http://localhost:{d}", .{self.port.load(.acquire)}) catch unreachable;
+        if (std.mem.eql(u8, host orelse "", hostOf(local)))
+            return if (policy.isDirectLoopback(req)) local else null;
         if (self.configured_origin) |configured| return configured;
-        return std.fmt.bufPrint(buf, "http://localhost:{d}", .{self.port.load(.acquire)}) catch "http://localhost";
+        if (self.services.tunnel) |tunnel| {
+            if (tunnel.originInto(tunnel_buf)) |active| return active;
+        }
+        return local;
     }
 
     pub fn dispatch(self: *Server, _: httpz.Action(*Server), req: *httpz.Request, res: *httpz.Response) !void {
         const route: *const routes.Route = @ptrCast(@alignCast(req.route_data orelse return error.RouteDataMissing));
-        try self.chain(req, res, route);
+        try self.chain(req, res, if (policy.matchesRoutePath(req.url.path, route.path)) route else null);
         dropHeadBody(req, res);
     }
 
@@ -139,7 +164,7 @@ pub const Server = struct {
     pub fn chain(self: *Server, req: *httpz.Request, res: *httpz.Response, route: ?*const routes.Route) !void {
         const path = req.url.path;
         const method = methodName(req);
-        const host = req.header("host");
+        const host = try auth_middleware.joinedHeader(res.arena, req, "host");
         const port = self.port.load(.acquire);
 
         if (try static.serve(self.io, res, self.ui_dist, method, path)) return;
@@ -148,9 +173,18 @@ pub const Server = struct {
         }
 
         headers.applySecure(res);
+        const desktop_base = "/api/auth/desktop";
+        const desktop_path = if (route) |matched|
+            (if (std.mem.startsWith(u8, matched.path, desktop_base ++ "/")) matched.path else null)
+        else
+            null;
+        if (desktop_path != null or std.mem.eql(u8, path, desktop_base) or std.mem.startsWith(u8, path, desktop_base ++ "/"))
+            res.header("cache-control", "no-store");
 
-        var origin_buf: [origin_buf_len]u8 = undefined;
-        const origin = self.originFor(&origin_buf);
+        var local_buf: [origin_buf_len]u8 = undefined;
+        var tunnel_buf: [tunnel_origin_capacity]u8 = undefined;
+        const origin = self.requestOrigin(req, host, &local_buf, &tunnel_buf) orelse
+            return headers.sendError(res, 403, "forbidden host");
 
         if (std.mem.eql(u8, method, "GET") and std.mem.eql(u8, path, "/") and policy.isLoopbackHost(host, port)) {
             // The loopback entry cannot sign in (WebAuthn refuses IP RP IDs), so send it on.
@@ -160,17 +194,36 @@ pub const Server = struct {
         }
 
         if (!policy.hostAllowed(host, hostOf(origin), port, path)) return headers.sendError(res, 403, "forbidden host");
+        if (@import("../auth/oauth_http.zig").cors(req, res)) return;
 
-        if (route) |matched| if (matched.policy.loopback) return self.run(matched, req, res, null);
+        if (route) |matched| if (matched.policy.loopback) return self.run(matched, req, res, null, origin);
+        const request_origin = try auth_middleware.joinedHeader(res.arena, req, "origin");
 
-        if (policy.mutationNeedsOrigin(method, path) and !policy.originMatches(req.header("origin"), origin))
-            return headers.sendError(res, 403, "forbidden origin");
+        if (desktop_path != null) {
+            if (desktop_store.canonicalOrigin(origin) == null)
+                return headers.sendError(res, 403, "forbidden");
+            if (req.method == .POST and
+                (req.header("authorization") != null or
+                    !policy.originMatches(request_origin, origin)))
+                return headers.sendError(res, 403, "forbidden");
+        }
+
+        if (policy.mutationNeedsOrigin(method, path)) {
+            if (!policy.mutationOriginAllowed(method, path, request_origin, origin, req.header("authorization"), req.header("x-harness-mobile"), req.header("cookie")))
+                return headers.sendError(res, 403, "forbidden origin");
+        }
 
         // publicAuthRoutes mounts its limiter right after the Origin guard, ahead of routing.
-        if (self.throttle) |throttle| if (!try throttle.check(throttle.ctx, req, res)) return;
+        if (self.throttle) |throttle| {
+            const allowed = if (desktop_path != null and throttle.check_desktop != null)
+                try throttle.check_desktop.?(throttle.ctx, req, res, desktop_path.?)
+            else
+                try throttle.check(throttle.ctx, req, res);
+            if (!allowed) return;
+        }
 
         const matched = route orelse {
-            if (policy.isApiPath(path)) switch (try policy.sessionGate(self.authenticator, false, req, res)) {
+            if (policy.isApiPath(path) or policy.isOauthSessionPath(path)) switch (try policy.sessionGate(self.authenticator, policy.unmatchedAdminRequired(path), req, res, origin)) {
                 .allow => {},
                 .unauthorized => return headers.sendError(res, 401, "unauthorized"),
                 .forbidden => return headers.sendError(res, 403, "forbidden"),
@@ -178,23 +231,27 @@ pub const Server = struct {
             return headers.sendHonoNotFound(res);
         };
 
-        if (matched.policy.public) return self.run(matched, req, res, null);
+        if (matched.policy.public) return self.run(matched, req, res, null, origin);
 
         // Everything else under /api needs a session whatever its flags say: sessionMiddleware is
         // mounted on `/api/*`, so a row that forgot the flag fails closed instead of open.
-        const actor = switch (try policy.sessionGate(self.authenticator, matched.policy.admin, req, res)) {
+        const actor = switch (try policy.sessionGate(self.authenticator, matched.policy.admin, req, res, origin)) {
             .allow => |actor| actor,
             .unauthorized => return headers.sendError(res, 401, "unauthorized"),
             .forbidden => return headers.sendError(res, 403, "forbidden"),
         };
-        if (matched.policy.origin and !policy.originMatches(req.header("origin"), origin))
-            return headers.sendError(res, 403, "forbidden origin");
-        return self.run(matched, req, res, actor);
+        if (matched.policy.origin) {
+            const allowed = if (policy.mutationNeedsOrigin(method, path))
+                policy.mutationOriginAllowed(method, path, request_origin, origin, req.header("authorization"), req.header("x-harness-mobile"), req.header("cookie"))
+            else
+                policy.originMatches(request_origin, origin);
+            if (!allowed) return headers.sendError(res, 403, "forbidden origin");
+        }
+        return self.run(matched, req, res, actor, origin);
     }
 
-    fn run(self: *Server, route: *const routes.Route, req: *httpz.Request, res: *httpz.Response, actor: ?policy.Actor) !void {
-        var origin_buf: [origin_buf_len]u8 = undefined;
-        var call: routes.Call = .{ .services = &self.services, .req = req, .res = res, .actor = actor, .origin = self.originFor(&origin_buf), .port = self.port.load(.acquire) };
+    fn run(self: *Server, route: *const routes.Route, req: *httpz.Request, res: *httpz.Response, actor: ?policy.Actor, origin: []const u8) !void {
+        var call: routes.Call = .{ .services = &self.services, .req = req, .res = res, .actor = actor, .origin = origin, .port = self.port.load(.acquire) };
         try route.handler(&call);
     }
 };
@@ -265,7 +322,7 @@ pub fn lookupAddress(io: std.Io, host: []const u8, port: u16) error{Unresolvable
 /// The port the listener really got. httpz (pinned at 1bb71ff) has no public accessor for the
 /// bound address, so this reads its `_listener` fd. An httpz bump that renames or retypes the
 /// field fails the build here instead of surfacing as a host guard that never matches.
-fn boundPort(server: *httpz.Server(*Server)) !u16 {
+pub fn boundPort(server: anytype) !u16 {
     comptime {
         const Impl = @typeInfo(@TypeOf(server)).pointer.child;
         if (!@hasField(Impl, "_listener") or @FieldType(Impl, "_listener") != ?std.posix.fd_t)
@@ -332,6 +389,7 @@ pub fn start(gpa: std.mem.Allocator, io: std.Io, handler: *Server, options: Opti
         thread.join();
     }
     const port = try boundPort(server);
+    if (handler.services.tunnel) |tunnel| tunnel.setPort(port);
     handler.port.store(port, .release);
     return .{ .gpa = gpa, .server = server, .thread = thread, .port = port };
 }
@@ -360,29 +418,45 @@ fn installSignalHandlers() void {
 /// `harness serve` for the HTTP layer: listens, prints the listening line, and returns after
 /// SIGINT or SIGTERM once the listener has stopped and its threads are joined.
 pub fn run(gpa: std.mem.Allocator, io: std.Io, app: *App, health: routes.Health, options: Options, out: *std.Io.Writer) !void {
+    if (options.embedded_parent_pid) |pid| if (std.posix.getppid() != pid) return error.EmbeddedParentExited;
     stop_requested.store(false, .release);
-    var handler = Server.init(.{ .app = app, .health = health, .hub = options.hub, .agents = options.agents, .manager = options.manager, .triage = options.triage, .home = options.home }, io, options);
+    var handler = Server.init(.{
+        .app = app,
+        .health = health,
+        .hub = options.hub,
+        .agents = options.agents,
+        .email_delivery = options.email_delivery,
+        .smtp_owner = options.smtp_owner,
+        .chat_email = options.chat_email,
+        .manager = options.manager,
+        .triage = options.triage,
+        .deploy_runner = options.deploy_runner,
+        .selfupdate_runner = options.selfupdate_runner,
+        .tunnel = options.tunnel,
+        .home = options.home,
+    }, io, options);
     var running = try start(gpa, io, &handler, options);
-    // Whatever fails after the listener is up, the accept thread must be joined before the server
-    // is freed, so stop and deinit live in one defer.
-    var stopped = false;
-    defer {
-        if (!stopped) running.stop();
-        running.deinit();
-    }
+    defer running.deinit();
+    defer running.stop();
+
+    if (options.startup_control) |connection| try connection.activeReady(running.port, &health.instance_id);
+    if (options.on_bound) |hook| try hook.call(hook.ctx, running.port);
 
     var line_buf: [128]u8 = undefined;
     try out.writeAll(try listeningLine(&line_buf, options.host, running.port));
     try out.flush();
+    defer if (options.on_listening) |hook| if (hook.before_stop) |stop| stop(hook.ctx);
     if (options.on_listening) |hook| {
         try hook.call(hook.ctx, running.port, out);
         try out.flush();
     }
 
     installSignalHandlers();
-    while (!stop_requested.load(.acquire)) io.sleep(.fromMilliseconds(50), .awake) catch break;
-    stopped = true;
-    running.stop();
+    while (!stop_requested.load(.acquire)) {
+        if (options.stop_signal) |signal| if (signal.load(.acquire)) break;
+        if (options.embedded_parent_pid) |pid| if (std.posix.getppid() != pid) break;
+        io.sleep(.fromMilliseconds(50), .awake) catch break;
+    }
 }
 
 test {
@@ -392,4 +466,5 @@ test {
     _ = @import("static.zig");
     _ = @import("ws.zig");
     _ = @import("server_test.zig");
+    _ = @import("run_listener_test.zig");
 }

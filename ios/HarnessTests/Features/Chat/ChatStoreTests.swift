@@ -317,6 +317,100 @@ struct ChatStoreTests {
         #expect(store.activeChannel?.id == "chn_target")
     }
 
+    @Test("Replicated chat deletion preserves history and updates an open thread")
+    @MainActor
+    func testReplicatedChatDeletion() async throws {
+        let channel = ChatChannel(id: "project", orgId: "org_1", kind: "project", name: "Release", createdAt: 100, unread: 0)
+        let older = ChatMessage(id: "older", channelId: channel.id, body: "Old history", createdAt: 101)
+        let root = ChatMessage(id: "root", channelId: channel.id, body: "Current thread", createdAt: 102, replyCount: 2)
+        let refreshed = ChatMessage(id: root.id, channelId: channel.id, body: "Updated thread", createdAt: 102, replyCount: 1)
+        let removed = ChatMessage(id: "remove", channelId: channel.id, threadRootId: root.id, body: "Removed reply", createdAt: 103)
+        let survivor = ChatMessage(id: "stay", channelId: channel.id, threadRootId: root.id, body: "Remaining reply", createdAt: 104)
+        let newer = ChatMessage(id: "newer", channelId: channel.id, body: "Later message", createdAt: 105)
+        let markReads = LockedBox(0)
+        let client = makeTestClient { req in
+            let url = try #require(req.url)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            let body: Data
+            switch (req.httpMethod, url.path) {
+            case ("GET", "/api/channels/project/messages"):
+                let query = url.query ?? ""
+                if query.contains("thread=root") {
+                    body = try JSONEncoder().encode([removed, survivor])
+                } else if query.contains("before=105:newer") {
+                    body = try JSONEncoder().encode([older, refreshed])
+                } else {
+                    body = try JSONEncoder().encode([newer])
+                }
+            case ("GET", "/api/orgs/acme/channels"):
+                body = try JSONEncoder().encode([channel])
+            case ("POST", "/api/channels/project/read"):
+                markReads.mutate { $0 += 1 }
+                body = try JSONEncoder().encode(ReadChannelResponse())
+            default:
+                throw URLError(.badURL)
+            }
+            return (response, body)
+        }
+        let store = ChatStore(apiClient: client, currentSlug: "acme")
+        store.channels = [channel]
+        store.activeChannel = channel
+        store.messages = [older, root]
+        store.hasOlderMessages = true
+        await store.openThread(root)
+        #expect(store.threadMessages.map(\.id) == [removed.id, survivor.id])
+
+        await store.handleRealtimeMessage(.chatDeleted(channelId: channel.id, messageId: removed.id, threadRootId: root.id))
+        #expect(store.threadMessages.map(\.id) == [survivor.id])
+        #expect(store.activeThread?.replyCount == 1)
+        #expect(store.activeThread?.body == "Updated thread")
+        #expect(store.messages.map(\.id) == [older.id, root.id, newer.id])
+        #expect(store.hasOlderMessages)
+        #expect(markReads.value == 0)
+
+        await store.handleRealtimeMessage(.chatDeleted(channelId: channel.id, messageId: root.id, threadRootId: nil))
+        #expect(store.activeThread == nil)
+        #expect(store.threadMessages.isEmpty)
+        #expect(store.messages.map(\.id) == [older.id, newer.id])
+        #expect(store.hasOlderMessages)
+        #expect(store.bannerMessage == nil)
+    }
+
+    @Test("Authorized channel refresh removes the active channel and its thread")
+    @MainActor
+    func testReplicatedChannelRefresh() async throws {
+        let project = ChatChannel(id: "project", orgId: "org_1", kind: "project", name: "Release", createdAt: 100, unread: 0)
+        let root = ChatMessage(id: "root", channelId: project.id, body: "Current thread", createdAt: 101)
+        let general = ChatChannel(id: "general", orgId: "org_1", kind: "org", name: "General", createdAt: 50, unread: 0)
+        let client = makeTestClient { req in
+            let url = try #require(req.url)
+            guard req.httpMethod == "GET", url.path == "/api/orgs/acme/channels" else {
+                throw URLError(.badURL)
+            }
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (response, try JSONEncoder().encode([general]))
+        }
+        let store = ChatStore(apiClient: client, currentSlug: "acme")
+        store.channels = [project]
+        store.activeChannel = project
+        store.messages = [root]
+        store.activeThread = root
+        store.threadMessages = [ChatMessage(id: "reply", channelId: project.id, threadRootId: root.id, body: "Reply", createdAt: 102)]
+        store.channelMembers = [ChatMember(id: "member", kind: "human", handle: "sam", displayName: "Sam")]
+        store.hasOlderMessages = true
+
+        await store.handleRealtimeMessage(.chatChannels)
+
+        #expect(store.channels.map(\.id) == [general.id])
+        #expect(store.activeChannel == nil)
+        #expect(store.activeThread == nil)
+        #expect(store.messages.isEmpty)
+        #expect(store.threadMessages.isEmpty)
+        #expect(store.channelMembers.isEmpty)
+        #expect(!store.hasOlderMessages)
+        #expect(store.bannerMessage == nil)
+    }
+
     @Test("Create DM and Create Group")
     @MainActor
     func testCreateDmAndGroup() async throws {

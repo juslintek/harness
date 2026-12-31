@@ -1,8 +1,6 @@
 //! The guard orchestrator, `checkAction` of guard/api.ts: L1 decides first, L2 may raise an L1
 //! allow of a command to ask or deny, and an ask goes to a human through an approval row. Only an
 //! approval makes the verdict allow; a denial, a timeout and a run that ends all mean deny.
-//! Autonomy and policies (phase 3) are not ported. TS `applyAutonomy` only tightens an L1 verdict
-//! (an allow becomes an ask under a strict policy), so with policy rows this is looser than TS.
 //!
 //! The wait for the human does not hold the App lock: `approvals.waitForDecision` takes it for one
 //! read per step, so a cancelation (the run's decide timeout, an abort) ends the call with
@@ -18,6 +16,7 @@ const l2 = @import("l2.zig");
 const core = @import("rules_core.zig");
 const logs = @import("../logs/api.zig");
 const redact = @import("../logs/redact.zig");
+const policies = @import("../policies/resolve.zig");
 const sqlite = @import("../db/sqlite.zig");
 const approvals = @import("approvals.zig");
 const types = @import("../runtimes/types.zig");
@@ -37,8 +36,16 @@ pub const Options = struct {
     /// What `HARNESS_APPROVAL_TIMEOUT_MS` says when it is a positive number, else the default.
     approval_timeout_ms: i64 = default_approval_timeout_ms,
     ctx: ?*anyopaque = null,
+    record_pending: ?*const fn (ctx: ?*anyopaque, db: sqlite.Db, approval_id: []const u8) anyerror!void = null,
     /// `onApprovalPending`: told the id of a new approval, outside the lock.
     on_pending: ?*const fn (ctx: ?*anyopaque, approval_id: []const u8) void = null,
+    admission: ?Admission = null,
+};
+
+pub const Admission = struct {
+    mutex: *std.Io.Mutex,
+    abort: *std.Io.Event,
+    allowed: *const fn (?*anyopaque, sqlite.Db) bool,
 };
 
 pub const Layer = enum { L1, L2, L3 };
@@ -52,7 +59,7 @@ pub const Outcome = struct {
     approval_id: ?[]const u8,
 };
 
-pub const Error = approvals.Error || l1.Error || error{Canceled};
+pub const Error = approvals.Error || l1.Error || policies.AutonomyError || error{ Canceled, ApprovalLogFailed };
 
 /// An `Ask` of a lane as the action L1 reads. The two kind enums have the same names.
 pub fn actionOf(ask: types.Ask) l1.Action {
@@ -162,23 +169,57 @@ fn l2Json(a: Allocator, result: l2.Result) Allocator.Error![]const u8 {
     return std.json.Stringify.valueAlloc(a, stored, .{});
 }
 
-const CreateArgs = struct { io: std.Io, input: approvals.NewApproval };
+const CreateArgs = struct {
+    io: std.Io,
+    input: approvals.NewApproval,
+    ctx: ?*anyopaque,
+    record_pending: @FieldType(Options, "record_pending"),
+    admission: ?Admission,
+};
 
-fn createLocked(args: CreateArgs, state: *State) approvals.Error!approvals.Created {
-    return approvals.create(.{ .handle = state.db orelse return error.NoDatabase }, args.io, args.input);
+fn createRecorded(args: CreateArgs, db: sqlite.Db) (approvals.Error || error{ApprovalLogFailed})!approvals.Created {
+    const approval = try approvals.create(db, args.io, args.input);
+    if (args.record_pending) |record_pending| record_pending(args.ctx, db, &approval.id) catch |err| {
+        std.log.warn("run {s}: pending approval log failed: {t}", .{ args.input.run_id, err });
+        return error.ApprovalLogFailed;
+    };
+    return approval;
+}
+
+fn createApproval(args: CreateArgs, db: sqlite.Db) (approvals.Error || error{ApprovalLogFailed})!approvals.Created {
+    return if (args.record_pending == null) createRecorded(args, db) else db.transaction(args, createRecorded);
+}
+
+fn createLocked(args: CreateArgs, state: *State) (approvals.Error || error{ Canceled, ApprovalLogFailed })!approvals.Created {
+    const db: sqlite.Db = .{ .handle = state.db orelse return error.NoDatabase };
+    if (args.admission) |gate| {
+        gate.mutex.lockUncancelable(args.io);
+        defer gate.mutex.unlock(args.io);
+        try args.io.checkCancel();
+        if (gate.abort.isSet() or !gate.allowed(args.ctx, db)) return error.Canceled;
+        try args.io.checkCancel();
+        return createApproval(args, db);
+    }
+    return createApproval(args, db);
 }
 
 fn askHuman(a: Allocator, app: *App, run: Run, action: l1.Action, title: ?[]const u8, l1_result: core.Result, l2_result: ?l2.Result, opts: Options) Error!Outcome {
-    const created = try app.withLock(CreateArgs{ .io = app.io, .input = .{
-        .run_id = run.id,
-        .action = try actionJson(a, action, title),
-        .l1 = try l1Json(a, l1_result),
-        .l2 = if (l2_result) |r| try l2Json(a, r) else null,
-        .timeout_ms = opts.approval_timeout_ms,
-    } }, createLocked);
+    const created = try app.withLock(CreateArgs{
+        .io = app.io,
+        .input = .{
+            .run_id = run.id,
+            .action = try actionJson(a, action, title),
+            .l1 = try l1Json(a, l1_result),
+            .l2 = if (l2_result) |r| try l2Json(a, r) else null,
+            .timeout_ms = opts.approval_timeout_ms,
+        },
+        .ctx = opts.ctx,
+        .record_pending = opts.record_pending,
+        .admission = opts.admission,
+    }, createLocked);
     const approval_id = try a.dupe(u8, &created.id);
     if (opts.on_pending) |notify| notify(opts.ctx, approval_id);
-    const status = try approvals.waitForDecision(app, approval_id, created.expires_at);
+    const status = try approvals.waitForDecisionUntilAbort(app, approval_id, created.expires_at, if (opts.admission) |gate| gate.abort else null);
     const approved = status == .approved;
     const reason: []const u8 = if (approved) "approved" else if (status == .denied) "denied" else "approval_timeout";
     try logLayer(app, run, .L3, if (approved) .allow else .deny, l1_result.rule, try commandOf(a, action), reason);
@@ -191,10 +232,23 @@ fn askHuman(a: Allocator, app: *App, run: Run, action: l1.Action, title: ?[]cons
     };
 }
 
+const AutonomyArgs = struct { arena: Allocator, run_id: []const u8 };
+
+fn strictAutonomyLocked(args: AutonomyArgs, state: *State) Error!?[]const u8 {
+    return policies.strictAutonomyLayerForRun(.{ .handle = state.db orelse return error.NoDatabase }, args.arena, args.run_id);
+}
+
+fn applyAutonomy(a: Allocator, app: *App, run: Run, result: core.Result) Error!core.Result {
+    if (result.verdict != .allow or result.category == .read) return result;
+    const layer = (try app.withLock(AutonomyArgs{ .arena = a, .run_id = run.id }, strictAutonomyLocked)) orelse return result;
+    return core.ask("autonomy.strict", try std.fmt.allocPrint(a, "autonomy strict ({s})", .{layer}), result.category);
+}
+
 pub fn checkAction(a: Allocator, app: *App, client: *client_mod.Client, run: Run, ask: types.Ask, opts: Options) Error!Outcome {
     const action = actionOf(ask);
     const command = try commandOf(a, action);
-    const l1_result = try l1.evaluate(a, app.gpa, app.io, action, run.scope);
+    const evaluated = try l1.evaluate(a, app.gpa, app.io, action, run.scope);
+    const l1_result = try applyAutonomy(a, app, run, evaluated);
     try logLayer(app, run, .L1, l1_result.verdict, l1_result.rule, command, l1_result.reason);
     if (l1_result.verdict == .deny) {
         return .{ .verdict = .deny, .layer = .L1, .reason = l1_result.reason, .rule = l1_result.rule, .approval_id = null };

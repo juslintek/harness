@@ -2,7 +2,13 @@ import type { Database } from "bun:sqlite";
 import { basename, posix, resolve } from "node:path";
 import { appendEvent } from "../logs/api";
 import { getMember, getProject, managerPositionsOf, reportsTransitivelyTo } from "../orgs/api";
-import { type ApprovalRow, decideApproval, getApproval, listApprovals } from "./approvals";
+import {
+  type ApprovalRow,
+  getApproval,
+  listApprovals,
+  publishApprovalTransition,
+  transitionApproval,
+} from "./approvals";
 import { type AutonomyView, autonomyOfRun } from "./autonomy";
 import { DENY_EXFILTRATION } from "./l2";
 
@@ -188,23 +194,48 @@ export function managerDecide(
     reason: string;
   },
 ): { ok: true } | { ok: false; reason: string } {
-  const approval = getApproval(db, input.approvalId);
-  if (!approval) return { ok: false, reason: "unknown approval" };
-  const ctx = contextFor(db, approval, input.managerMemberId, input.harnessHome);
-  const refusal = managerMayDecide(ctx);
-  if (refusal !== null) return { ok: false, reason: refusal };
-  if (!decideApproval(db, approval.id, input.decision, `agent:${input.managerMemberId}`)) {
-    return { ok: false, reason: "not pending" };
-  }
-  appendEvent(db, {
-    runId: approval.runId,
-    kind: "guard",
-    guardLayer: "L3",
-    guardVerdict: input.decision === "approve" ? "allow" : "deny",
-    guardRule: input.reason,
-    source: "manager_agent",
-    command: ctx.command || ctx.paths.join(" "),
-    body: `${input.decision} by agent:${input.managerMemberId}`,
-  });
-  return { ok: true };
+  type DecisionResult = { ok: true } | { ok: false; reason: string };
+  const committed = db
+    .transaction(
+      (): {
+        result: DecisionResult;
+        transition: ReturnType<typeof transitionApproval> | null;
+      } => {
+        const approval = getApproval(db, input.approvalId);
+        if (!approval)
+          return {
+            result: { ok: false, reason: "unknown approval" },
+            transition: null,
+          };
+        const ctx = contextFor(db, approval, input.managerMemberId, input.harnessHome);
+        const refusal = managerMayDecide(ctx);
+        if (refusal !== null) return { result: { ok: false, reason: refusal }, transition: null };
+        const transition = transitionApproval(
+          db,
+          approval.id,
+          input.decision,
+          `agent:${input.managerMemberId}`,
+        );
+        if (!transition.decided) {
+          return {
+            result: { ok: false, reason: "not pending" },
+            transition,
+          };
+        }
+        appendEvent(db, {
+          runId: approval.runId,
+          kind: "guard",
+          guardLayer: "L3",
+          guardVerdict: input.decision === "approve" ? "allow" : "deny",
+          guardRule: input.reason,
+          source: "manager_agent",
+          command: ctx.command || ctx.paths.join(" "),
+          body: `${input.decision} by agent:${input.managerMemberId}`,
+        });
+        return { result: { ok: true }, transition };
+      },
+    )
+    .immediate();
+  if (committed.transition) publishApprovalTransition(db, input.approvalId, committed.transition);
+  return committed.result;
 }

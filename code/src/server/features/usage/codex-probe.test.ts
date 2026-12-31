@@ -146,10 +146,23 @@ test("malformed and rpc_error replies return probe_failed without throwing and l
 test("timeout returns probe_failed without throwing and terminates child process", async () => {
   const pidFile = join(root, "hang.pid");
   addAccount("acct-hang", { home: writeAuth("acct-hang", { mode: "hang" }) });
+  const launch = directLaunch({ FAKE_CODEX_PIDFILE: pidFile });
 
   const res = await probeAccountQuota(db, "acct-hang", {
     home,
-    launch: directLaunch({ FAKE_CODEX_PIDFILE: pidFile }),
+    launch: async (dir, account) => {
+      const handle = await launch(dir, account);
+      return {
+        ...handle,
+        argv: [
+          "/bin/sh",
+          "-c",
+          'printf "%s" "$$" > "$FAKE_CODEX_PIDFILE"; exec "$@"',
+          "codex-probe",
+          ...handle.argv,
+        ],
+      };
+    },
     timeoutMs: 150,
   });
 

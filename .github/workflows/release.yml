@@ -59,12 +59,13 @@ jobs:
       - name: Build Zig backend (${{ matrix.name }})
         working-directory: zig
         run: |
-          zig build -Doptimize=ReleaseSafe -Dtarget=${{ matrix.zig_target }} --prefix zig-out-${{ matrix.name }}
+          commit="$(git rev-parse --verify HEAD)"
+          zig build -Doptimize=ReleaseSafe "-Dcommit=$commit" -Dtarget=${{ matrix.zig_target }} --prefix zig-out-${{ matrix.name }}
       - name: Package tarball and checksum
         run: |
           mkdir -p release-assets "zig/zig-out-${{ matrix.name }}/bin/ui"
           cp -R ui/dist/. "zig/zig-out-${{ matrix.name }}/bin/ui/"
-          tar -C "zig/zig-out-${{ matrix.name }}/bin" -czf "release-assets/harness-zig-${{ matrix.name }}.tar.gz" harness harness-hook ui
+          tar -C "zig/zig-out-${{ matrix.name }}/bin" -czf "release-assets/harness-zig-${{ matrix.name }}.tar.gz" harness harness-hook harness-mcp-stdio ui
           (cd release-assets && (sha256sum "harness-zig-${{ matrix.name }}.tar.gz" 2>/dev/null || shasum -a 256 "harness-zig-${{ matrix.name }}.tar.gz") > "harness-zig-${{ matrix.name }}.tar.gz.sha256")
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -86,11 +87,13 @@ jobs:
       - name: Build universal Zig backend
         working-directory: zig
         run: |
-          zig build -Doptimize=ReleaseSafe -Dtarget=aarch64-macos --prefix zig-out-arm64
-          zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-macos --prefix zig-out-x64
+          commit="$(git rev-parse --verify HEAD)"
+          zig build -Doptimize=ReleaseSafe "-Dcommit=$commit" -Dtarget=aarch64-macos.14.0 --prefix zig-out-arm64
+          zig build -Doptimize=ReleaseSafe "-Dcommit=$commit" -Dtarget=x86_64-macos.14.0 --prefix zig-out-x64
           mkdir -p zig-out-universal/bin
           lipo -create -output zig-out-universal/bin/harness zig-out-arm64/bin/harness zig-out-x64/bin/harness
           lipo -create -output zig-out-universal/bin/harness-hook zig-out-arm64/bin/harness-hook zig-out-x64/bin/harness-hook
+          lipo -create -output zig-out-universal/bin/harness-mcp-stdio zig-out-arm64/bin/harness-mcp-stdio zig-out-x64/bin/harness-mcp-stdio
       - name: Build universal HarnessMac SwiftUI app
         id: macos_build
         working-directory: desktop/macos
@@ -104,8 +107,9 @@ jobs:
           cp "${{ steps.macos_build.outputs.bin_dir }}/HarnessMac" "$APP_DIR/Contents/MacOS/HarnessMac"
           cp zig/zig-out-universal/bin/harness "$APP_DIR/Contents/Resources/harness"
           cp zig/zig-out-universal/bin/harness-hook "$APP_DIR/Contents/Resources/harness-hook"
+          cp zig/zig-out-universal/bin/harness-mcp-stdio "$APP_DIR/Contents/Resources/harness-mcp-stdio"
           cp -R ui/dist/. "$APP_DIR/Contents/Resources/ui/"
-          chmod +x "$APP_DIR/Contents/MacOS/HarnessMac" "$APP_DIR/Contents/Resources/harness" "$APP_DIR/Contents/Resources/harness-hook"
+          chmod +x "$APP_DIR/Contents/MacOS/HarnessMac" "$APP_DIR/Contents/Resources/harness" "$APP_DIR/Contents/Resources/harness-hook" "$APP_DIR/Contents/Resources/harness-mcp-stdio"
           sed 's/^          //' > "$APP_DIR/Contents/Info.plist" << 'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -121,8 +125,22 @@ jobs:
           </plist>
           EOF
           mkdir -p release-assets
-          hdiutil create -volname "Harness" -srcfolder "$APP_DIR" -ov -format UDZO release-assets/Harness-macos-universal.dmg
-          (cd release-assets && shasum -a 256 Harness-macos-universal.dmg > Harness-macos-universal.dmg.sha256)
+          dmg_name="Harness-macos-universal.dmg"
+          hdiutil create -volname "Harness" -srcfolder "$APP_DIR" -ov -format UDZO "release-assets/$dmg_name"
+          mount_dir="$(mktemp -d "${TMPDIR:-/tmp}/harness-macos-dmg.XXXXXX")"
+          attached=0
+          cleanup_mount() {
+            status=$?
+            trap - EXIT
+            if [[ "$attached" == 1 ]]; then hdiutil detach "$mount_dir" || status=1; fi
+            rmdir "$mount_dir" || status=1
+            exit "$status"
+          }
+          trap cleanup_mount EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "release-assets/$dmg_name"
+          attached=1
+          scripts/check-macos-package.sh "$mount_dir/Harness.app"
+          (cd release-assets && shasum -a 256 "$dmg_name" > "$dmg_name.sha256")
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-dmg

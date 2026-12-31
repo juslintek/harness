@@ -1,5 +1,5 @@
 .code-block {
-  position: relative;
+  flex-wrap: wrap;
   display: flex;
   align-items: flex-start;
   gap: var(--space-sm);
@@ -11,7 +11,7 @@
 }
 
 .code-block pre {
-  flex: 1;
+  flex: 1 1 18rem;
   min-width: 0;
   margin: 0;
   font: 400 var(--text-caption) / var(--leading-body) var(--font-mono);
@@ -19,15 +19,6 @@
   overflow-wrap: anywhere;
 }
 
-.code-block:has(.code-block-actions) {
-  padding-right: 72px;
-}
-
 .code-block-actions {
-  position: absolute;
-  top: var(--space-xs);
-  right: var(--space-xs);
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
+  margin-inline-start: auto;
 }

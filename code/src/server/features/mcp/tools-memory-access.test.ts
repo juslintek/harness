@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { migrate, openDb } from "../../db/db";
 import { migrations } from "../../db/migrations";
 import { startMemory } from "../memory/api";
@@ -74,4 +76,39 @@ test("view lists an old nested folder under newer notes, and matches the folder 
   expect(listed.isError).toBe(false);
   expect(listed.text).toContain("/memories/org/old_dir/n.md");
   expect(listed.text).not.toContain("oldxdir");
+});
+
+test("progressive calls preserve long markdown accepted by the memory tool", async () => {
+  const server = await startServer();
+  const token = tokenOf(w.agent(w.a.id, "dev").id, w.a.id);
+  const client = new Client({ name: "test", version: "0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(
+      new URL(`http://127.0.0.1:${server.port}/mcp?discovery=progressive`),
+      { requestInit: { headers: { authorization: `Bearer ${token}` } } },
+    ),
+  );
+
+  const path = "/memories/org/deploy.md";
+  const line = "Check that the deployment reports success. ".repeat(1_600);
+  try {
+    const reply = await client.callTool({
+      name: "call_tool",
+      arguments: {
+        name: "memory",
+        arguments_json: JSON.stringify({
+          action: "create",
+          path,
+          file_text: `# Deploy\n${line}\nEnd.\n`,
+        }),
+      },
+    });
+    expect(reply.isError).not.toBe(true);
+    expect(await call(server, token, "memory", { action: "view", path })).toEqual({
+      isError: false,
+      text: `     1\t# Deploy\n     2\t${line}\n     3\tEnd.\n     4\t`,
+    });
+  } finally {
+    await client.close();
+  }
 });

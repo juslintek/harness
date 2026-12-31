@@ -15,22 +15,27 @@ const sqlite = @import("../db/sqlite.zig");
 const app_mod = @import("../app.zig");
 const task_triage = @import("../router/service.zig").Service;
 
+const Hub = @import("../realtime/hub.zig").Hub;
 const Allocator = std.mem.Allocator;
 const Query = struct { status: ?[]const u8, assignee_id: ?[]const u8 };
+const copy_lease = @import("../federation/copy_lease.zig");
 const ReadResult = union(enum) { not_found, invalid_query, tasks: []repo.TaskView, members: []repo.ProjectMemberView, deps: []repo.Dependency, detail: repo.TaskDetail };
 const Args = struct { arena: Allocator, user_id: []const u8, id: []const u8, query: ?*httpz.Request = null };
 
 const Scope = union(enum) { not_found, forbidden, found: struct { member: org_repo.MemberRow, task: ?repo.TaskView } };
 
 fn projectScope(db: anytype, arena: Allocator, user_id: []const u8, project_id: []const u8) anyerror!Scope {
-    const found = try access.projectMember(db, arena, user_id, project_id) orelse return .not_found;
+    const found = try access.projectReplicaMember(db, arena, user_id, project_id) orelse return .not_found;
     if (found.access == .read) return .forbidden;
     return .{ .found = .{ .member = found.member, .task = null } };
 }
 
-fn taskScope(db: anytype, arena: Allocator, user_id: []const u8, task_id: []const u8) anyerror!Scope {
-    const task = try repo.task(db, arena, task_id) orelse return .not_found;
-    const found = try access.projectMember(db, arena, user_id, task.projectId) orelse return .not_found;
+fn taskScope(db: anytype, request: TaskArgs) anyerror!Scope {
+    const task = try repo.task(db, request.arena, request.task_id) orelse return .not_found;
+    const found = (if (request.replica_write)
+        try access.projectReplicaMember(db, request.arena, request.user_id, task.projectId)
+    else
+        try access.projectMember(db, request.arena, request.user_id, task.projectId)) orelse return .not_found;
     if (found.access == .read) return .forbidden;
     return .{ .found = .{ .member = found.member, .task = task } };
 }
@@ -185,7 +190,7 @@ fn parseQuery(req: *httpz.Request, arena: Allocator) (error{InvalidQuery} || All
     return .{ .status = status, .assignee_id = assignee_id };
 }
 
-const Status = enum { backlog, todo, in_progress, in_review, done, blocked, cancelled };
+const Status = repo.Status;
 
 fn listLocked(db: anytype, request: Args) anyerror!ReadResult {
     if (try access.projectMember(db, request.arena, request.user_id, request.id) == null) return .not_found;
@@ -242,9 +247,9 @@ fn projectScopeLocked(db: anytype, request: ProjectArgs) anyerror!Scope {
     return projectScope(db, request.arena, request.user_id, request.project_id);
 }
 
-const TaskArgs = struct { arena: Allocator, user_id: []const u8, task_id: []const u8 };
+const TaskArgs = struct { arena: Allocator, user_id: []const u8, task_id: []const u8, replica_write: bool = false };
 fn taskScopeLocked(db: anytype, request: TaskArgs) anyerror!Scope {
-    return taskScope(db, request.arena, request.user_id, request.task_id);
+    return taskScope(db, request);
 }
 
 const CreateArgs = struct {
@@ -265,8 +270,7 @@ fn createLocked(db: anytype, request: CreateArgs) anyerror!CreateResult {
         .found => |value| value,
     };
     if (request.body.assigneeId) |assignee_id| {
-        const level = try access.projectAccess(db, request.arena, .{ .member = assignee_id }, request.project_id);
-        if (level != .write and level != .admin) return .invalid_assignee;
+        if (!try repo.canAssign(db, request.arena, request.project_id, assignee_id)) return .invalid_assignee;
     }
     const task = repo.createTask(db, request.arena, .{
         .id = request.id,
@@ -291,7 +295,7 @@ const PatchArgs = struct { arena: Allocator, io: std.Io, user_id: []const u8, ta
 const PatchResult = union(enum) { not_found, forbidden, invalid_assignee, stale, task: struct { value: repo.TaskView, kind: []const u8, by: []const u8 } };
 
 fn patchLocked(db: anytype, request: PatchArgs) anyerror!PatchResult {
-    const scope = try taskScope(db, request.arena, request.user_id, request.task_id);
+    const scope = try taskScope(db, .{ .arena = request.arena, .user_id = request.user_id, .task_id = request.task_id, .replica_write = true });
     const found = switch (scope) {
         .not_found => return .not_found,
         .forbidden => return .forbidden,
@@ -305,8 +309,7 @@ fn patchLocked(db: anytype, request: PatchArgs) anyerror!PatchResult {
     };
     if (changes_assignee) switch (request.body.assigneeId) {
         .set => |id| {
-            const level = try access.projectAccess(db, request.arena, .{ .member = id }, current.projectId);
-            if (level != .write and level != .admin) return .invalid_assignee;
+            if (!try repo.canAssign(db, request.arena, current.projectId, id)) return .invalid_assignee;
         },
         .clear, .unset => {},
     };
@@ -327,7 +330,7 @@ const CommentArgs = struct { arena: Allocator, io: std.Io, user_id: []const u8, 
 const CommentResult = union(enum) { not_found, forbidden, comment: struct { task: repo.TaskView, value: repo.CommentView } };
 
 fn commentLocked(db: anytype, request: CommentArgs) anyerror!CommentResult {
-    const scope = try taskScope(db, request.arena, request.user_id, request.task_id);
+    const scope = try taskScope(db, .{ .arena = request.arena, .user_id = request.user_id, .task_id = request.task_id, .replica_write = true });
     const found = switch (scope) {
         .not_found => return .not_found,
         .forbidden => return .forbidden,
@@ -388,12 +391,24 @@ fn observeCommented(args_: CommentArgs, db: sqlite.Db, state: *app_mod.State, ou
     if (outcome == .comment) recordEffect(db, state, args_.arena, .{ .kind = .commented, .task = outcome.comment.task, .by = outcome.comment.value.authorId orelse return, .comment = outcome.comment.value });
 }
 
-fn publishTask(call: *routes.Call, project_id: []const u8, task_id: []const u8, kind: []const u8) void {
-    const hub = call.services.hub orelse return;
-    const topics = codes.run(call.services.app, TopicsArgs{ .arena = call.res.arena, .project_id = project_id }, projectTopicsLocked) catch |err| {
+pub fn publishTask(app: *app_mod.App, arena: Allocator, maybe_hub: ?*Hub, project_id: []const u8, task_id: []const u8, kind: []const u8) void {
+    const hub = maybe_hub orelse return;
+    const topics = codes.run(app, TopicsArgs{ .arena = arena, .project_id = project_id }, projectTopicsLocked) catch |err| {
         std.log.warn("board task nudge topics failed: {t}", .{err});
         return;
     };
+    publishTaskTopics(hub, topics, project_id, task_id, kind);
+}
+
+pub fn publishTaskLocked(db: sqlite.Db, arena: Allocator, hub: *Hub, project_id: []const u8, task_id: []const u8, kind: []const u8) void {
+    const topics = projectTopicsLocked(db, .{ .arena = arena, .project_id = project_id }) catch |err| {
+        std.log.warn("board task nudge topics failed: {t}", .{err});
+        return;
+    };
+    publishTaskTopics(hub, topics, project_id, task_id, kind);
+}
+
+fn publishTaskTopics(hub: *Hub, topics: [][]const u8, project_id: []const u8, task_id: []const u8, kind: []const u8) void {
     for (topics) |topic| _ = hub.registry.publish(topic, .{ .task = .{ .project_id = project_id, .task_id = task_id, .kind = kind } }) catch |err| {
         std.log.warn("board task nudge publish failed: {t}", .{err});
     };
@@ -425,7 +440,7 @@ pub fn createTask(call: *routes.Call) anyerror!void {
         .invalid_assignee => return headers.sendError(call.res, 400, "invalid assignee"),
         .invalid_parent => return headers.sendError(call.res, 400, "parent must be in the project"),
         .task => |task| {
-            publishTask(call, task.projectId, task.id, "created");
+            publishTask(call.services.app, call.res.arena, call.services.hub, task.projectId, task.id, "created");
             if (call.services.triage) |service| service.submitCreated(task.id, task.title, task.description) catch |err| {
                 std.log.err("task {s} triage was not queued: {t}", .{ task.id, err });
             };
@@ -437,7 +452,7 @@ pub fn createTask(call: *routes.Call) anyerror!void {
 
 pub fn patchTask(call: *routes.Call) anyerror!void {
     const request = try args(call, false);
-    const task_args: TaskArgs = .{ .arena = request.arena, .user_id = request.user_id, .task_id = request.id };
+    const task_args: TaskArgs = .{ .arena = request.arena, .user_id = request.user_id, .task_id = request.id, .replica_write = true };
     const initial = try codes.run(call.services.app, task_args, taskScopeLocked);
     if (std.meta.activeTag(initial) != .found) return sendScopeError(call.res, initial);
     const body = parsePatchBody(call.req) catch |err| switch (err) {
@@ -452,7 +467,7 @@ pub fn patchTask(call: *routes.Call) anyerror!void {
         .invalid_assignee => return headers.sendError(call.res, 400, "invalid assignee"),
         .stale => return headers.sendError(call.res, 409, "stale_edit"),
         .task => |updated| {
-            publishTask(call, updated.value.projectId, updated.value.id, updated.kind);
+            publishTask(call.services.app, call.res.arena, call.services.hub, updated.value.projectId, updated.value.id, updated.kind);
             try headers.sendJson(call.res, updated.value);
         },
     }
@@ -460,7 +475,7 @@ pub fn patchTask(call: *routes.Call) anyerror!void {
 
 pub fn createComment(call: *routes.Call) anyerror!void {
     const request = try args(call, false);
-    const task_args: TaskArgs = .{ .arena = request.arena, .user_id = request.user_id, .task_id = request.id };
+    const task_args: TaskArgs = .{ .arena = request.arena, .user_id = request.user_id, .task_id = request.id, .replica_write = true };
     const initial = try codes.run(call.services.app, task_args, taskScopeLocked);
     if (std.meta.activeTag(initial) != .found) return sendScopeError(call.res, initial);
     const body = parseCommentBody(call.req) catch |err| switch (err) {
@@ -473,10 +488,174 @@ pub fn createComment(call: *routes.Call) anyerror!void {
         .not_found => return headers.sendNotFoundJson(call.res),
         .forbidden => return headers.sendError(call.res, 403, "forbidden"),
         .comment => |created| {
-            publishTask(call, created.task.projectId, created.task.id, "commented");
+            publishTask(call.services.app, call.res.arena, call.services.hub, created.task.projectId, created.task.id, "commented");
             call.res.status = 201;
             try headers.sendJson(call.res, created.value);
         },
+    }
+}
+
+const TransitionArgs = struct { task: TaskArgs, io: std.Io, action: repo.Transition };
+const TransitionOutcome = union(enum) {
+    not_found,
+    forbidden,
+    result: repo.TransitionResult,
+    changed: task_effects.TaskChange,
+};
+
+pub fn transitionKind(action: repo.Transition) task_effects.ChangeKind {
+    return switch (action) {
+        .checkout => .checked_out,
+        .release => .released,
+        .move => .moved,
+    };
+}
+
+fn transitionLocked(db: sqlite.Db, request: TransitionArgs) anyerror!TransitionOutcome {
+    const found = switch (try taskScopeLocked(db, request.task)) {
+        .not_found => return .not_found,
+        .forbidden => return .forbidden,
+        .found => |found| found,
+    };
+    const current = found.task orelse return .not_found;
+    const result_ = try repo.transitionLocked(db, request.task.arena, current, found.member.id, request.action, ids.nowMs(request.io));
+    if (result_ != .task) return .{ .result = result_ };
+    return .{ .changed = .{
+        .kind = transitionKind(request.action),
+        .task = result_.task,
+        .by = found.member.id,
+        .from = current.status,
+    } };
+}
+
+fn observeTransitionOutcome(request: TransitionArgs, db: sqlite.Db, state: *app_mod.State, outcome: TransitionOutcome) void {
+    if (outcome == .changed) recordEffect(db, state, request.task.arena, outcome.changed);
+}
+
+fn parseMoveBody(req: *httpz.Request) error{ InvalidBody, OutOfMemory }!repo.Move {
+    const object = try objectBody(req, &.{ "to", "beforeId" });
+    const text = stringValue(object.get("to") orelse return error.InvalidBody) orelse return error.InvalidBody;
+    const to = std.meta.stringToEnum(Status, text) orelse return error.InvalidBody;
+    const before_id = if (object.get("beforeId")) |value| try plainString(value, 1, 64) else null;
+    return .{ .to = to, .beforeId = before_id };
+}
+
+fn sendTransitionRefusal(res: *httpz.Response, refusal: repo.TransitionResult) !void {
+    res.status = 409;
+    switch (refusal) {
+        .task => unreachable,
+        .not_found => {
+            res.status = 404;
+            try headers.sendJson(res, .{ .ok = false, .reason = "not_found" });
+        },
+        .held => |holder| try headers.sendJson(res, .{ .ok = false, .reason = "held", .holderId = holder }),
+        .deps_open, .children_open => |open| try headers.sendJson(res, .{ .ok = false, .reason = @tagName(refusal), .open = open }),
+    }
+}
+
+fn handleTransition(call: *routes.Call, task: TaskArgs, action: repo.Transition) !void {
+    if (action != .move) {
+        const remote = try copy_lease.transition(
+            call.services.app,
+            copy_lease.Context.fromCall(call),
+            task.arena,
+            .{ .user = task.user_id },
+            task.task_id,
+            if (action == .checkout) .checkout else .release,
+            null,
+        );
+        switch (remote) {
+            .local => {},
+            .not_found => return headers.sendNotFoundJson(call.res),
+            .forbidden => return headers.sendError(call.res, 403, "forbidden"),
+            .unavailable => return headers.sendError(call.res, 400, "home instance is unavailable, nothing was changed"),
+            .home_refused => return headers.sendError(call.res, 400, "home instance refused the request"),
+            .unreadable => return headers.sendError(call.res, 400, "home instance sent an unreadable answer"),
+            .result => |answer| return if (answer == .task) headers.sendJson(call.res, answer.task) else sendTransitionRefusal(call.res, answer),
+        }
+    }
+    const request: TransitionArgs = .{ .task = task, .io = call.services.app.io, .action = action };
+    const outcome = mutateAndObserve(call.services.app, request, transitionLocked, observeTransitionOutcome) catch |err| switch (err) {
+        error.Constraint => return headers.sendError(call.res, 400, "invalid"),
+        error.RemoteLeaseUnavailable => return headers.sendError(call.res, 400, "home instance is unavailable, nothing was changed"),
+        else => return err,
+    };
+    switch (outcome) {
+        .not_found => return headers.sendNotFoundJson(call.res),
+        .forbidden => return headers.sendError(call.res, 403, "forbidden"),
+        .result => |refusal| return sendTransitionRefusal(call.res, refusal),
+        .changed => |change| {
+            publishTask(call.services.app, call.res.arena, call.services.hub, change.task.projectId, change.task.id, @tagName(change.kind));
+            try headers.sendJson(call.res, change.task);
+        },
+    }
+}
+
+pub fn handleCheckout(call: *routes.Call) anyerror!void {
+    const request = try args(call, false);
+    return handleTransition(call, .{ .arena = request.arena, .user_id = request.user_id, .task_id = request.id }, .checkout);
+}
+
+pub fn handleRelease(call: *routes.Call) anyerror!void {
+    const request = try args(call, false);
+    return handleTransition(call, .{ .arena = request.arena, .user_id = request.user_id, .task_id = request.id }, .release);
+}
+
+pub fn handleMove(call: *routes.Call) anyerror!void {
+    const request = try args(call, false);
+    const task_args: TaskArgs = .{ .arena = request.arena, .user_id = request.user_id, .task_id = request.id };
+    const initial = try codes.run(call.services.app, task_args, taskScopeLocked);
+    if (initial != .found) return sendScopeError(call.res, initial);
+    const body = parseMoveBody(call.req) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidBody => return headers.sendError(call.res, 400, "invalid body"),
+    };
+    return handleTransition(call, task_args, .{ .move = body });
+}
+
+const DependencyArgs = struct { task: TaskArgs, depends_on: []const u8, add: bool };
+const DependencyResult = enum { not_found, forbidden, invalid_dependency, cycle, ok };
+
+fn dependencyLocked(db: sqlite.Db, request: DependencyArgs) anyerror!DependencyResult {
+    const scope = try taskScopeLocked(db, request.task);
+    const task = switch (scope) {
+        .not_found => return .not_found,
+        .forbidden => return .forbidden,
+        .found => |found| found.task orelse return .not_found,
+    };
+    const other = try repo.task(db, request.task.arena, request.depends_on) orelse return .invalid_dependency;
+    return switch (try repo.changeDependency(db, task, other, request.add)) {
+        .different_project => .invalid_dependency,
+        .cycle => .cycle,
+        .ok => .ok,
+    };
+}
+
+fn parseDependencyBody(req: *httpz.Request) error{ InvalidBody, OutOfMemory }![]const u8 {
+    const object = try objectBody(req, &.{"dependsOn"});
+    return plainString(object.get("dependsOn") orelse return error.InvalidBody, 1, 64);
+}
+
+pub fn changeDependency(call: *routes.Call) anyerror!void {
+    const request = try args(call, false);
+    const task_args: TaskArgs = .{ .arena = request.arena, .user_id = request.user_id, .task_id = request.id };
+    const initial = try codes.run(call.services.app, task_args, taskScopeLocked);
+    if (std.meta.activeTag(initial) != .found) return sendScopeError(call.res, initial);
+    const depends_on = parseDependencyBody(call.req) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidBody => return headers.sendError(call.res, 400, "invalid body"),
+    };
+    const outcome = try codes.runTx(call.services.app, DependencyArgs{
+        .task = task_args,
+        .depends_on = depends_on,
+        .add = call.req.method == .POST,
+    }, dependencyLocked);
+    switch (outcome) {
+        .not_found => return headers.sendNotFoundJson(call.res),
+        .forbidden => return headers.sendError(call.res, 403, "forbidden"),
+        .invalid_dependency => return headers.sendError(call.res, 400, "invalid dependency"),
+        .cycle => return headers.sendError(call.res, 400, "dependency cycle"),
+        .ok => try headers.sendJson(call.res, .{ .ok = true }),
     }
 }
 

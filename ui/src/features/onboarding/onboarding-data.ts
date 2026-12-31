@@ -58,16 +58,15 @@ export const DEFAULT_GUIDES: PlatformGuideItem[] = [
   },
   {
     platform: "windows",
-    label: "Windows Service (PowerShell)",
+    label: "Windows (WSL2)",
     role: "control_plane",
-    summary:
-      "Runs the Harness control plane and Web UI natively as a Windows background task/service.",
+    summary: "Run both commands inside a WSL2 Linux distribution with systemd enabled.",
     installCommand:
-      "irm https://github.com/juslintek/harness/releases/latest/download/install.ps1 | iex",
-    serviceCommand: "harness.exe service install --port 4100",
+      "curl -fsSL https://github.com/juslintek/harness/releases/latest/download/install.sh | sh",
+    serviceCommand: "~/.local/bin/harness service install --port 4100",
     notes: [
-      "Runs control plane, board, chat, memory, and client pairing natively on Windows.",
-      "Use WSL2 or paired macOS/Linux peers for srt-sandboxed claude/codex runs.",
+      "Use the Linux installer inside WSL2. There is no native Windows server download.",
+      "Use a paired Linux or macOS worker for sandboxed agent runs.",
     ],
   },
   {
@@ -90,7 +89,7 @@ export const DEFAULT_GUIDES: PlatformGuideItem[] = [
     summary:
       "Provisions/connects to a remote server, or runs a foreground-only local hub on iPhone/iPad.",
     installCommand:
-      "Install Harness iOS app from https://github.com/juslintek/harness/releases/latest",
+      "On a Mac, run xcodegen generate in the ios directory. Open Harness.xcodeproj in Xcode, select your signing team and run on your device. The release IPA is unsigned.",
     serviceCommand:
       "Open Harness app -> Onboarding Wizard -> Start Local Hub or Set Up Remote Host",
     notes: [

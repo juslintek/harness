@@ -46,7 +46,11 @@ async function wakeTask(
   c: Context<AuthEnv>,
   target: MemberRow,
 ): Promise<{ taskId: string | undefined } | Response> {
-  const body = wakeBody.safeParse(await c.req.json().catch(() => ({})));
+  const input: unknown = await c.req
+    .text()
+    .then((raw) => (raw === "" ? {} : JSON.parse(raw)))
+    .catch(() => undefined);
+  const body = wakeBody.safeParse(input);
   if (!body.success) return c.json({ error: "invalid body" }, 400);
   const { taskId } = body.data;
   return (taskId === undefined ? null : taskForWake(db, c, target, taskId)) ?? { taskId };

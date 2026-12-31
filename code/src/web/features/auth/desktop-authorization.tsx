@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { DesktopAuthorizationController } from "./desktop-authorization-controller";
 import { unavailableMessage } from "./desktop-authorization-messages";
+import { OidcSignIn } from "./oidc-sign-in";
 
 export function DesktopAuthorization({ requestId }: { requestId: string }): preact.JSX.Element {
   const [, render] = useState(0);
@@ -57,6 +58,9 @@ export function DesktopAuthorization({ requestId }: { requestId: string }): prea
               </button>
             </div>
           </>
+        )}
+        {state.purpose === "login" && !state.unavailable && !state.pending && !state.navigating && (
+          <OidcSignIn pendingLogin={requestId} />
         )}
         {state.unavailable && !state.decisionFeedback && (
           <p class="error" role="alert">

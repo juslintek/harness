@@ -10,9 +10,12 @@ import { withActor } from "../../../test-support/app-kit";
 import { seedMember } from "../../../test-support/bridge-kit";
 import { newReceiver } from "../../../test-support/push-stub";
 import { startStub, stopStubs } from "../../../test-support/stub-server";
+import { createSession } from "../../auth/api";
+import { buildAdapters } from "../adapters";
+import { safeEndpoint } from "../endpoint/api";
 import { createOutbox } from "../outbox";
 import { notifyRoutes } from "../routes";
-import { targetsOf } from "../targets-repo";
+import { insertTarget, targetsOf } from "../targets-repo";
 import { pushNotifier } from "./adapter";
 import { deepLinkFor } from "./mobile-push";
 
@@ -23,8 +26,9 @@ function setup() {
   migrate(db, migrations);
   const home = mkdtempSync(join(tmpdir(), "mobilepush-"));
   const ada = seedMember(db, "ada");
-  const app = withActor(notifyRoutes(db, home), { userId: ada.userId, instanceAdmin: false });
-  return { db, home, ada, app };
+  const { id } = createSession(db, ada.userId, "passkey", null);
+  const app = withActor(notifyRoutes(db, home), { id, userId: ada.userId, instanceAdmin: false });
+  return { db, home, ada, app, sessionId: id };
 }
 
 const postMobile = (app: ReturnType<typeof setup>["app"], body: unknown) =>
@@ -36,46 +40,41 @@ const postMobile = (app: ReturnType<typeof setup>["app"], body: unknown) =>
     }),
   );
 
+const registration = {
+  relayUrl: "http://127.0.0.1:9/relay",
+  platform: "ios",
+  appId: "dev.harness.mobile",
+  pushToken: "device-push-token-12345",
+  relaySecret: "synthetic-hmac-key-12345",
+};
+
 test("POST /push/mobile rejects SSRF endpoints", async () => {
   const { app } = setup();
-  const base = { platform: "ios", appId: "dev.harness.mobile", pushToken: "tok-1234567890123456" };
-
-  const linkLocal = await postMobile(app, { ...base, relayUrl: "http://169.254.169.254/push" });
-  expect(linkLocal.status).toBe(400);
-
-  const privateIp = await postMobile(app, { ...base, relayUrl: "https://10.0.0.1/push" });
-  expect(privateIp.status).toBe(400);
+  for (const relayUrl of ["http://169.254.169.254/push", "https://10.0.0.1/push"]) {
+    expect((await postMobile(app, { ...registration, relayUrl })).status).toBe(400);
+  }
 });
 
 test("POST /push/mobile registers target and deduplicates by token", async () => {
-  const { app } = setup();
-  const body = {
-    relayUrl: "http://127.0.0.1:9/relay",
-    platform: "ios",
-    appId: "dev.harness.mobile",
-    pushToken: "device-push-token-12345",
-    relaySecret: "super-secret-hmac-key-12345",
-  };
-
-  const first = await postMobile(app, body);
+  const { app, db, ada, sessionId } = setup();
+  const legacy = insertTarget(db, ada.memberId, "push", {
+    kind: "mobile_relay",
+    pushToken: registration.pushToken,
+  });
+  const first = await postMobile(app, registration);
   expect(first.status).toBe(201);
   const { id } = (await first.json()) as { id: string };
-  expect(typeof id).toBe("string");
+  expect(id).toBe(legacy);
+  expect(targetsOf(db, ada.memberId, "push")[0]?.value.sessionId).toBe(sessionId);
 
-  const second = await postMobile(app, body);
+  const second = await postMobile(app, registration);
   expect(second.status).toBe(201);
   expect((await second.json()) as { id: string }).toEqual({ id });
 });
 
 test("push targets list both Mobile Push and Web Push with clean labels", async () => {
   const { app, db, ada, home } = setup();
-  const reg = await postMobile(app, {
-    relayUrl: "http://127.0.0.1:9/relay",
-    platform: "ios",
-    appId: "dev.harness.mobile",
-    pushToken: "device-push-token-12345",
-    relaySecret: "super-secret-hmac-key-12345",
-  });
+  const reg = await postMobile(app, registration);
   const { id } = (await reg.json()) as { id: string };
 
   const rx = newReceiver();
@@ -117,11 +116,11 @@ async function setupDelivery(secretKey: string) {
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   });
 
-  const home = mkdtempSync(join(tmpdir(), "mobilepush-send-"));
+  const { db, home, ada, sessionId } = setup();
   const target: Target = {
     id: "mob-target-1",
     channel: "push",
-    memberId: "m1",
+    memberId: ada.memberId,
     value: {
       kind: "mobile_relay",
       relayUrl: relayStub.url,
@@ -129,11 +128,16 @@ async function setupDelivery(secretKey: string) {
       appId: "dev.harness.mobile",
       pushToken: "apns-token-abc",
       secretName: "push.mob-target-1",
+      sessionId,
     },
   };
+  insertTarget(db, target.memberId, "push", target.value, target.id);
   await Bun.write(join(home, "secrets.json"), JSON.stringify({ "push.mob-target-1": secretKey }));
   return {
-    notifier: pushNotifier({ home }),
+    db,
+    home,
+    sessionId,
+    notifier: buildAdapters({ db, home }).push,
     target,
     getCaptured: () => ({ body: capturedBody, headers: capturedHeaders }),
   };
@@ -143,14 +147,14 @@ test("mobile push delivery sends privacy-preserving signed envelope without body
   const secretKey = "relay-secret-for-signing-123456";
   const { notifier, target, getCaptured } = await setupDelivery(secretKey);
 
-  const note: Notification = {
+  const note = {
+    ...mention,
     kind: "approval_requested",
-    orgId: "org-xyz",
     title: "Sensitive Action Title",
     body: "Confidential credentials or terminal commands",
     path: "/#/approvals/appr-42",
     tag: "approval:appr-42",
-  };
+  } as const;
 
   const result = await notifier.deliver(target, note, "https://harness.test");
   expect(result).toEqual({ ok: true });
@@ -176,72 +180,118 @@ test("mobile push delivery sends privacy-preserving signed envelope without body
   expect(body).not.toContain("Confidential credentials");
 });
 
-test("mobile push delivery propagates 410 gone and outbox prunes the target", async () => {
-  const relayStub = await startStub(() => new Response("unregistered", { status: 410 }));
-  const { db, home, ada } = setup();
+const mention: Notification = {
+  kind: "mention",
+  orgId: "org-1",
+  title: "t",
+  body: "b",
+  path: "/#/o/acme/chat/gen",
+  tag: "mention:1",
+};
 
-  const target: Target = {
-    id: "target-gone",
-    channel: "push",
-    memberId: ada.memberId,
-    value: {
-      kind: "mobile_relay",
+test.each(["missing", "unreadable"])(
+  "mobile push fails closed with a %s signing alias",
+  async (failure) => {
+    const { home, notifier, target, getCaptured } = await setupDelivery("synthetic-key");
+    await Bun.write(join(home, "secrets.json"), failure === "missing" ? "{}" : "{");
+    expect(await notifier.deliver(target, mention, "https://harness.test")).toMatchObject({
+      ok: false,
+      reason: "push relay signing key unavailable",
+    });
+    expect(getCaptured().headers).toBeUndefined();
+  },
+);
+
+test.each([
+  ["revoked", "UPDATE sessions SET revoked_at = 1 WHERE id = $session"],
+  ["expired", "UPDATE sessions SET expires_at = 1 WHERE id = $session"],
+  ["device removed", "DELETE FROM mobile_devices WHERE session_id = $session"],
+  ["member reassigned", "UPDATE members SET user_id = 'other' WHERE id = $member"],
+  [
+    "target replaced",
+    "UPDATE notify_targets SET value = json_set(value, '$.appId', 'changed') WHERE id = $target",
+  ],
+  [
+    "unbound",
+    "UPDATE notify_targets SET value = json_remove(value, '$.sessionId') WHERE id = $target",
+  ],
+])("mobile push fails closed after endpoint resolution if %s", async (change, sql) => {
+  const { db, home, target, sessionId, getCaptured } = await setupDelivery("synthetic-key");
+  if (change === "device removed") {
+    db.run("UPDATE sessions SET method = 'mobile' WHERE id = ?", [sessionId]);
+    db.run(
+      "INSERT INTO mobile_devices VALUES ('device', 'u-ada', ?, 'Test', 'ios', 'fixture', 0, 0)",
+      [sessionId],
+    );
+  }
+  const notifier = pushNotifier({ db, home }, async (url) => {
+    const endpoint = await safeEndpoint(url);
+    db.query(sql).run({ $session: sessionId, $member: target.memberId, $target: target.id });
+    return endpoint;
+  });
+  const queued = change === "unbound" ? { ...target, value: { ...target.value } } : target;
+  if (change === "unbound") delete queued.value.sessionId;
+  expect(await notifier.deliver(queued, mention, "https://harness.test")).toEqual({
+    ok: false,
+    retry: false,
+    reason: "target unavailable",
+  });
+  expect(getCaptured().headers).toBeUndefined();
+});
+
+test.each([false, true])(
+  "mobile push 410 prunes only the sent target (replaced: %s)",
+  async (replaced) => {
+    const { db, home, ada, app } = setup();
+    const replacementSecret = "synthetic-rotated-signing-key";
+    const relayStub = await startStub(async () => {
+      if (replaced) {
+        expect((await postMobile(app, { ...body, relaySecret: replacementSecret })).status).toBe(
+          201,
+        );
+      }
+      return new Response("unregistered", { status: 410 });
+    });
+
+    const body = {
       relayUrl: relayStub.url,
       platform: "android",
       appId: "dev.harness.mobile",
-      pushToken: "tok-gone",
-    },
-  };
-  db.query(
-    "INSERT INTO notify_targets (id, member_id, channel, value, created_at) VALUES (?, ?, 'push', ?, ?)",
-  ).run(target.id, target.memberId, JSON.stringify(target.value), Date.now());
+      pushToken: "synthetic-gone-token",
+      relaySecret: "synthetic-original-signing-key",
+    };
+    expect((await postMobile(app, body)).status).toBe(201);
+    const [target] = targetsOf(db, ada.memberId, "push");
+    if (!target) throw new Error("mobile target missing");
 
-  const notifier = pushNotifier({ home });
-  const outbox = createOutbox({
-    db,
-    home,
-    adapters: {
-      push: notifier,
-      email: notifier,
-      slack: notifier,
-      telegram: notifier,
-      webhook: notifier,
-    },
-    origin: "https://harness.test",
-    now: Date.now,
-    backoffMs: [1000],
-  });
+    const outbox = createOutbox({
+      db,
+      home,
+      adapters: buildAdapters({ db, home }),
+      origin: "https://harness.test",
+      now: Date.now,
+      backoffMs: [1000],
+    });
 
-  const note: Notification = {
-    kind: "mention",
-    orgId: "org-1",
-    title: "t",
-    body: "b",
-    path: "/#/o/acme/chat/gen",
-    tag: "mention:1",
-  };
-
-  outbox.send(target, note);
-  await outbox.idle();
-  expect(targetsOf(db, ada.memberId, "push")).toHaveLength(0);
-});
+    outbox.send(target, mention);
+    await outbox.idle();
+    const [current] = targetsOf(db, ada.memberId, "push");
+    const secrets = JSON.parse(readFileSync(join(home, "secrets.json"), "utf8")) as Record<
+      string,
+      string
+    >;
+    expect(current?.id).toBe(replaced ? target.id : undefined);
+    expect(Object.values(secrets)).toEqual(replaced ? [replacementSecret] : []);
+  },
+);
 
 test("deepLinkFor maps known notification paths and falls back to harness://open", () => {
-  const dummy: Omit<Notification, "path"> = {
-    kind: "mention",
-    orgId: "o",
-    title: "t",
-    body: "b",
-    tag: "tag",
-  };
-  expect(deepLinkFor({ ...dummy, path: "/#/approvals/appr-123" })).toBe(
+  expect(deepLinkFor({ ...mention, path: "/#/approvals/appr-123" })).toBe(
     "harness://approvals/appr-123",
   );
-  expect(deepLinkFor({ ...dummy, path: "/#/o/acme/chat/general" })).toBe(
-    "harness://chat/acme/general",
-  );
-  expect(deepLinkFor({ ...dummy, path: "/#/runs/run-99" })).toBe("harness://runs/run-99");
-  expect(deepLinkFor({ ...dummy, path: "/#/settings/team" })).toBe(
+  expect(deepLinkFor(mention)).toBe("harness://chat/acme/gen");
+  expect(deepLinkFor({ ...mention, path: "/#/runs/run-99" })).toBe("harness://runs/run-99");
+  expect(deepLinkFor({ ...mention, path: "/#/settings/team" })).toBe(
     "harness://open?path=%2F%23%2Fsettings%2Fteam",
   );
 });

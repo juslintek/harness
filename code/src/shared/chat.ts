@@ -54,6 +54,10 @@ export const postMessageBody: z.ZodType<PostMessageBody> = z
   .object({ body: messageBodySchema, threadRootId: id.optional() })
   .strict();
 
+export const editMessageBody: z.ZodType<{ body: string }> = z
+  .object({ body: messageBodySchema })
+  .strict();
+
 export interface MessagesQuery {
   before?: string | undefined;
   thread?: string | undefined;

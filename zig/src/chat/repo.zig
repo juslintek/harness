@@ -61,6 +61,7 @@ pub const MessageView = struct {
     taskIds: []const []const u8,
     tasks: []const TaskLink,
 };
+pub const MessagePosted = struct { message: MessageView, channel: ChannelView };
 pub const Person = struct { handle: []const u8, displayName: []const u8, kind: orgs.Kind };
 pub const Permission = enum { none, read, write };
 pub const MessageQuery = struct { before: ?i64 = null, before_id: ?[]const u8 = null, thread: ?[]const u8 = null, limit: i64 = 50 };
@@ -211,7 +212,7 @@ pub fn channelAccess(db: sqlite.Db, arena: Allocator, member_id: []const u8, cha
         },
         .project => {
             const project_id = channel.projectId orelse return error.CorruptRow;
-            const level = try access.projectAccess(db, arena, .{ .member = member_id }, project_id);
+            const level = try access.projectChatAccess(db, arena, member, project_id);
             return switch (level) {
                 .none => .none,
                 .read => .read,
@@ -248,11 +249,15 @@ fn unread(db: sqlite.Db, channel_id: []const u8, member_id: []const u8) Error!i6
 
 pub fn listChannels(db: sqlite.Db, arena: Allocator, user_id: []const u8, org_id: []const u8) Error!?[]ChannelView {
     const member = try orgs.memberForUser(db, arena, org_id, user_id) orelse return null;
+    return try listChannelsForMember(db, arena, member);
+}
+
+pub fn listChannelsForMember(db: sqlite.Db, arena: Allocator, member: orgs.MemberRow) Error![]ChannelView {
     const rows = try readChannels(
         db,
         arena,
         "SELECT id, org_id, kind, name, team_id, project_id, created_at FROM channels WHERE org_id = ? OR project_id IN (SELECT project_id FROM grants WHERE org_id = ?) OR id IN (SELECT channel_id FROM channel_members WHERE member_id = ?) ORDER BY created_at, id",
-        &.{ .{ .text = org_id }, .{ .text = org_id }, .{ .text = member.id } },
+        &.{ .{ .text = member.orgId }, .{ .text = member.orgId }, .{ .text = member.id } },
     );
     var visible: std.ArrayList(ChannelView) = .empty;
     for (rows) |row| {
@@ -397,16 +402,23 @@ pub fn validatePost(db: sqlite.Db, arena: Allocator, input: PostMessage) Error!C
 
 fn resolveMentions(db: sqlite.Db, arena: Allocator, channel_id: []const u8, handles: []const []const u8) Error![]const []const u8 {
     if (handles.len == 0) return &.{};
-    const members = try channelMembers(db, arena, channel_id) orelse return error.NotFound;
+    const candidates = try codes.prepared(db, "SELECT id FROM members WHERE handle = ?", &.{.{ .text = "" }});
+    defer candidates.finalize();
     var resolved: std.ArrayList([]const u8) = .empty;
     for (handles) |handle| {
+        try candidates.bindText(1, handle);
         var match: ?[]const u8 = null;
-        var count: usize = 0;
-        for (members) |member| if (std.mem.eql(u8, member.handle, handle)) {
-            count += 1;
-            match = member.id;
-        };
-        if (count == 1) try resolved.append(arena, match.?);
+        while (try candidates.step()) {
+            const member_id = try str(candidates, arena, 0);
+            if (try channelAccess(db, arena, member_id, channel_id) == .none) continue;
+            if (match != null) {
+                match = null;
+                break;
+            }
+            match = member_id;
+        }
+        try candidates.reset();
+        if (match) |member_id| try resolved.append(arena, member_id);
     }
     return resolved.items;
 }
@@ -424,17 +436,40 @@ fn resolveTasks(db: sqlite.Db, arena: Allocator, channel: ChannelView, numbers: 
     return task_ids.items;
 }
 
+fn insertReferences(db: sqlite.Db, arena: Allocator, channel: ChannelView, id: []const u8, body: []const u8) Error!void {
+    const parsed = try parse.parseMessage(arena, body);
+    const mentions = try resolveMentions(db, arena, channel.id, parsed.handles);
+    const task_ids = try resolveTasks(db, arena, channel, parsed.task_numbers);
+    for (mentions) |member_id| try codes.execute(db, "INSERT INTO message_mentions (message_id, member_id) VALUES (?, ?)", &.{ .{ .text = id }, .{ .text = member_id } });
+    for (task_ids) |task_id| try codes.execute(db, "INSERT INTO message_tasks (message_id, task_id) VALUES (?, ?)", &.{ .{ .text = id }, .{ .text = task_id } });
+}
+
 pub fn postMessageInTx(db: sqlite.Db, io: std.Io, arena: Allocator, input: PostMessage) Error!MessageView {
     if (!db.inTransaction()) return error.NotInTransaction;
     const channel = try validatePost(db, arena, input);
-    const parsed = try parse.parseMessage(arena, input.body);
-    const mentions = try resolveMentions(db, arena, channel.id, parsed.handles);
-    const task_ids = try resolveTasks(db, arena, channel, parsed.task_numbers);
     const id = ids.uuidV7(io);
     try codes.execute(db, "INSERT INTO messages (id, channel_id, thread_root_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)", &.{ .{ .text = &id }, .{ .text = channel.id }, codes.Param.opt(input.thread_root_id), .{ .text = input.author_id }, .{ .text = input.body }, .{ .int = ids.nowMs(io) } });
-    for (mentions) |member_id| try codes.execute(db, "INSERT INTO message_mentions (message_id, member_id) VALUES (?, ?)", &.{ .{ .text = &id }, .{ .text = member_id } });
-    for (task_ids) |task_id| try codes.execute(db, "INSERT INTO message_tasks (message_id, task_id) VALUES (?, ?)", &.{ .{ .text = &id }, .{ .text = task_id } });
+    try insertReferences(db, arena, channel, &id, input.body);
     return (try getMessage(db, arena, &id, input.author_id)) orelse error.CorruptRow;
+}
+
+pub const EditAccess = enum { missing, forbidden, allowed };
+
+pub fn messageEditAccess(db: sqlite.Db, channel_id: []const u8, id: []const u8, member_id: []const u8) Error!EditAccess {
+    if (!db.inTransaction()) return error.NotInTransaction;
+    const stmt = try codes.prepared(db, "SELECT author_id = ? AND (origin_instance IS NULL OR origin_instance = (SELECT id FROM instance LIMIT 1)) FROM messages WHERE channel_id = ? AND id = ?", &.{ .{ .text = member_id }, .{ .text = channel_id }, .{ .text = id } });
+    defer stmt.finalize();
+    if (!try stmt.step()) return .missing;
+    return if (stmt.int(0) == 1) .allowed else .forbidden;
+}
+
+pub fn updateMessageInTx(db: sqlite.Db, arena: Allocator, channel: ChannelView, id: []const u8, member_id: []const u8, body: []const u8, now: i64) Error!MessageView {
+    if (!db.inTransaction()) return error.NotInTransaction;
+    try codes.execute(db, "UPDATE messages SET body = ?, edited_at = ? WHERE id = ?", &.{ .{ .text = body }, .{ .int = now }, .{ .text = id } });
+    try codes.execute(db, "DELETE FROM message_mentions WHERE message_id = ?", &.{.{ .text = id }});
+    try codes.execute(db, "DELETE FROM message_tasks WHERE message_id = ?", &.{.{ .text = id }});
+    try insertReferences(db, arena, channel, id, body);
+    return (try getMessage(db, arena, id, member_id)) orelse error.CorruptRow;
 }
 
 pub fn queryMessages(db: sqlite.Db, arena: Allocator, channel_id: []const u8, reader_id: []const u8, query: MessageQuery) Error![]MessageView {

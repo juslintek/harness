@@ -1,10 +1,14 @@
 import type { Database } from "bun:sqlite";
 import { type PolicyKey, policyKeys } from "../../../shared/policies";
 import { getMember, managerPositionsOf, reportsTransitivelyTo } from "../orgs/api";
+import {
+  emitProposalChange,
+  type ProposalChange,
+  type Status,
+  writeProposalWakes,
+} from "./proposal-events";
 import { contextForMember } from "./repo";
 import { effective, setPolicy } from "./resolve";
-
-type Status = "open" | "approved" | "rejected" | "withdrawn";
 
 export interface ProposalView {
   id: string;
@@ -25,29 +29,6 @@ export interface ProposalView {
 }
 
 export type Decider = { kind: "human"; userId: string } | { kind: "agent"; memberId: string };
-
-export interface ProposalChange {
-  proposalId: string;
-  orgId: string;
-  status: Status;
-}
-
-const listeners = new Set<(change: ProposalChange) => void>();
-
-export function onProposalChange(fn: (change: ProposalChange) => void): () => void {
-  listeners.add(fn);
-  return () => listeners.delete(fn);
-}
-
-function emit(change: ProposalChange): void {
-  for (const fn of listeners) {
-    try {
-      fn(change);
-    } catch (err) {
-      console.error("policy proposal listener failed", err);
-    }
-  }
-}
 
 type Raw = {
   id: string;
@@ -119,36 +100,40 @@ export function propose(
     reviewers: string[];
   },
 ): ProposalView {
-  const proposer = getMember(db, input.memberId);
-  if (proposer?.orgId !== input.orgId) throw new Error("member not in org");
-  const parsed = policyKeys[input.key].schema.safeParse(input.value);
-  if (!parsed.success) throw new Error("invalid value");
-  for (const reviewerId of input.reviewers) {
-    assertReviewer(db, input.orgId, input.memberId, reviewerId);
-  }
   const id = Bun.randomUUIDv7();
-  db.transaction(() => {
-    db.query(
-      `INSERT INTO policy_proposals (id, org_id, layer, target_id, key, value, reason, proposed_by, status, created_at)
+  const change: ProposalChange = { proposalId: id, orgId: input.orgId, status: "open" };
+  const afterCommit = db
+    .transaction(() => {
+      const proposer = getMember(db, input.memberId);
+      if (proposer?.orgId !== input.orgId) throw new Error("member not in org");
+      const parsed = policyKeys[input.key].schema.safeParse(input.value);
+      if (!parsed.success) throw new Error("invalid value");
+      for (const reviewerId of input.reviewers) {
+        assertReviewer(db, input.orgId, input.memberId, reviewerId);
+      }
+      db.query(
+        `INSERT INTO policy_proposals (id, org_id, layer, target_id, key, value, reason, proposed_by, status, created_at)
        VALUES (?, ?, 'agent', ?, ?, ?, ?, ?, 'open', ?)`,
-    ).run(
-      id,
-      input.orgId,
-      input.memberId,
-      input.key,
-      JSON.stringify(parsed.data),
-      input.reason,
-      input.memberId,
-      Date.now(),
-    );
-    for (const reviewerId of new Set(input.reviewers)) {
-      db.query("INSERT INTO policy_review_requests (proposal_id, reviewer_id) VALUES (?, ?)").run(
+      ).run(
         id,
-        reviewerId,
+        input.orgId,
+        input.memberId,
+        input.key,
+        JSON.stringify(parsed.data),
+        input.reason,
+        input.memberId,
+        Date.now(),
       );
-    }
-  })();
-  emit({ proposalId: id, orgId: input.orgId, status: "open" });
+      for (const reviewerId of new Set(input.reviewers)) {
+        db.query("INSERT INTO policy_review_requests (proposal_id, reviewer_id) VALUES (?, ?)").run(
+          id,
+          reviewerId,
+        );
+      }
+      return writeProposalWakes(db, change);
+    })
+    .immediate();
+  emitProposalChange(change, afterCommit);
   return view(db, getRaw(db, id) as Raw);
 }
 
@@ -161,21 +146,31 @@ export function review(
     comment: string;
   },
 ): void {
-  const proposal = getRaw(db, input.proposalId);
-  if (!proposal) throw new Error("proposal not found");
-  if (proposal.status !== "open") throw new Error("already decided");
-  assertReviewer(db, proposal.org_id, proposal.proposed_by, input.reviewerId);
-  const invited = db
-    .query("SELECT 1 FROM policy_review_requests WHERE proposal_id = ? AND reviewer_id = ?")
-    .get(input.proposalId, input.reviewerId);
-  if (!invited) throw new Error("not invited to review this proposal");
-  db.query(
-    `INSERT INTO policy_reviews (proposal_id, reviewer_id, verdict, comment, created_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (proposal_id, reviewer_id)
-     DO UPDATE SET verdict = excluded.verdict, comment = excluded.comment, created_at = excluded.created_at`,
-  ).run(input.proposalId, input.reviewerId, input.verdict, input.comment, Date.now());
-  emit({ proposalId: proposal.id, orgId: proposal.org_id, status: "open" });
+  const { change, afterCommit } = db
+    .transaction(() => {
+      const proposal = getRaw(db, input.proposalId);
+      if (!proposal) throw new Error("proposal not found");
+      if (proposal.status !== "open") throw new Error("already decided");
+      assertReviewer(db, proposal.org_id, proposal.proposed_by, input.reviewerId);
+      const invited = db
+        .query("SELECT 1 FROM policy_review_requests WHERE proposal_id = ? AND reviewer_id = ?")
+        .get(input.proposalId, input.reviewerId);
+      if (!invited) throw new Error("not invited to review this proposal");
+      db.query(
+        `INSERT INTO policy_reviews (proposal_id, reviewer_id, verdict, comment, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (proposal_id, reviewer_id)
+       DO UPDATE SET verdict = excluded.verdict, comment = excluded.comment, created_at = excluded.created_at`,
+      ).run(input.proposalId, input.reviewerId, input.verdict, input.comment, Date.now());
+      const change: ProposalChange = {
+        proposalId: proposal.id,
+        orgId: proposal.org_id,
+        status: "open",
+      };
+      return { change, afterCommit: writeProposalWakes(db, change) };
+    })
+    .immediate();
+  emitProposalChange(change, afterCommit);
 }
 
 type Decision = { ok: true } | { ok: false; reason: string };
@@ -205,6 +200,20 @@ function agentMayDecide(
 
 class Rollback extends Error {}
 
+function applyApproval(db: Database, proposal: Raw): void {
+  if (getMember(db, proposal.target_id)?.orgId !== proposal.org_id) {
+    throw new Rollback("unknown target");
+  }
+  const applied = setPolicy(db, {
+    layer: "agent",
+    targetId: proposal.target_id,
+    key: proposal.key,
+    value: JSON.parse(proposal.value),
+    setBy: `proposal:${proposal.id}`,
+  });
+  if (!applied.ok) throw new Rollback(applied.reason);
+}
+
 export function decideProposal(
   db: Database,
   input: {
@@ -214,41 +223,40 @@ export function decideProposal(
     reason: string;
   },
 ): Decision {
-  const proposal = getRaw(db, input.proposalId);
-  if (!proposal) return { ok: false, reason: "proposal not found" };
-  if (proposal.status !== "open") return { ok: false, reason: "already decided" };
+  const current = getRaw(db, input.proposalId);
+  if (!current) return { ok: false, reason: "proposal not found" };
+  if (current.status !== "open") return { ok: false, reason: "already decided" };
   const { decidedBy } = input;
-  if (decidedBy.kind === "agent") {
-    const allowed = agentMayDecide(db, proposal, decidedBy.memberId, input.decision);
-    if (!allowed.ok) return allowed;
-  }
   const status: Status = input.decision === "approve" ? "approved" : "rejected";
   const by = decidedBy.kind === "human" ? decidedBy.userId : decidedBy.memberId;
   try {
-    db.transaction(() => {
-      const claimed = db
-        .query(
-          `UPDATE policy_proposals SET status = ?, decided_by = ?, decision_reason = ?, decided_at = ?
+    const { change, afterCommit } = db
+      .transaction(() => {
+        const proposal = getRaw(db, input.proposalId);
+        if (!proposal) throw new Rollback("proposal not found");
+        if (proposal.status !== "open") throw new Rollback("already decided");
+        if (decidedBy.kind === "agent") {
+          const allowed = agentMayDecide(db, proposal, decidedBy.memberId, input.decision);
+          if (!allowed.ok) throw new Rollback(allowed.reason);
+        }
+        const claimed = db
+          .query(
+            `UPDATE policy_proposals SET status = ?, decided_by = ?, decision_reason = ?, decided_at = ?
            WHERE id = ? AND status = 'open'`,
-        )
-        .run(status, by, input.reason, Date.now(), proposal.id);
-      if (claimed.changes === 0) throw new Rollback("already decided");
-      if (status !== "approved") return;
-      const applied = setPolicy(db, {
-        layer: "agent",
-        targetId: proposal.target_id,
-        key: proposal.key,
-        value: JSON.parse(proposal.value),
-        setBy: `proposal:${proposal.id}`,
-      });
-      if (!applied.ok) throw new Rollback(applied.reason);
-    })();
+          )
+          .run(status, by, input.reason, Date.now(), proposal.id);
+        if (claimed.changes === 0) throw new Rollback("already decided");
+        if (status === "approved") applyApproval(db, proposal);
+        const change: ProposalChange = { proposalId: proposal.id, orgId: proposal.org_id, status };
+        return { change, afterCommit: writeProposalWakes(db, change) };
+      })
+      .immediate();
+    emitProposalChange(change, afterCommit);
+    return { ok: true };
   } catch (err) {
     if (err instanceof Rollback) return { ok: false, reason: err.message };
     throw err;
   }
-  emit({ proposalId: proposal.id, orgId: proposal.org_id, status });
-  return { ok: true };
 }
 
 export function getProposal(db: Database, id: string): ProposalView | null {

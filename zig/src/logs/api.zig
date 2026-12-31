@@ -6,7 +6,7 @@ const app_mod = @import("../app.zig");
 const sqlite = @import("../db/sqlite.zig");
 const headers = @import("../http/headers.zig");
 const routes = @import("../http/routes.zig");
-const middleware = @import("../auth/middleware.zig");
+const query = @import("../http/query.zig");
 const parity = @import("../parity.zig");
 const types = @import("../runtimes/types.zig");
 const redact = @import("redact.zig");
@@ -93,7 +93,7 @@ fn cut(arena: Allocator, haystack: []const u8, needle: []const u8) Allocator.Err
     return units[start..end];
 }
 
-fn snippetFor(arena: Allocator, body: ?[]const u8, command: ?[]const u8, q: []const u8) Allocator.Error![]const u16 {
+pub fn snippetFor(arena: Allocator, body: ?[]const u8, command: ?[]const u8, q: []const u8) Allocator.Error![]const u16 {
     const trimmed = parity.jsTrim(q);
     var words = text.wordIterator(q);
     var needle = trimmed;
@@ -148,30 +148,11 @@ fn writeHits(w: *std.Io.Writer, arena: Allocator, hits: []const SearchHit) !void
     try w.writeByte(']');
 }
 
-/// Hono's `c.req.query()` for one name: pairs split on `&`, the first pair whose decoded name
-/// matches wins, `+` is a space, undecodable `%` runs stay as written.
-fn queryParam(arena: Allocator, raw: []const u8, name: []const u8) Allocator.Error!?[]const u8 {
-    var pairs = std.mem.splitScalar(u8, raw, '&');
-    while (pairs.next()) |pair| {
-        const eq = std.mem.findScalar(u8, pair, '=');
-        const key = try decodeComponent(arena, pair[0 .. eq orelse pair.len]);
-        if (key.len == 0 or !std.mem.eql(u8, key, name)) continue;
-        return if (eq) |at| try decodeComponent(arena, pair[at + 1 ..]) else "";
-    }
-    return null;
-}
-
-fn decodeComponent(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 {
-    const spaced = try arena.dupe(u8, raw);
-    std.mem.replaceScalar(u8, spaced, '+', ' ');
-    return middleware.percentDecode(arena, spaced);
-}
-
 const max_query_len = 200;
 
 /// `searchQuerySchema`: q is trimmed, then 1 to 200 code points. Null when invalid.
 fn validQuery(arena: Allocator, raw_query: []const u8) Allocator.Error!?[]const u8 {
-    const value = try queryParam(arena, raw_query, "q") orelse return null;
+    const value = try query.first(arena, raw_query, "q") orelse return null;
     const trimmed = parity.jsTrim(value);
     const len = parity.codePoints(trimmed) catch return null;
     if (len < 1 or len > max_query_len) return null;

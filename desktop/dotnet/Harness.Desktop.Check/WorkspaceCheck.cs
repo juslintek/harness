@@ -14,6 +14,8 @@ using Harness.Desktop;
 
 static class WorkspaceCheck
 {
+    static readonly TimeSpan FallbackTimeout = TimeSpan.FromSeconds(45);
+
     public static void Run()
     {
         using var fixture = WorkspaceFixture.Start();
@@ -24,7 +26,19 @@ static class WorkspaceCheck
         Console.WriteLine("WORKSPACE fixture ready");
         using (var probe = new ApiClient($"http://localhost:{fixture.Ready.Port}"))
             Expect(Task.Run(() => probe.HealthAsync()).GetAwaiter().GetResult().Ok, "private fixture health endpoint did not respond");
-        var window = new MainWindow();
+        using var loopback = new HttpClient(new HttpClientHandler { UseProxy = false });
+        var browserOpens = 0;
+        Task<HttpResponseMessage>? returnRequest = null;
+        Func<Uri, CancellationToken, Task> openApprovalBrowser = (uri, token) =>
+        {
+            if (++browserOpens == 1) return Task.CompletedTask;
+            var requestId = uri.Fragment.Split('/').Last();
+            var callback = fixture.ApproveDesktopStepUp(requestId, grantee: true);
+            returnRequest = loopback.GetAsync(callback, token);
+            return Task.CompletedTask;
+        };
+        var window = (MainWindow)(Activator.CreateInstance(typeof(MainWindow), BindingFlags.Instance | BindingFlags.NonPublic,
+            binder: null, args: [openApprovalBrowser], culture: null) ?? throw new Exception("could not create approval check window"));
         window.Show();
         try
         {
@@ -58,6 +72,20 @@ static class WorkspaceCheck
             var granteeMe = Task.Run(() => session.Client!.MeAsync()).GetAwaiter().GetResult();
             Expect(granteeMe.Session.Method == "email" && granteeMe.User.Email == fixture.Ready.GranteeEmail,
                 "native sign-in did not create the expected grantee email session");
+
+            fixture.Send("hold-next-task-detail-response");
+            fixture.WaitFor("armed-task-detail-response");
+            fixture.Send("owner-edit-task", fixture.Ready.OwnerTaskId, fixture.Ready.OwnerTaskTitle);
+            Expect(fixture.WaitFor("owner-edit-result").GetProperty("status").GetInt32() == 200,
+                "the peer edit was blocked by the native task detail hold");
+            var heldNativeRead = Task.Run(() => session.Client!.GetTaskDetailAsync(fixture.Ready.OwnerTaskId));
+            var heldNativeResponse = fixture.WaitForPumping("held-task-detail-response",
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{fixture.Ready.OwnerTaskId}");
+            Expect(heldNativeResponse.GetProperty("status").GetInt32() == 200 && !heldNativeRead.IsCompleted,
+                "the authenticated native task detail did not remain held until release");
+            fixture.Send("release-task-detail-response", heldNativeResponse.GetProperty("requestId").GetInt32());
+            Expect(heldNativeRead.GetAwaiter().GetResult().Task.Title == fixture.Ready.OwnerTaskTitle,
+                "releasing the native task detail did not return the task");
 
             var organisations = Find<ComboBox>(window, "Organisation");
             SelectOrg(organisations, fixture.Ready.GranteeSlug);
@@ -104,7 +132,146 @@ static class WorkspaceCheck
                 (nativeChannels.SelectedItem as ChatChannel)?.Id == orgChannel.Id, "the native chat channel did not finish loading");
             var nativeComposer = Find<TextBox>(window, "Message composer");
             var nativeChatView = window.GetVisualDescendants().OfType<ChatView>().Single();
+            var messageEditors = (HashSet<Window>)typeof(ChatView).GetField("messageEditors", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!;
+            Button EditButton(string messageId) => window.GetVisualDescendants().OfType<Button>()
+                .Single(button => AutomationProperties.GetAutomationId(button) == $"Edit message {messageId}");
+            ChatMessage ReadEditedMessage(ChatMessage original) => Task.Run(() => api.ListChatMessagesAsync(original.ChannelId,
+                threadRootId: original.ThreadRootId, limit: 200)).GetAwaiter().GetResult().Single(message => message.Id == original.Id);
+            var unicodeChatBody = string.Concat(Enumerable.Repeat("🙂", 5000));
+            var editableRoot = Task.Run(() => api.PostChatMessageAsync(orgChannel.Id, unicodeChatBody)).GetAwaiter().GetResult();
+            Click(window, "Retry chat");
+            Wait(() => ContainsText(window, editableRoot.Body), "the own-authored edit root did not load");
+            EditButton(editableRoot.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => messageEditors.Count == 1, "the native root editor did not open");
+            var editDialog = messageEditors.Single();
+            Expect(Find<TextBox>(editDialog, "Edit message body").Text == unicodeChatBody,
+                "the native editor truncated its prepopulated Unicode body");
+            Find<TextBox>(editDialog, "Edit message body").Text = "Canceled root edit";
+            var detachedCanceledSave = Find<Button>(editDialog, "Save message");
+            Click(editDialog, "Cancel edit");
+            Wait(() => messageEditors.Count == 0, "canceling the native editor did not dismiss it");
+            detachedCanceledSave.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(ReadEditedMessage(editableRoot).Body == unicodeChatBody && ReadEditedMessage(editableRoot).EditedAt is null,
+                "canceling an edit or clicking its detached Save wrote a message");
+            EditButton(editableRoot.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => messageEditors.Count == 1, "the root editor did not reopen");
+            editDialog = messageEditors.Single();
+            var rootEditedBody = $"{chatMarker}-edited-root";
+            Find<TextBox>(editDialog, "Edit message body").Text = rootEditedBody;
+            Click(editDialog, "Save message");
+            Wait(() => messageEditors.Count == 0 && ContainsText(window, rootEditedBody), "the native root edit did not render or dismiss");
+            var editedRoot = ReadEditedMessage(editableRoot);
+            Expect(editedRoot.Body == rootEditedBody && editedRoot.EditedAt is not null && editedRoot.CreatedAt == editableRoot.CreatedAt &&
+                editedRoot.ThreadRootId is null && editedRoot.AuthorId == editableRoot.AuthorId,
+                "the native root edit changed its author, identity, creation date, or thread");
+            fixture.Send("hold-next-workspace-response");
+            fixture.WaitFor("armed-workspace-response");
+            var addedAuthorLookup = api.GetWorkspaceAsync(fixture.Ready.SecondarySlug);
+            fixture.WaitForPumping("held-workspace-response", response =>
+                response.GetProperty("path").GetString() == $"/api/orgs/{fixture.Ready.SecondarySlug}");
+            EditButton(editableRoot.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => messageEditors.Count == 1, "the workspace-author editor did not open while another identity lookup was held");
+            var retainedAuthorDialog = messageEditors.Single();
+            var retainedAuthorDraft = $"{chatMarker}-draft-during-author-lookup";
+            Find<TextBox>(retainedAuthorDialog, "Edit message body").Text = retainedAuthorDraft;
+            fixture.Send("release-workspace-response");
+            fixture.WaitFor("released-workspace-response");
+            PumpUntilCompleted(addedAuthorLookup);
+            var addedAuthorWorkspace = addedAuthorLookup.GetAwaiter().GetResult();
+            Expect(addedAuthorWorkspace.Me.UserId == session.CurrentUser!.Id && addedAuthorWorkspace.Me.Id != editableRoot.AuthorId,
+                "the held author lookup did not confirm a distinct member ID for the current user");
+            var setOwnerIdentity = typeof(ChatView).GetMethod("SetOwnerIdentity", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            setOwnerIdentity.Invoke(nativeChatView, [addedAuthorWorkspace.Me.Id]);
+            Expect(messageEditors.Contains(retainedAuthorDialog) && retainedAuthorDialog.IsVisible &&
+                Find<TextBox>(retainedAuthorDialog, "Edit message body").Text == retainedAuthorDraft,
+                "adding a confirmed author identity dismissed an existing workspace-author editor or discarded its draft");
+            setOwnerIdentity.Invoke(nativeChatView, [null]);
+            Wait(() => messageEditors.Count == 0, "removing the added author identity did not dismiss its existing editor");
+            Expect(ReadEditedMessage(editableRoot).Body == rootEditedBody && ReadEditedMessage(editableRoot).EditedAt == editedRoot.EditedAt,
+                "the held author lookup or editor dismissal wrote the retained workspace-author draft");
+            var editableReply = Task.Run(() => api.PostChatMessageAsync(orgChannel.Id, $"{chatMarker}-edit-reply", editableRoot.Id)).GetAwaiter().GetResult();
+            window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == rootEditedBody))
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => ContainsText(window, editableReply.Body), "the own-authored reply did not render for editing");
+            EditButton(editableRoot.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => messageEditors.Count == 1, "the root edit action stopped working while its thread was open");
+            Expect(Find<TextBox>(messageEditors.Single(), "Edit message body").Text == rootEditedBody,
+                "the root editor opened stale text while its thread was active");
+            Click(messageEditors.Single(), "Cancel edit");
+            Wait(() => messageEditors.Count == 0, "the root editor did not close in thread scope");
+            EditButton(editableRoot.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => messageEditors.Count == 1, "the root editor did not reopen in thread scope");
+            editDialog = messageEditors.Single();
+            rootEditedBody += "-thread";
+            Find<TextBox>(editDialog, "Edit message body").Text = rootEditedBody;
+            Click(editDialog, "Save message");
+            Wait(() => messageEditors.Count == 0 && ContainsText(window, rootEditedBody) && ContainsText(window, $"Thread: {rootEditedBody}"),
+                "editing a root in thread scope did not update both the main pane and thread heading");
+            editedRoot = ReadEditedMessage(editableRoot);
+            fixture.SendChatReply(orgChannel.Id, editableRoot.Id, $"{chatMarker}-peer-reply-edit-denied");
+            var peerReplyForEdit = fixture.WaitFor("chat-peer-posted");
+            var peerReplyForEditId = peerReplyForEdit.GetProperty("id").GetString()!;
+            Wait(() => ContainsText(window, $"{chatMarker}-peer-reply-edit-denied"), "the peer reply did not render for edit authorization");
+            Expect(!window.GetVisualDescendants().OfType<Button>().Any(button => AutomationProperties.GetAutomationId(button) == $"Edit message {peerReplyForEditId}"),
+                "the native chat exposed an edit action for another author's reply");
+            EditButton(editableReply.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => messageEditors.Count == 1, "the reply editor did not open");
+            editDialog = messageEditors.Single();
+            Find<TextBox>(editDialog, "Edit message body").Text = "Canceled reply edit";
+            Click(editDialog, "Cancel edit");
+            Wait(() => messageEditors.Count == 0, "canceling a reply edit did not dismiss it");
+            Expect(ReadEditedMessage(editableReply).Body == editableReply.Body && ReadEditedMessage(editableReply).EditedAt is null,
+                "canceling a native reply edit wrote a message");
+            EditButton(editableReply.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => messageEditors.Count == 1, "the reply editor did not reopen");
+            editDialog = messageEditors.Single();
+            var replyEditedBody = $"{chatMarker}-edited-reply";
+            Find<TextBox>(editDialog, "Edit message body").Text = replyEditedBody;
+            Click(editDialog, "Save message");
+            Wait(() => messageEditors.Count == 0 && ContainsText(window, replyEditedBody), "the native reply edit did not render");
+            var editedReply = ReadEditedMessage(editableReply);
+            Expect(editedReply.Body == replyEditedBody && editedReply.ThreadRootId == editableRoot.Id && editedReply.EditedAt is not null &&
+                editedReply.CreatedAt == editableReply.CreatedAt && editedReply.AuthorId == editableReply.AuthorId,
+                "the native reply edit changed its original identity, author, or thread");
+            var detachedThreadEdit = EditButton(editableReply.Id);
+            detachedThreadEdit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => messageEditors.Count == 1, "the reply editor did not open before closing its thread");
+            var detachedThreadSave = Find<Button>(messageEditors.Single(), "Save message");
+            Click(window, "Close thread");
+            Wait(() => messageEditors.Count == 0, "closing a thread retained its reply editor");
+            detachedThreadEdit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            detachedThreadSave.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(messageEditors.Count == 0 && ReadEditedMessage(editableReply).Body == replyEditedBody && ReadEditedMessage(editableReply).EditedAt == editedReply.EditedAt,
+                "detached thread controls reopened or saved after closing the thread");
+            var detachedChannelEdit = EditButton(editableRoot.Id);
+            detachedChannelEdit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => messageEditors.Count == 1, "the root editor did not open before switching channels");
+            Find<TextBox>(messageEditors.Single(), "Edit message body").Text = "Stale channel edit";
+            var detachedChannelSave = Find<Button>(messageEditors.Single(), "Save message");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
+            Wait(() => messageEditors.Count == 0 && ContainsText(window, projectMessage.Body), "switching channels retained an old editor");
+            nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
+            Wait(() => ContainsText(window, rootEditedBody), "the root did not return after switching channels");
+            detachedChannelEdit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            detachedChannelSave.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(messageEditors.Count == 0 && ReadEditedMessage(editableRoot).Body == rootEditedBody && ReadEditedMessage(editableRoot).EditedAt == editedRoot.EditedAt,
+                "detached edit controls survived a channel A-to-B-to-A switch");
+            fixture.SendChatPost(orgChannel.Id, $"{chatMarker}-peer-edit-denied");
+            var editPeerPost = fixture.WaitFor("chat-peer-posted");
+            var editPeerId = editPeerPost.GetProperty("id").GetString()!;
+            Click(window, "Retry chat");
+            Wait(() => ContainsText(window, $"{chatMarker}-peer-edit-denied"), "the peer message did not load for edit authorization");
+            Expect(!window.GetVisualDescendants().OfType<Button>().Any(button => AutomationProperties.GetAutomationId(button) == $"Edit message {editPeerId}"),
+                "the native chat exposed an edit action for another author");
+            var peerEditDenied = false;
+            try { Task.Run(() => api.EditChatMessageAsync(orgChannel.Id, editPeerId, "Unauthorized peer edit")).GetAwaiter().GetResult(); }
+            catch (ApiException error) when (error.Status == 403) { peerEditDenied = true; }
+            Expect(peerEditDenied, "the backend allowed a native client to edit another author's message");
+            Console.WriteLine("WORKSPACE root/reply edits, Unicode cancellation, peer denial and detached scope controls passed");
             Click(window, "Account");
+            Expect(Find<Button>(window, "Verify identity in browser").IsEnabled, "the authenticated account did not offer browser verification");
             Wait(() => !(bool)typeof(ChatView).GetField("active", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView)!,
                 "the native chat stayed active after leaving Workspace for Account");
             fixture.SeedChatHistory(orgChannel.Id, 51, 51);
@@ -152,7 +319,7 @@ static class WorkspaceCheck
                 .Single(message => message.Id == seededThreadRootId);
             window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == seededThreadRoot.Body))
-                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == 50,
                 "the native selected thread did not load its first 50 replies");
             fixture.Send("hold-next-chat-history-response");
@@ -183,7 +350,7 @@ static class WorkspaceCheck
 
             var retainedOrgReply = window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == seededThreadRoot.Body))
-                .Children.OfType<Button>().Single();
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal));
             fixture.HoldNextChatHistoryResponse(sharedProjectChannel.Id);
             fixture.WaitFor("armed-chat-history-response");
             nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
@@ -228,7 +395,7 @@ static class WorkspaceCheck
 
             var projectRootReply = window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == projectMessage.Body))
-                .Children.OfType<Button>().Single();
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal));
             fixture.HoldNextChatHistoryResponse(sharedProjectChannel.Id);
             fixture.WaitFor("armed-chat-history-response");
             projectRootReply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -261,7 +428,7 @@ static class WorkspaceCheck
 
             var currentOrgReply = window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == seededThreadRoot.Body))
-                .Children.OfType<Button>().Single();
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal));
             currentOrgReply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == 50,
                 "the current channel Reply action stopped working after the cross-channel scope change");
@@ -273,7 +440,7 @@ static class WorkspaceCheck
             fixture.WaitFor("armed-chat-history-response");
             window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == nextThreadRoot.Body))
-                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var heldThreadSwitch = fixture.WaitForPumping("held-chat-history-response", message =>
                 message.GetProperty("path").GetString()!.Contains($"thread={nextThreadRootId}", StringComparison.Ordinal) &&
                 !message.GetProperty("path").GetString()!.Contains("before=", StringComparison.Ordinal));
@@ -300,7 +467,7 @@ static class WorkspaceCheck
                 var rootMessage = ((ChatMessage[])nativeHistoryField.GetValue(nativeChatView)!).Single(message => message.Id == rootId);
                 window.GetVisualDescendants().OfType<StackPanel>()
                     .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == rootMessage.Body))
-                    .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Wait(() => ((ChatMessage[])nativeThreadHistoryField.GetValue(nativeChatView)!).Length == 50,
                     $"the thread {rootId} did not load its first history page");
                 if (rootId == staleThreadRootId)
@@ -344,7 +511,7 @@ static class WorkspaceCheck
             fixture.WaitFor("armed-chat-history-response");
             window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == otherThreadRoot.Body))
-                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var heldOldThread = fixture.WaitForPumping("held-chat-history-response", message =>
                 message.GetProperty("path").GetString()!.Contains($"thread={otherThreadRootId}", StringComparison.Ordinal));
             nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == sharedProjectChannel.Id);
@@ -364,7 +531,7 @@ static class WorkspaceCheck
             Wait(() => ContainsText(window, reactivatedThreadRoot.Body), "the native chat did not render the thread root");
             window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == reactivatedThreadRoot.Body))
-                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Wait(() => ContainsText(window, $"Thread: {reactivatedThreadRoot.Body}"), "the native thread pane did not open before deactivation");
             Click(window, "Account");
             var reactivatedReplyBody = $"{chatMarker}-thread-reply";
@@ -530,7 +697,7 @@ static class WorkspaceCheck
             nativeComposer.Text = $"{chatMarker}-parent-draft";
             window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == threadRootBody))
-                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Wait(() => ContainsText(window, $"Thread: {threadRootBody}"), "the native thread pane did not open for the selected root");
             var selectedNativeThreadRoot = (ChatMessage?)typeof(ChatView)
                 .GetField("threadRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView);
@@ -557,7 +724,7 @@ static class WorkspaceCheck
             fixture.WaitForPumping("released-chat-response");
             window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == threadRootBody))
-                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Wait(() => ContainsText(window, threadReplyBody) && nativeComposer.Text == "",
                 "the accepted native reply was inserted into the parent composer or remained ready to resend after closing its thread");
 
@@ -581,6 +748,19 @@ static class WorkspaceCheck
                 $"the native chat did not show the server's 403 status; status={Find<TextBlock>(window, "Chat status").Text}");
             Expect(nativeComposer.Text == refusedNativeChatBody && ContainsText(window, projectMessage.Body),
                 "a native chat 403 discarded the unsent draft or authorized history");
+            EditButton(projectMessage.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => messageEditors.Count == 1, "the native editor did not open for the current-grant check");
+            editDialog = messageEditors.Single();
+            Find<TextBox>(editDialog, "Edit message body").Text = "Denied after grant became read-only";
+            Click(editDialog, "Save message");
+            Wait(() => Find<TextBlock>(window, "Chat status").Text == "You do not have permission to edit this message." &&
+                Find<Button>(editDialog, "Save message").IsEnabled,
+                "the native editor did not display the real server edit denial");
+            Expect(Find<TextBlock>(editDialog, "Edit message status").Text == "forbidden" &&
+                ReadEditedMessage(projectMessage).Body == projectMessage.Body,
+                "the denied native edit changed the message or hid its API failure");
+            Click(editDialog, "Cancel edit");
+            Wait(() => messageEditors.Count == 0, "the refused editor did not dismiss");
             fixture.Send("restore-grantee-write");
             fixture.WaitFor("restore-grantee-write");
             nativeChannels.SelectedItem = nativeChannels.Items.OfType<ChatChannel>().Single(channel => channel.Id == orgChannel.Id);
@@ -650,7 +830,7 @@ static class WorkspaceCheck
             Wait(() => ContainsText(window, groupRoot.Body), "the private group history did not render its real root message");
             window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == groupRoot.Body))
-                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Wait(() => ContainsText(window, groupReply.Body) && ContainsText(window, $"Thread: {groupRoot.Body}"),
                 "the private group thread did not load before membership removal");
             nativeComposer.Text = $"{chatMarker}-fallback-draft";
@@ -678,10 +858,14 @@ static class WorkspaceCheck
                     }
             });
             socketReady.Task.GetAwaiter().GetResult();
-            fixture.Send("chat-channel-read-count");
-            var channelReadCount = fixture.WaitFor("chat-channel-read-count").GetProperty("count").GetInt32();
+            EditButton(groupReply.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => messageEditors.Count == 1, "the group reply editor did not open before membership removal");
+            var removedGroupEdit = EditButton(groupReply.Id);
+            var removedGroupSave = Find<Button>(messageEditors.Single(), "Save message");
+            Find<TextBox>(messageEditors.Single(), "Edit message body").Text = "Must not save after membership removal";
             fixture.RemoveChatGroupMember(groupChannel.Id, groupMemberId);
             var removedGroupMember = fixture.WaitFor("chat-group-member-removed");
+            var channelReadCount = removedGroupMember.GetProperty("channelReadCount").GetInt32();
             Expect(removedGroupMember.GetProperty("channelId").GetString() == groupChannel.Id &&
                 removedGroupMember.GetProperty("memberId").GetString() == groupMemberId,
                 "the fixture did not remove the selected actor's real private-group membership");
@@ -690,6 +874,7 @@ static class WorkspaceCheck
             catch (ApiException error) when (error.Status == 404) { groupHistoryDenied = true; }
             Expect(groupHistoryDenied, "the real private-group history GET did not return 404 after membership removal");
             var chatViewBeforeFallback = window.GetVisualDescendants().OfType<ChatView>().Single();
+            var fallbackTimer = Stopwatch.StartNew();
             WaitForFallback(() => nativeComposer.Text == "" &&
                 (nativeChannels.SelectedItem as ChatChannel) is null &&
                 !nativeChannels.Items.OfType<ChatChannel>().Any(channel => channel.Id == groupChannel.Id) &&
@@ -698,10 +883,14 @@ static class WorkspaceCheck
                 ((ChatMember[])typeof(ChatView).GetField("members", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chatViewBeforeFallback)!).Length == 0 &&
                 ((ChatMessage[])typeof(ChatView).GetField("history", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chatViewBeforeFallback)!).Length == 0 &&
                 ((ChatMessage[])typeof(ChatView).GetField("threadHistory", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chatViewBeforeFallback)!).Length == 0,
-                "the real periodic Chat fallback did not clear the inaccessible group, its thread, member cache, and draft");
+                "the real periodic Chat fallback did not clear the inaccessible group, its thread, member cache, and draft", fallbackTimer);
+            Wait(() => messageEditors.Count == 0, "membership removal retained its message editor");
+            removedGroupEdit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            removedGroupSave.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(messageEditors.Count == 0, "detached edit controls reopened after group membership removal");
             var periodicChannelRefresh = fixture.WaitForPumping("chat-channel-list-served", read =>
                 read.GetProperty("readId").GetInt32() > channelReadCount &&
-                read.GetProperty("path").GetString() == $"/api/orgs/{chatWorkspace.Org.Slug}/channels");
+                read.GetProperty("path").GetString() == $"/api/orgs/{chatWorkspace.Org.Slug}/channels", FallbackTimeout - fallbackTimer.Elapsed);
             Expect(periodicChannelRefresh.GetProperty("status").GetInt32() == 200,
                 "the Chat fallback channel-list request did not succeed after private membership removal");
             fixture.Send("chat-post-count");
@@ -835,7 +1024,7 @@ static class WorkspaceCheck
             var staleMentionSelect = staleMentionPicker.GetVisualDescendants().OfType<Button>().Single();
             var postedRow = window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == posted.Body));
-            postedRow.Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            postedRow.Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Wait(() => chatMemberPickers.Count == 0 &&
                 ((ChatMessage?)typeof(ChatView).GetField("threadRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(nativeChatView))?.Id == posted.Id,
                 "changing the thread did not close the old mention picker");
@@ -938,15 +1127,22 @@ static class WorkspaceCheck
             Wait(() => (editorAssignee.SelectedItem?.ToString() ?? "").Contains(writers[0].DisplayName, StringComparison.Ordinal),
                 $"the fresh detail did not keep the task's selected assignee in the editor: selected={editorAssignee.SelectedItem}, draftId={draftAssigneeId}, expected={writers[0].Id}, items={editorAssignee.Items.Count}");
 
+            var refreshPumpField = typeof(WorkspaceView).GetField("refreshPump", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var editorWorkspace = window.GetVisualDescendants().OfType<WorkspaceView>().Single();
             editorEstimate.Text = "1.";
             Click(window, "Refresh tasks");
-            Wait(() => editorEstimate.Text == "1.", "a task refresh erased the incomplete estimate input");
+            var estimateRefresh = refreshPumpField.GetValue(editorWorkspace) as Task;
+            Expect(estimateRefresh is not null, "refreshing tasks did not start a workspace refresh");
+            PumpUntilCompleted(estimateRefresh!, "the incomplete-estimate workspace refresh did not complete");
+            Expect(editorEstimate.Text == "1.", "a task refresh erased the incomplete estimate input");
             Expect(!editorSave.IsEnabled, "the incomplete estimate unexpectedly enabled Save");
             editorEstimate.Text = "525600";
 
             FindListContaining(window, "Native control task").SelectedItem = uiTask;
             Wait(() => Inspector(window).Text?.Contains("Native control task", StringComparison.Ordinal) == true,
                 "the board did not leave the editor task before retrying assignees");
+            Wait(() => Find<ComboBox>(window, "Edit task assignee").Items.Count > 1,
+                "the other task editor did not finish loading its writers before the fixture armed the failure");
             fixture.Send("fail-next-project-writers-read");
             fixture.WaitFor("project-writers-read-failure-armed");
             var editorTaskRow = FindTaskById(window, editorTask.Id)!;
@@ -959,6 +1155,8 @@ static class WorkspaceCheck
             editorAssignee = Find<ComboBox>(window, "Edit task assignee");
             editorSave = Find<Button>(window, "Save task fields");
             editorStatus = Find<TextBlock>(window, "Task editor status");
+            fixture.WaitForPumping("project-writers-read-failed",
+                message => message.GetProperty("path").GetString() == $"/api/projects/{ownerProject.Id}/members");
             Wait(() => editorStatus.Text?.StartsWith("Could not load assignees:", StringComparison.Ordinal) == true,
                 "the editor did not report its failed writer-list request");
             Expect((editorAssignee.SelectedItem?.ToString() ?? "").Contains("Current assignee", StringComparison.Ordinal),
@@ -1027,9 +1225,11 @@ static class WorkspaceCheck
                 "the hashless receipt did not show the committed task version");
             fixture.Send("omit-next-task-edit-hash");
             fixture.WaitFor("task-edit-hash-modification-armed");
+            var hashlessRefreshReadWatermark = fixture.Snapshot().TaskDetailReads;
             Click(window, "Refresh tasks");
             fixture.WaitForPumping("task-edit-hash-modified",
-                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}");
+                message => message.GetProperty("path").GetString() == $"/api/tasks/{editorTask.Id}" &&
+                    message.GetProperty("readId").GetInt32() > hashlessRefreshReadWatermark);
             Wait(() => editorStatus.Text?.Contains("does not provide a task edit hash", StringComparison.Ordinal) == true &&
                 !editorSave.IsEnabled,
                 "an ordinary refresh replaced the backend compatibility message or enabled Save");
@@ -1944,9 +2144,9 @@ static class WorkspaceCheck
             Expect(stepUpRefusal.GetProperty("path").GetString() == $"/api/tasks/{uiTask.Id}/comments",
                 "the step-up refusal targeted a different native task");
             Wait(() => Find<TextBlock>(window, "Task action status").Text?.Contains(
-                "Native confirmation is not available yet", StringComparison.Ordinal) == true &&
+                "Open Account, choose Verify identity in browser, then return to the board and retry this action.", StringComparison.Ordinal) == true &&
                 Find<Button>(window, "Add comment").IsEnabled,
-                "step_up_required did not explain that native passkey confirmation is unavailable");
+                "step_up_required did not explain how to verify in the browser and retry");
             Expect(Find<TextBox>(window, "Task comment draft").Text == "Step-up refusal draft" &&
                 Task.Run(() => api.GetTaskDetailAsync(uiTask.Id)).GetAwaiter().GetResult().Comments
                     .All(comment => comment.Body != "Step-up refusal draft"),
@@ -2178,7 +2378,7 @@ static class WorkspaceCheck
             Wait(() => ContainsText(window, membershipRoot.Body), "the membership org message did not render in native Chat");
             window.GetVisualDescendants().OfType<StackPanel>()
                 .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == membershipRoot.Body))
-                .Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Wait(() => ContainsText(window, membershipReply.Body) && ContainsText(window, $"Thread: {membershipRoot.Body}"),
                 "the membership org thread did not load before member removal");
             nativeComposer = Find<TextBox>(window, "Message composer");
@@ -2398,11 +2598,19 @@ static class WorkspaceCheck
             Expect(fixture.Snapshot() == boardReadsBeforeClearedDetail,
                 "the stale task detail triggered another board request after deselection");
 
+            var realtimeStatus = Find<TextBlock>(window, "Realtime status");
+            bool BoardSettled() => realtimeStatus.Text == "Live updates connected." && projects.IsEnabled &&
+                refreshPumpField.GetValue(workspaceView) is not Task { IsCompleted: false } &&
+                FindTask(window, fixture.Ready.OwnerTaskTitle) is not null;
+
+            Wait(BoardSettled, "the first org board did not settle before holding its task list");
             fixture.Send("hold-next-task-read");
             fixture.WaitFor("armed-task-read");
-            projects.SelectedItem = null;
-            SelectProject(projects, ownerProject.Id);
+            var obsoleteProjectRead = (Task)typeof(WorkspaceView).GetMethod("LoadProjectAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(workspaceView, [ownerProject])!;
             fixture.WaitFor("held-task-read");
+            Expect(!obsoleteProjectRead.IsCompleted && !projects.IsEnabled,
+                "the held project load did not keep its picker busy");
             SelectOrg(organisations, fixture.Ready.SecondarySlug);
             Wait(() => ProjectItems(projects).Any(project => project.Id == fixture.Ready.OwnerProjectId),
                 "the second grantee org did not receive the shared project");
@@ -2413,12 +2621,14 @@ static class WorkspaceCheck
             Wait(() => ProjectItems(projects).Any(project => project.Id == fixture.Ready.OwnerProjectId),
                 "the first grantee org did not reload its project list");
             SelectProject(projects, fixture.Ready.OwnerProjectId);
-            Wait(() => FindTask(window, fixture.Ready.OwnerTaskTitle) is not null && projects.IsEnabled,
-                "the A to B to A board selection did not finish");
+            Wait(BoardSettled, "the A to B to A board selection did not finish its initial realtime refresh");
+            var currentBoard = window.GetVisualDescendants().OfType<BoardView>().Single();
             fixture.Send("release-task-read");
             fixture.WaitFor("released-task-read");
-            Dispatcher.UIThread.RunJobs();
-            Expect(ProjectItems(projects).Single(project => project.Id == fixture.Ready.OwnerProjectId).OrgId == ownerProject.OrgId,
+            PumpUntilCompleted(obsoleteProjectRead, "the obsolete project load did not complete after its response was released");
+            Expect(organisations.SelectedItem is OrgView selectedOrg && selectedOrg.Slug == fixture.Ready.GranteeSlug &&
+                projects.SelectedItem is ProjectView selectedProject && selectedProject.Id == ownerProject.Id && selectedProject.OrgId == ownerProject.OrgId &&
+                ReferenceEquals(window.GetVisualDescendants().OfType<BoardView>().Single(), currentBoard),
                 "late project response replaced the current shared-project selection");
             Expect(!ContainsText(window, "Could not load"), "late project response left a stale error indicator");
             Expect(projects.IsEnabled, "late project response changed the busy state of the current selection");
@@ -2607,6 +2817,99 @@ static class WorkspaceCheck
 
             Console.WriteLine("WORKSPACE signing in as owner");
             SignIn(window, fixture, fixture.Ready.OwnerEmail);
+            fixture.Send("restore-grantee-project");
+            fixture.WaitFor("grantee-project-restored");
+            var dualIdentityApi = Session(window).Client!;
+            var ownerIdentityWorkspace = Task.Run(() => dualIdentityApi.GetWorkspaceAsync(fixture.Ready.OwnerSlug)).GetAwaiter().GetResult();
+            var granteeIdentityWorkspace = Task.Run(() => dualIdentityApi.GetWorkspaceAsync(fixture.Ready.GranteeSlug)).GetAwaiter().GetResult();
+            Expect(ownerIdentityWorkspace.Me.UserId == granteeIdentityWorkspace.Me.UserId &&
+                ownerIdentityWorkspace.Me.Id != granteeIdentityWorkspace.Me.Id,
+                "the dual-org regression did not have distinct confirmed member IDs for one user");
+            SelectOrg(Find<ComboBox>(window, "Organisation"), fixture.Ready.GranteeSlug);
+            Wait(() => ProjectItems(Find<ComboBox>(window, "Project")).Any(project => project.Id == fixture.Ready.OwnerProjectId),
+                "the dual-org user's shared project did not appear through its grantee workspace");
+            SelectProject(Find<ComboBox>(window, "Project"), fixture.Ready.OwnerProjectId);
+            Wait(() => FindOrNull<ComboBox>(window, "Chat channel") is not null &&
+                Find<ComboBox>(window, "Chat channel").Items.OfType<ChatChannel>().Any(channel => channel.ProjectId == fixture.Ready.OwnerProjectId),
+                "the dual-org shared channel did not load");
+            var dualIdentityChannels = Find<ComboBox>(window, "Chat channel");
+            var dualIdentityChannel = dualIdentityChannels.Items.OfType<ChatChannel>().Single(channel => channel.ProjectId == fixture.Ready.OwnerProjectId);
+            var dualIdentityOrgChannel = dualIdentityChannels.Items.OfType<ChatChannel>().Single(channel => channel.Kind == "org");
+            dualIdentityChannels.SelectedItem = dualIdentityChannel;
+            var dualIdentityView = window.GetVisualDescendants().OfType<ChatView>().Single();
+            var ownerIdentityField = typeof(ChatView).GetField("ownerMemberId", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Wait(() => (string?)ownerIdentityField.GetValue(dualIdentityView) == ownerIdentityWorkspace.Me.Id,
+                "the shared channel did not resolve the signed-in user's owner-org actor ID");
+            Expect((string)typeof(ChatView).GetField("ownMemberId", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dualIdentityView)! == granteeIdentityWorkspace.Me.Id,
+                "the dual-org channel replaced its workspace actor ID instead of retaining both confirmed identities");
+            var dualIdentityRoot = Task.Run(() => dualIdentityApi.PostChatMessageAsync(dualIdentityChannel.Id, $"{chatMarker}-dual-org-root"))
+                .GetAwaiter().GetResult();
+            var dualIdentityReply = Task.Run(() => dualIdentityApi.PostChatMessageAsync(dualIdentityChannel.Id,
+                $"{chatMarker}-dual-org-reply", dualIdentityRoot.Id)).GetAwaiter().GetResult();
+            Expect(dualIdentityRoot.AuthorId == ownerIdentityWorkspace.Me.Id && dualIdentityReply.AuthorId == ownerIdentityWorkspace.Me.Id,
+                "the shared-channel messages were not authored under the distinct owner-org actor ID");
+            Wait(() => ContainsText(window, dualIdentityRoot.Body) && window.GetVisualDescendants().OfType<Button>()
+                .Any(button => AutomationProperties.GetAutomationId(button) == $"Edit message {dualIdentityRoot.Id}"),
+                "the dual-org user's own root did not offer native editing");
+            var dualIdentityEditors = (HashSet<Window>)typeof(ChatView).GetField("messageEditors", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dualIdentityView)!;
+            EditButton(dualIdentityRoot.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => dualIdentityEditors.Count == 1, "the dual-org root editor did not open");
+            var dualRootEditBody = $"{chatMarker}-dual-org-root-edited";
+            var dualIdentityDialog = dualIdentityEditors.Single();
+            Find<TextBox>(dualIdentityDialog, "Edit message body").Text = dualRootEditBody;
+            Click(dualIdentityDialog, "Save message");
+            Wait(() => dualIdentityEditors.Count == 0 && ContainsText(window, dualRootEditBody), "the dual-org root edit did not render");
+            window.GetVisualDescendants().OfType<StackPanel>()
+                .Single(panel => panel.Children.OfType<TextBlock>().Any(text => text.Text == dualRootEditBody))
+                .Children.OfType<Button>().Single(button => button.Content is string label && label.StartsWith("Reply (", StringComparison.Ordinal))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => ContainsText(window, dualIdentityReply.Body), "the dual-org reply did not render");
+            EditButton(dualIdentityReply.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => dualIdentityEditors.Count == 1, "the dual-org reply editor did not open");
+            dualIdentityDialog = dualIdentityEditors.Single();
+            var dualReplyEditBody = $"{chatMarker}-dual-org-reply-edited";
+            Find<TextBox>(dualIdentityDialog, "Edit message body").Text = dualReplyEditBody;
+            Click(dualIdentityDialog, "Save message");
+            Wait(() => dualIdentityEditors.Count == 0 && ContainsText(window, dualReplyEditBody), "the dual-org reply edit did not render");
+            var persistedDualRoot = Task.Run(() => dualIdentityApi.ListChatMessagesAsync(dualIdentityChannel.Id, limit: 200)).GetAwaiter().GetResult()
+                .Single(message => message.Id == dualIdentityRoot.Id);
+            var persistedDualReply = Task.Run(() => dualIdentityApi.ListChatMessagesAsync(dualIdentityChannel.Id, threadRootId: dualIdentityRoot.Id))
+                .GetAwaiter().GetResult().Single(message => message.Id == dualIdentityReply.Id);
+            Expect(persistedDualRoot.Body == dualRootEditBody && persistedDualRoot.AuthorId == ownerIdentityWorkspace.Me.Id && persistedDualRoot.EditedAt is not null &&
+                persistedDualReply.Body == dualReplyEditBody && persistedDualReply.AuthorId == ownerIdentityWorkspace.Me.Id && persistedDualReply.EditedAt is not null &&
+                persistedDualReply.ThreadRootId == dualIdentityRoot.Id,
+                "the dual-org native edits changed identity or failed to persist under the owner-org actor");
+            EditButton(dualIdentityReply.Id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(() => dualIdentityEditors.Count == 1, "the dual-org reply editor did not open before identity revalidation");
+            var unconfirmedIdentitySave = Find<Button>(dualIdentityEditors.Single(), "Save message");
+            fixture.Send("malform-next-org-list");
+            var dualIdentityRefresh = (Task)typeof(ChatView).GetMethod("RefreshChannels", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(dualIdentityView, [])!;
+            PumpUntilCompleted(dualIdentityRefresh);
+            Wait(() => dualIdentityEditors.Count == 0 && ownerIdentityField.GetValue(dualIdentityView) is null,
+                "failed author-identity revalidation retained an owner identity or open editor");
+            unconfirmedIdentitySave.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(!window.GetVisualDescendants().OfType<Button>().Any(button => AutomationProperties.GetAutomationId(button) == $"Edit message {dualIdentityReply.Id}"),
+                "failed author-identity revalidation retained an edit action for its unconfirmed owner identity");
+            Click(window, "Retry chat");
+            Wait(() => (string?)ownerIdentityField.GetValue(dualIdentityView) == ownerIdentityWorkspace.Me.Id,
+                "retrying chat did not recover its confirmed owner-org identity");
+            fixture.Send("hold-next-workspace-response");
+            fixture.WaitFor("armed-workspace-response");
+            var heldOwnerIdentityRefresh = (Task)typeof(ChatView).GetMethod("RefreshChannels", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(dualIdentityView, [])!;
+            var heldOwnerIdentity = fixture.WaitForPumping("held-workspace-response", response =>
+                response.GetProperty("path").GetString() == $"/api/orgs/{fixture.Ready.OwnerSlug}");
+            dualIdentityChannels.SelectedItem = dualIdentityOrgChannel;
+            Wait(() => ownerIdentityField.GetValue(dualIdentityView) is null &&
+                (dualIdentityChannels.SelectedItem as ChatChannel)?.Id == dualIdentityOrgChannel.Id,
+                "switching from a shared channel retained its owner-org identity");
+            fixture.Send("release-workspace-response");
+            fixture.WaitFor("released-workspace-response");
+            PumpUntilCompleted(heldOwnerIdentityRefresh);
+            Expect(ownerIdentityField.GetValue(dualIdentityView) is null && dualIdentityEditors.Count == 0,
+                "a stale owner-org identity response crossed its channel scope");
+            Console.WriteLine("WORKSPACE dual-org own root/reply edits and identity refresh fences verified against TS backend");
             SelectOrg(Find<ComboBox>(window, "Organisation"), fixture.Ready.OwnerSlug);
             SelectProject(Find<ComboBox>(window, "Project"), fixture.Ready.OwnerProjectId);
             Wait(() => FindOrNull<ComboBox>(window, "Chat channel") is not null,
@@ -2709,6 +3012,65 @@ static class WorkspaceCheck
             Expect(FindTask(window, fixture.Ready.OwnerAlternateTaskTitle) is null && FindOrNull<TextBlock>(window, "Task inspector") is null,
                 "the current project kept protected task content after the old board's 401");
 
+            CheckApprovals();
+
+            void CheckApprovals()
+            {
+                SignIn(window, fixture, fixture.Ready.GranteeEmail);
+                fixture.Send("seed-approvals");
+                fixture.WaitFor("approvals-seeded");
+                Click(window, "Approvals");
+                Wait(() => FindOrNull<Button>(window, "Approve approval fixture-approve") is { IsEffectivelyEnabled: true },
+                    "the organization owner did not receive actionable approvals");
+                Expect(!HasApproval("fixture-unavailable") && FindOrNull<Button>(window, "Runs") is null,
+                    "the org owner received an approval for a granted project or the instance Runs view");
+
+                Click(window, "Approve approval fixture-approve");
+                Wait(() => ApprovalStatus() == "Verify your identity before deciding." &&
+                    FindOrNull<Button>(window, "Verify identity in browser") is { IsEnabled: true },
+                    "the server's step-up challenge did not prompt for browser verification");
+                Click(window, "Verify identity in browser");
+                Wait(() => browserOpens == 1 && FindOrNull<Button>(window, "Cancel verification") is { IsVisible: true },
+                    "approval verification did not offer cancellation");
+                Click(window, "Cancel verification");
+                Wait(() => ApprovalStatus() == "Identity verification canceled." &&
+                    FindOrNull<Button>(window, "Verify identity in browser") is { IsEnabled: true },
+                    "canceling approval verification did not return to the pending decision");
+                Click(window, "Verify identity in browser");
+                Wait(() => ApprovalStatus() == "Identity verified. Choose a decision again." &&
+                    returnRequest is { IsCompleted: true }, "the browser callback did not verify the current native session");
+                using (var returned = returnRequest!.GetAwaiter().GetResult()) returned.EnsureSuccessStatusCode();
+                Expect(HasApproval("fixture-approve", "pending"), "verification submitted a decision without another click");
+                Click(window, "Approve approval fixture-approve");
+                Wait(() => ApprovalStatus() == "Approval recorded." && HasApproval("fixture-approve", "approved"),
+                    "the protected approve decision did not refresh to the server's receipt");
+                Click(window, "Deny approval fixture-deny");
+                Wait(() => ApprovalStatus() == "Denial recorded." && HasApproval("fixture-deny", "denied"),
+                    "the protected deny decision did not refresh to the server's receipt");
+                Click(window, "Approve approval fixture-admin");
+                Wait(() => ApprovalStatus().StartsWith("This request requires an instance administrator.", StringComparison.Ordinal) &&
+                    HasApproval("fixture-admin", "pending"), "an org owner could decide an instance-admin-only approval");
+
+                fixture.Send("decide-competing-approval");
+                fixture.WaitFor("competing-approval-decided");
+                Click(window, "Approve approval fixture-race");
+                Wait(() => ApprovalStatus() == "This approval is no longer available for a decision." && HasApproval("fixture-race", "denied"),
+                    "a concurrent server decision was not displayed after conflict");
+                var previousApproval = Find<Button>(window, "Deny approval fixture-admin");
+                Click(window, "Sign out");
+                Wait(() => FindOrNull<TextBox>(window, "Email address") is not null, "approval session did not sign out");
+                previousApproval.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Dispatcher.UIThread.RunJobs();
+                Expect(!HasApproval("fixture-admin") && FindOrNull<TextBlock>(window, "Approvals status") is null,
+                    "a detached approval retained the previous account's requests");
+                Console.WriteLine("WORKSPACE approvals scope, step-up, approve, deny and conflict verified");
+            }
+
+            string ApprovalStatus() => FindOrNull<TextBlock>(window, "Approvals status")?.Text ?? "";
+            bool HasApproval(string id, string? state = null) =>
+                window.GetVisualDescendants().OfType<TextBlock>().Any(label =>
+                    label.Text is { } text && text.EndsWith($" · Approval {id}", StringComparison.Ordinal) &&
+                    (state is null || text.StartsWith($"{state} · ", StringComparison.Ordinal)));
         }
         finally
         {
@@ -2799,20 +3161,20 @@ static class WorkspaceCheck
             Thread.Sleep(20);
         }
     }
-    static void WaitForFallback(Func<bool> condition, string message)
+    static void WaitForFallback(Func<bool> condition, string message, Stopwatch? timer = null)
     {
-        var timer = Stopwatch.StartNew();
+        timer ??= Stopwatch.StartNew();
         while (!condition())
         {
             Dispatcher.UIThread.RunJobs();
-            if (timer.Elapsed > TimeSpan.FromSeconds(45)) throw new TimeoutException(message);
+            if (timer.Elapsed > FallbackTimeout) throw new TimeoutException(message);
             Thread.Sleep(20);
         }
         Dispatcher.UIThread.RunJobs();
     }
-    static void PumpUntilCompleted(Task operation)
+    static void PumpUntilCompleted(Task operation, string message = "the held task detail did not complete after its response was released")
     {
-        Wait(() => operation.IsCompleted, "the held task detail did not complete after its response was released");
+        Wait(() => operation.IsCompleted, message);
         Dispatcher.UIThread.RunJobs();
         operation.GetAwaiter().GetResult();
     }
@@ -2832,7 +3194,7 @@ sealed record WorkspaceSnapshot(int ProjectReads, int TaskDetailReads, int Write
 
 sealed record WorkspaceReady(int Port, int RedirectPort, string OwnerEmail, string GranteeEmail, string OwnerSlug, string GranteeSlug,
     string SecondarySlug, string OwnerProjectId, string OwnerAlternateProjectId, string OwnerAlternateTaskTitle, string OwnerTaskId,
-    int OwnerTaskNumber, string OwnerTaskTitle, int BlockerTaskNumber, int SubtaskNumber, string GranteeProjectId);
+    int OwnerTaskNumber, string OwnerTaskTitle, int BlockerTaskNumber, int SubtaskNumber, string GranteeProjectId, string RunRepo);
 
 sealed class WorkspaceFixture : IDisposable
 {
@@ -2953,6 +3315,15 @@ sealed class WorkspaceFixture : IDisposable
         process.StandardInput.Flush();
     }
 
+    public Uri ApproveDesktopStepUp(string desktopRequestId, bool staleConfirmation = false, bool grantee = false)
+    {
+        var action = grantee ? "approve-grantee-desktop-step-up" : "approve-desktop-step-up";
+        process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action, desktopRequestId, staleConfirmation }));
+        process.StandardInput.Flush();
+        var redirect = WaitFor("desktop-step-up-approved").GetProperty("redirect").GetString();
+        return new Uri(redirect ?? throw new Exception("step-up approval did not return a loopback callback"));
+    }
+
     public void SendChatPost(string channelId, string body)
     {
         process.StandardInput.WriteLine(JsonSerializer.Serialize(new { action = "post-chat-as-owner", channelId, body }));
@@ -3010,13 +3381,13 @@ sealed class WorkspaceFixture : IDisposable
         return WaitForPumping(type, _ => true);
     }
 
-    public JsonElement WaitForPumping(string type, Func<JsonElement, bool> predicate)
+    public JsonElement WaitForPumping(string type, Func<JsonElement, bool> predicate, TimeSpan? timeout = null)
     {
         bool Matches(JsonElement element) => element.TryGetProperty("type", out var found) && found.GetString() == type && predicate(element);
         for (var index = 0; index < pending.Count; index++)
             if (Matches(pending[index])) return RemovePending(index);
         var timer = Stopwatch.StartNew();
-        while (timer.Elapsed < TimeSpan.FromSeconds(20))
+        while (timer.Elapsed < (timeout ?? TimeSpan.FromSeconds(20)))
         {
             Dispatcher.UIThread.RunJobs();
             while (messages.Reader.TryRead(out var message))

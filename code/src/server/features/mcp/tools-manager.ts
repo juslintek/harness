@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { createTask, listTasks, moveTask } from "../board/api";
-import { ensureProjectChannel, postMessage } from "../chat/api";
+import { createTaskWithChange, emitTaskChange, listTasks, moveTaskWithChange } from "../board/api";
+import { emitMessagePosted, ensureProjectChannel, postMessageWithEvent } from "../chat/api";
 import {
   directReportsOf,
   listMembers,
@@ -73,38 +73,46 @@ function delegate(
     estimateMinutes?: number | undefined;
   },
 ): string {
-  const parent = task(ctx, a.task, true);
-  if (parent.status === "done" || parent.status === "cancelled") fail("the task is closed");
   const handle = a.to.replace(/^@/, "");
-  const target = reportsOf(ctx).find((m) => m.handle === handle);
-  if (!target) fail(`@${handle} is not one of your reports`);
-  const access = projectAccess(ctx.db, { memberId: target.id }, parent.projectId);
-  if (access !== "write" && access !== "admin") fail(`@${handle} cannot work on this project`);
-  // One transaction, so a failing estimate or parent move cannot leave a subtask behind that a retry would duplicate.
-  const { created, moved } = ctx.db.transaction(() => {
-    const created = createTask(ctx.db, {
-      projectId: parent.projectId,
-      title: a.title,
-      createdBy: ctx.memberId,
-      parentId: parent.id,
-      assigneeId: target.id,
-      ...(a.description === undefined ? {} : { description: a.description }),
-    });
-    recordPlannerEstimate(env, ctx, created.id, a.estimateMinutes);
-    const moved =
-      parent.status === "in_progress"
-        ? null
-        : moveTask(ctx.db, parent.id, "in_progress", ctx.memberId);
-    return { created, moved };
-  })();
-  postMessage(ctx.db, {
-    channelId: ensureProjectChannel(ctx.db, parent.projectId).id,
-    authorId: ctx.memberId,
-    body: `@${handle}: #${created.number} ${a.title}`,
-  });
-  return moved && !moved.ok
-    ? `#${created.number} (the parent stays ${parent.status}: ${moved.reason})`
-    : `#${created.number}`;
+  const { parent, created, moved, announcement } = ctx.db
+    .transaction(() => {
+      const parent = task(ctx, a.task, true);
+      if (parent.status === "done" || parent.status === "cancelled") fail("the task is closed");
+      const target = reportsOf(ctx).find((m) => m.handle === handle);
+      if (!target) fail(`@${handle} is not one of your reports`);
+      const access = projectAccess(ctx.db, { memberId: target.id }, parent.projectId);
+      if (access !== "write" && access !== "admin") fail(`@${handle} cannot work on this project`);
+
+      const created = createTaskWithChange(ctx.db, {
+        projectId: parent.projectId,
+        title: a.title,
+        createdBy: ctx.memberId,
+        parentId: parent.id,
+        assigneeId: target.id,
+        ...(a.description === undefined ? {} : { description: a.description }),
+        ...(a.estimateMinutes === undefined ? {} : { estimateMinutes: a.estimateMinutes }),
+      });
+      recordPlannerEstimate(env, ctx, created.task.id, a.estimateMinutes);
+      const moved =
+        parent.status === "in_progress"
+          ? null
+          : moveTaskWithChange(ctx.db, parent.id, "in_progress", ctx.memberId);
+      const announcement = postMessageWithEvent(ctx.db, {
+        channelId: ensureProjectChannel(ctx.db, parent.projectId).id,
+        authorId: ctx.memberId,
+        body: `@${handle}: #${created.task.number} ${a.title}`,
+      });
+      return { parent, created, moved, announcement };
+    })
+    .immediate();
+
+  emitTaskChange(created);
+  if (moved?.change) emitTaskChange(moved.change);
+  emitMessagePosted(announcement);
+  const number = created.task.number;
+  return moved && !moved.result.ok
+    ? `#${number} (the parent stays ${parent.status}: ${moved.result.reason})`
+    : `#${number}`;
 }
 
 export function registerManagerTools(server: McpServer, env: ToolEnv): void {

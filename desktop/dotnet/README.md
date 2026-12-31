@@ -16,8 +16,10 @@ dotnet run --project Harness.Desktop/Harness.Desktop.csproj
 ```
 
 On first launch, enter the Harness server origin. The app checks `/api/health` before showing the
-email sign-in form. The exact connected origin remains visible during sign-in. Request an email
-code, then enter it to see the account and active session state. The server does not reveal whether
+sign-in form. The exact connected origin remains visible during sign-in. Sign in with the default
+browser or request an email code and enter it in the app. In Account, choose **Verify identity in
+browser** and approve with a passkey for the same account. The app confirms verification after the
+server reports fresh verification on the existing desktop session. The server does not reveal whether
 an unknown email is registered, so the app does not promise that a code was delivered. Email
 delivery depends on the server's SMTP configuration. A server administrator must provision the
 first account and configure email delivery before a user can complete sign-in.
@@ -33,15 +35,26 @@ use the task's current edit hash; a stale save keeps the draft for explicit revi
 reload. Selection changes cancel stale requests, and losing project access clears the protected
 project and task state. Chat has native channel/unread navigation, history paging, threads, message
 composition, server-resolved mention insertion, and group/DM creation against the chat API. The
-backend has no message-edit route, so message editing and revocation are not available in this
-client. Runs, approvals, memory, administration, browser passkey/OIDC handoff, platform packaging,
-Windows/Linux runtime verification and signing remain unfinished. The app is currently unsigned.
+backends support message edits through the chat API. Message editing and revocation in this
+client remain open, along with memory, administration and trusted signing.
+Instance admins can open **Runs** to start a run with an agent, an absolute repository path on the
+server, a prompt, and an optional model. The same screen shows recent runs, details, and events, and
+lets admins cancel active runs. When the server requires browser verification, finish verification
+and then select **Start run** or **Cancel run** again. **Approvals** shows
+requests the server allows the current account to see. If a decision requires verification,
+complete **Verify identity in browser** and then choose Approve or Deny again.
+The unsigned ARM64 Linux package ran on Debian 12 with fixture-backed browser consent, chat,
+board actions, and approval decisions after a native loopback step-up. A separate ARM64 run
+used Debian's `xdg-open` and Chromium with a virtual passkey for native sign-in and step-up
+of the same session. OIDC, Windows, and Linux x64 workspace execution still need target proof.
 
 ## Desktop session check
 
 The assert-based check starts temporary local backends and exercises email sign-in, account state,
 logout, cookie isolation, cancellation after the verification cookie is set, pending connection
-switches, disposal and incomplete health replies. Workspace scenarios use a private TypeScript
+switches, disposal and incomplete health replies. The browser sign-in and step-up check uses the
+TypeScript backend, a software passkey and real desktop loopback callbacks. It checks approval, denial,
+cancellation and a server switch during verification. Workspace scenarios use a private TypeScript
 server fixture to check organisation and granted-project selection, task actions and editing,
 stale-save review, chat message/mention/thread/read/group API flows, realtime refresh, session changes
 and revoked-project clearing. The fixture runs

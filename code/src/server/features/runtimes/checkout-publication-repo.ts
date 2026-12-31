@@ -3,11 +3,28 @@ import type { CheckoutOwner } from "./checkout-owners-repo";
 import {
   CheckoutOwnerError,
   requireCheckoutOwner,
-  requireCheckoutOwnerRevision,
+  requireLegacyCheckoutOwnerRevision,
   updateCheckoutOwner,
   validateCheckoutObjectId,
   validateCheckoutOwnerId,
 } from "./checkout-owners-repo";
+
+export function markCheckoutReady(db: Database, observed: CheckoutOwner): CheckoutOwner {
+  validateCheckoutOwnerId(observed.ownerId);
+  const updated = updateCheckoutOwner(
+    db,
+    `UPDATE private_git_owners SET state = 'ready', revision = revision + 1, updated_at = ?
+     WHERE owner_id = ? AND state = 'preparing' AND revision = ?
+       AND storage_mode = ? AND storage_mode = 'legacy' RETURNING *`,
+    Date.now(),
+    observed.ownerId,
+    observed.revision,
+    observed.storageMode,
+  );
+  const owner = updated ?? requireLegacyCheckoutOwnerRevision(db, observed);
+  if (owner.state === "ready") return owner;
+  throw new CheckoutOwnerError("conflict", `checkout owner is ${owner.state}: ${owner.ownerId}`);
+}
 
 export function stagePublication(
   db: Database,
@@ -19,7 +36,7 @@ export function stagePublication(
   validateCheckoutOwnerId(ownerId);
   return db
     .transaction(() => {
-      const owner = requireCheckoutOwnerRevision(db, observed);
+      const owner = requireLegacyCheckoutOwnerRevision(db, observed);
       validateCheckoutObjectId(expectedOid, owner.objectFormat);
       validateCheckoutObjectId(newOid, owner.objectFormat);
       if (owner.state === "ready" && owner.publishedOid === newOid) return owner;
@@ -62,14 +79,16 @@ export function finishPublication(
     `UPDATE private_git_owners SET published_oid = pending_new_oid, state = 'ready',
        pending_expected_oid = NULL, pending_new_oid = NULL, revision = revision + 1, updated_at = ?
      WHERE owner_id = ? AND state = 'publishing' AND publication_generation = ? AND revision = ?
+       AND storage_mode = ? AND storage_mode = 'legacy'
      RETURNING *`,
     Date.now(),
     ownerId,
     generation,
     observed.revision,
+    observed.storageMode,
   );
   if (finished) return finished;
-  const owner = requireCheckoutOwnerRevision(db, observed);
+  const owner = requireLegacyCheckoutOwnerRevision(db, observed);
   if (owner.state === "ready" && owner.publicationGeneration === generation) return owner;
   throw new CheckoutOwnerError(
     "conflict",
@@ -87,14 +106,16 @@ export function markCheckoutConflict(
   const updated = updateCheckoutOwner(
     db,
     `UPDATE private_git_owners SET state = 'conflict', conflict_reason = ?, revision = revision + 1, updated_at = ?
-     WHERE owner_id = ? AND revision = ? AND (state != 'conflict' OR conflict_reason != ?)
+     WHERE owner_id = ? AND revision = ? AND storage_mode = ? AND storage_mode = 'legacy'
+       AND (state != 'conflict' OR conflict_reason != ?)
      RETURNING *`,
     reason,
     Date.now(),
     observed.ownerId,
     observed.revision,
+    observed.storageMode,
     reason,
   );
   if (updated) return updated;
-  return requireCheckoutOwnerRevision(db, observed);
+  return requireLegacyCheckoutOwnerRevision(db, observed);
 }

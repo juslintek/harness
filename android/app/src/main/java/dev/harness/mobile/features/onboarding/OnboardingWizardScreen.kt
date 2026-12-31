@@ -77,15 +77,15 @@ val ANDROID_PLATFORM_GUIDES = listOf(
     ),
     PlatformGuide(
         "windows",
-        "Windows Service (PowerShell)",
-        "irm https://github.com/juslintek/harness/releases/latest/download/install.ps1 | iex",
-        "harness.exe service install --port 4100",
-        "Runs control plane + UI natively on Windows; use WSL2 or Linux/Mac peers for agent runs."
+        "Windows (WSL2)",
+        "curl -fsSL https://github.com/juslintek/harness/releases/latest/download/install.sh | sh",
+        "~/.local/bin/harness service install --port 4100",
+        "Run both commands inside a WSL2 Linux distribution with systemd enabled."
     ),
     PlatformGuide(
         "ios",
         "iOS App (Remote / Foreground Hub)",
-        "Install Harness iOS app from https://github.com/juslintek/harness/releases/latest",
+        "On a Mac, run xcodegen generate in the ios directory. Open Harness.xcodeproj in Xcode, select your signing team and run on your device. The release IPA is unsigned.",
         "Open Harness -> Onboarding Wizard",
         "iOS suspends background servers and forbids local claude/codex CLIs."
     )

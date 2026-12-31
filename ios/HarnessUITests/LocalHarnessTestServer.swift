@@ -176,14 +176,15 @@ final class LocalHarnessTestServer: @unchecked Sendable {
         if pathOnly == "/api/orgs/personal" {
             return (200, "{\"org\":{\"id\":\"org_e2e\",\"slug\":\"personal\",\"name\":\"Personal\",\"personal\":true,\"createdAt\":1700000000000},\"projects\":[{\"id\":\"proj_1\",\"orgId\":\"org_e2e\",\"key\":\"HAR\",\"name\":\"Harness\",\"description\":\"Core\",\"createdAt\":1700000000000}],\"members\":[{\"id\":\"usr_e2e\",\"orgId\":\"org_e2e\",\"kind\":\"human\",\"handle\":\"e2e\",\"displayName\":\"E2E Admin\",\"role\":\"owner\",\"createdAt\":1700000000000}]}")
         }
+        let boardTask = #"{"id":"task_e2e_1","orgId":"org_e2e","projectId":"proj_1","number":101,"title":"Verify E2E pipeline","description":"Run hermetic tests","status":"todo","rank":1,"estimateMinutes":30,"createdBy":"usr_e2e","createdAt":1700000000000,"updatedAt":1700000000000}"#
         if pathOnly == "/api/projects/proj_1/tasks" {
-            return (200, "[{\"id\":\"task_e2e_1\",\"projectId\":\"proj_1\",\"number\":101,\"title\":\"Verify E2E pipeline\",\"description\":\"Run hermetic tests\",\"status\":\"todo\",\"priority\":1,\"estimateMinutes\":30,\"createdAt\":1700000000000,\"updatedAt\":1700000000000}]")
+            return (200, "[\(boardTask)]")
         }
         if pathOnly == "/api/projects/proj_1/deps" {
             return (200, "[]")
         }
         if pathOnly == "/api/tasks/task_e2e_1" {
-            return (200, "{\"task\":{\"id\":\"task_e2e_1\",\"projectId\":\"proj_1\",\"number\":101,\"title\":\"Verify E2E pipeline\",\"description\":\"Run hermetic tests\",\"status\":\"todo\",\"priority\":1,\"estimateMinutes\":30,\"createdAt\":1700000000000,\"updatedAt\":1700000000000},\"comments\":[],\"dependencies\":[],\"dependents\":[]}")
+            return (200, #"{"task":\#(boardTask),"comments":[],"dependencies":[],"dependents":[]}"#)
         }
         if pathOnly == "/api/runs" {
             return (200, "[{\"id\":\"run_e2e_1\",\"agentId\":\"coder\",\"model\":\"claude-sonnet\",\"repo\":\"/workspace/harness\",\"prompt\":\"Fix push deep links\",\"state\":\"running\",\"createdAt\":1700000000000,\"startedAt\":1700000000000,\"inputTokens\":120,\"outputTokens\":45}]")
@@ -215,13 +216,13 @@ final class LocalHarnessTestServer: @unchecked Sendable {
             return (200, "[{\"id\":\"usr_e2e\",\"orgId\":\"org_e2e\",\"kind\":\"human\",\"handle\":\"e2e\",\"displayName\":\"E2E Admin\",\"role\":\"owner\",\"createdAt\":1700000000000}]")
         }
         if pathOnly == "/api/orgs/personal/dashboard" {
-            return (200, "{\"runsCount\":1,\"approvalsPending\":0,\"spendUsd\":1.25,\"budgets\":[],\"utilization\":[]}")
+            return (200, #"{"members":[],"budgets":[],"quota":[],"tasks":[]}"#)
         }
         if pathOnly == "/api/orgs/personal/memory/facets" {
-            return (200, "{\"types\":[\"note\"],\"tags\":[\"e2e\"],\"projects\":[]}")
+            return (200, #"{"scopes":{"org":1},"types":{"note":1},"tags":{"e2e":1},"sources":{"fixture":1}}"#)
         }
         if pathOnly == "/api/orgs/personal/memory/notes" {
-            return (200, "[{\"id\":\"note_1\",\"rel\":\"notes/e2e.md\",\"title\":\"E2E Note\",\"type\":\"note\",\"tags\":[\"e2e\"],\"updatedAt\":1700000000000,\"hash\":\"h1\"}]")
+            return (200, #"[{"id":"note_1","path":"notes/e2e.md","scope":"org","orgId":"org_e2e","title":"E2E Note","type":"note","tags":["e2e"],"sourceAgent":"fixture","confidence":1,"created":"2026-11-13T10:00:00.000Z","updated":"2026-11-13T10:00:00.000Z","hash":"h1"}]"#)
         }
         if pathOnly == "/api/orgs/personal/memory/writes" || pathOnly == "/api/orgs/personal/memory/lessons" {
             return (200, "[]")

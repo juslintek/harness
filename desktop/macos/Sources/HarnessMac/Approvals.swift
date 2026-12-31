@@ -127,6 +127,7 @@ struct ApprovalsView: View {
 }
 
 private struct ApprovalDetail: View {
+    @Environment(AppModel.self) private var app
     let client: APIClient
     let approval: Approval
     let actionsEnabled: Bool
@@ -148,7 +149,7 @@ private struct ApprovalDetail: View {
     private var canDecideNow: Bool {
         guard let current = resolveApproval(approval.id) else { return false }
         return MonitorActionPolicy.canDecide(current, snapshotCurrent: actionsEnabled,
-                                      authorized: canActNow(), busy: busy)
+                                      authorized: canActNow(), busy: busy || app.authorizingInBrowser)
     }
 
     var body: some View {
@@ -192,7 +193,7 @@ private struct ApprovalDetail: View {
                     if !actionsEnabled {
                         Text("Refresh the monitor before deciding.").font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("Deciding asks for a passkey check, which this app cannot do yet.")
+                    Text("Deciding may ask you to verify this session in the browser.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if let decided = currentApproval.decided {
                     Text("\(currentApproval.status.capitalized) by \(currentApproval.decidedBy ?? "unknown") at \(decided.formatted(date: .omitted, time: .standard))")
@@ -201,7 +202,7 @@ private struct ApprovalDetail: View {
                 if let result { Notice(title: result) }
                 if let error {
                     if error == .stepUpRequired, let url = URL(string: "\(client.origin)/#/approvals/\(currentApproval.id)") {
-                        StepUpNotice(url: url)
+                        StepUpNotice(client: client, url: url, canActNow: { canDecideNow })
                     } else if case .instanceAdminRequired(let reason) = error {
                         Notice(title: "Only an instance admin can decide this one",
                                message: "The server answered: \(reason). Ask an instance admin.", isError: true)

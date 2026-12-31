@@ -6,7 +6,7 @@ import type { AuthEnv } from "../auth/api";
 import { toSummary } from "./index-repo";
 import { backlinks, facets, resolveWikilink, searchNotes } from "./index-search";
 import { diskToLocated, toDisk } from "./paths";
-import { saveNote } from "./remote";
+import { readCopiedNote, saveCopiedNote, saveNote } from "./remote";
 import { memoryBody, memoryCtx, memoryError } from "./routes-kit";
 import { writeAndLessonRoutes } from "./routes-lessons";
 import { createNote, deleteNote, readNote } from "./store";
@@ -66,7 +66,17 @@ function readRoutes(db: Database, home: string, app: Hono<AuthEnv>): void {
   });
   app.get(`${base}/notes/:id`, (c) => {
     const m = memoryCtx(db, c, "viewer");
-    return m instanceof Response ? m : c.json(readNote(db, home, m.viewer, c.req.param("id")));
+    if (m instanceof Response) return m;
+    const id = c.req.param("id");
+    const member = {
+      id: m.memberId,
+      orgId: m.orgId,
+      userId: m.userId,
+      canWrite: m.viewer.canWrite,
+    };
+    return c.json(
+      readCopiedNote(db, home, m.viewer, member, id) ?? readNote(db, home, m.viewer, id),
+    );
   });
   app.get(`${base}/notes/:id/backlinks`, (c) => {
     const m = memoryCtx(db, c, "viewer");
@@ -111,6 +121,14 @@ function writeRoutes(db: Database, home: string, app: Hono<AuthEnv>): void {
     const { m, b } = r;
     const id = c.req.param("id");
     const meta = { ...(b.type && { type: b.type }), ...(b.tags && { tags: b.tags }) };
+    const member = {
+      id: m.memberId,
+      orgId: m.orgId,
+      userId: m.userId,
+      canWrite: m.viewer.canWrite,
+    };
+    const copied = await saveCopiedNote(db, home, m.write, member, id, b.baseHash, b.body, meta);
+    if (copied !== null) return c.json(copied);
     try {
       return c.json(await saveNote(db, home, m.write, id, b.baseHash, b.body, meta));
     } catch (e) {

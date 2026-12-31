@@ -38,6 +38,13 @@ export interface NoteView extends Omit<NoteSummary, "snippet"> {
   canWrite: boolean;
 }
 
+export function copyNoteSaveMessage(code: string): string | undefined {
+  if (code === "replica_pending")
+    return "Saved at the project home. This copy still shows the previous version.";
+  if (code === "write_unconfirmed")
+    return "The project home did not confirm the save. Your draft is still here.";
+}
+
 const noteFields = {
   id: z.string(),
   path: z.string(),

@@ -1,6 +1,9 @@
 import { afterAll, expect, test } from "bun:test";
 import { type WsMessage, wsMessageSchema } from "../shared/realtime";
+import { createSession } from "./features/auth/api";
+import { createGroup, postMessage } from "./features/chat/api";
 import { checkAction, decideApproval, listApprovals } from "./features/guard/api";
+import { createOrg, memberForUser } from "./features/orgs/api";
 import { killRun, startRun, waitForRun } from "./features/runtimes/api";
 import {
   agentPid,
@@ -9,6 +12,7 @@ import {
   fakeDeps,
   fixture,
   gone,
+  transcript,
 } from "./features/runtimes/manager-kit";
 import { createApp } from "./http";
 import { closeRealtimeSockets, websocket, wireRealtime } from "./realtime";
@@ -17,11 +21,14 @@ import { listenDeferred, openSocket, sessionHeaders, until } from "./test-suppor
 afterAll(cleanup);
 
 test("shutdown closes tracked WebSockets so the server drain resolves", async () => {
+  const { db } = fixture();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: (request, srv) => {
-      srv.upgrade(request, { data: { topic: "runs", sessionId: "s", userId: "u", expiresAt: 0 } });
+      srv.upgrade(request, {
+        data: { db, topic: "runs", sessionId: "s", userId: "u", expiresAt: 0 },
+      });
       return new Response(null);
     },
     websocket,
@@ -112,6 +119,7 @@ test("approval changes and run events reach authenticated sockets through the re
     const runTopic = collect(await openSocket(`${base}run:${runId}`, app.headers));
     const runs = collect(await openSocket(`${base}runs`, app.headers));
 
+    await until(() => transcript(x, runId).includes("working"));
     await askAndDeny(x, runId);
     const statuses = (): string[] =>
       approvals.flatMap((m) => (m.type === "approval" ? [m.approval.status] : []));
@@ -125,5 +133,58 @@ test("approval changes and run events reach authenticated sockets through the re
     expect(gone(agentPid(x, runId))).toBe(true);
   } finally {
     await app.stop();
+  }
+});
+
+test("private chat edits reach only sockets on their own home", async () => {
+  const homes = await Promise.all(
+    [fixture(), fixture()].map(async (home) => ({ db: home.db, app: await boot(home) })),
+  );
+  const userId = Bun.randomUUIDv7();
+  try {
+    const fixtures = homes.map(({ db, app }) => {
+      db.run("INSERT INTO users (id, email, name, created_at) VALUES (?, ?, 'Writer', 1)", [
+        userId,
+        "writer@example.test",
+      ]);
+      const { token } = createSession(db, userId, "passkey", null);
+      const headers = { ...app.headers, cookie: `harness_session=${token}` };
+      const org = createOrg(db, {
+        name: "Acme",
+        slug: "acme",
+        ownerUserId: userId,
+        ownerName: "Writer",
+        ownerHandle: "writer",
+      });
+      const authorId = memberForUser(db, org.id, userId)?.id as string;
+      const channel = createGroup(db, org.id, "Ops", [], authorId);
+      const message = postMessage(db, { channelId: channel.id, authorId, body: "before" });
+      return { app, headers, org, channel, message };
+    });
+    const sockets = await Promise.all(
+      fixtures.map(async ({ app, headers, org }) =>
+        collect(await openSocket(`ws://127.0.0.1:${app.port}/ws?topic=org:${org.id}`, headers)),
+      ),
+    );
+    for (const { app, headers, channel, message } of fixtures) {
+      const response = await fetch(
+        `http://127.0.0.1:${app.port}/api/channels/${channel.id}/messages/${message.id}`,
+        { method: "PATCH", headers, body: JSON.stringify({ body: "after" }) },
+      );
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+    await until(() =>
+      fixtures.every(({ message }, index) =>
+        sockets[index]?.some((event) => event.type === "chat" && event.messageId === message.id),
+      ),
+    );
+    expect(sockets).toEqual(
+      fixtures.map(({ channel, message }) => [
+        { type: "chat", channelId: channel.id, messageId: message.id, threadRootId: null },
+      ]),
+    );
+  } finally {
+    await Promise.all(homes.map(({ app }) => app.stop()));
   }
 });

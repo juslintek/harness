@@ -93,6 +93,10 @@ public sealed partial class ApiClient
             $"/api/channels/{Segment(channelId)}/messages", payload, ct));
     }
 
+    public async Task<ChatMessage> EditChatMessageAsync(string channelId, string messageId, string body,
+        CancellationToken ct = default) => ChatDecode<ChatMessage>(await SendAsync(HttpMethod.Patch,
+            $"/api/channels/{Segment(channelId)}/messages/{Segment(messageId)}", new { body }, ct));
+
     public async Task<ChatMember[]> ListChatMembersAsync(string channelId, CancellationToken ct = default) =>
         ChatDecode<ChatMember[]>(await SendAsync(HttpMethod.Get, $"/api/channels/{Segment(channelId)}/members", null, ct));
 

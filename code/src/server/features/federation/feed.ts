@@ -73,7 +73,11 @@ const SCOPED = `
     SELECT c.*, ROW_NUMBER() OVER (
       PARTITION BY c.project_id, c.table_name, c.row_id ORDER BY c.seq DESC) AS newest
     FROM fed_changes c
-    WHERE c.seq > ?1 AND (
+    WHERE c.seq > ?1
+      AND (c.table_name <> 'messages' OR c.op = 'del' OR EXISTS (
+        SELECT 1 FROM messages m JOIN channels ch ON ch.id = m.channel_id
+        WHERE m.id = c.row_id AND ch.project_id = c.project_id))
+      AND (
       EXISTS (SELECT 1 FROM projects p JOIN grants g ON g.project_id = p.id JOIN orgs o ON o.id = g.org_id
               WHERE p.id = c.project_id AND p.home_instance IS NULL AND o.home_instance = ?2)
       OR EXISTS (SELECT 1 FROM projects p WHERE p.id = c.project_id AND p.home_instance = ?2)))

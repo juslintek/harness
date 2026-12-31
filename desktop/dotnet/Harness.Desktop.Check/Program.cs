@@ -2,8 +2,10 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 using System.Collections.Concurrent;
 using System.Net.Http;
+using System.Net.Http.Json;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
@@ -31,6 +33,7 @@ var scenarios = new (string Name, Func<Task> Run)[]
 {
     ("stalled-child-times-out-and-is-killed", StalledChildTimesOutAndIsKilled),
     ("email-session-account-and-logout", EmailSessionAccountAndLogout),
+    ("browser-sign-in-and-step-up-cancel-deny-and-ignore-stale-callback", BrowserSignInAndStepUp),
     ("server-switch-discards-pending-connection", ServerSwitchDiscardsPendingConnection),
     ("server-switch-discards-queued-successful-connection", ServerSwitchDiscardsQueuedSuccessfulConnection),
     ("dispose-cancels-connection-without-stopping-backend", DisposeCancelsConnectionWithoutStoppingBackend),
@@ -106,6 +109,207 @@ async Task StalledChildTimesOutAndIsKilled()
     }
 }
 
+async Task BrowserSignInAndStepUp()
+{
+    using var fixture = WorkspaceFixture.Start();
+    {
+        using var session = new DesktopSession();
+        using var browser = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+        using var loopback = new HttpClient();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var origin = $"http://localhost:{fixture.Ready.Port}";
+        var email = fixture.Ready.OwnerEmail;
+        await session.ConnectAsync(origin, deadline.Token);
+        var originalClient = session.Client;
+        using var codeClient = new ApiClient(origin);
+        var codeRequest = codeClient.RequestCodeAsync(email, deadline.Token);
+        var code = fixture.WaitForEmailCode(email);
+        await codeRequest;
+        browser.DefaultRequestHeaders.Add("Origin", origin);
+        using var verified = await browser.PostAsJsonAsync(origin + "/api/auth/email/verify", new { email, code }, deadline.Token);
+        verified.EnsureSuccessStatusCode();
+
+        await DecideAndSignIn("deny");
+        Expect(session.Phase == DesktopPhase.SignedOut && session.ErrorMessage == "Browser sign-in was denied." &&
+            ReferenceEquals(session.Client, originalClient), "browser denial changed the signed-out client");
+
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceledLogin = session.BrowserSignInAsync((uri, _) =>
+        {
+            CheckAuthorizationUri(uri);
+            waiting.SetResult();
+            return Task.CompletedTask;
+        }, cancel.Token);
+        await waiting.Task.WaitAsync(deadline.Token);
+        Expect(session.Phase == DesktopPhase.Authenticating, "browser sign-in did not wait for a callback");
+        cancel.Cancel();
+        await ExpectCanceled(canceledLogin);
+        Expect(session.Phase == DesktopPhase.SignedOut && session.ErrorMessage is null &&
+            ReferenceEquals(session.Client, originalClient), "canceling browser sign-in did not restore sign-in");
+
+        var callbackSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishOpening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var staleLogin = session.BrowserSignInAsync(async (uri, token) =>
+        {
+            var callback = await Decide(uri, "approve", token);
+            using var connection = new TcpClient();
+            await connection.ConnectAsync(callback.Host, callback.Port, token);
+            await connection.GetStream().WriteAsync(Encoding.ASCII.GetBytes(
+                $"GET {callback.PathAndQuery} HTTP/1.1\r\nHost: {callback.Authority}\r\nConnection: close\r\n\r\n"), token);
+            callbackSent.SetResult();
+            await finishOpening.Task.WaitAsync(deadline.Token);
+        }, deadline.Token);
+        try
+        {
+            await callbackSent.Task.WaitAsync(deadline.Token);
+            await session.ConnectAsync(origin, deadline.Token);
+            var newClient = session.Client;
+            finishOpening.SetResult();
+            await ExpectCanceled(staleLogin);
+            Expect(session.Origin == origin && session.Phase == DesktopPhase.SignedOut && session.CurrentUser is null &&
+                ReferenceEquals(session.Client, newClient), "an approved browser callback changed the reconnected session");
+            await ExpectUnauthorized(() => session.Client!.MeAsync(deadline.Token));
+        }
+        finally { finishOpening.TrySetResult(); }
+
+        await session.ConnectAsync(origin, deadline.Token);
+        var signedOutClient = session.Client;
+        await DecideAndSignIn("approve");
+        Expect(session.Phase == DesktopPhase.Authenticated && session.CurrentUser?.Email == email &&
+            session.Sessions.Any(activeSession => activeSession.Current) && !ReferenceEquals(session.Client, signedOutClient),
+            $"browser approval did not transfer a fresh authenticated client: {session.ErrorMessage}");
+        var nativeClient = session.Client!;
+        var nativeAccount = await nativeClient.MeAsync(deadline.Token);
+        Expect(nativeAccount.User.Email == email && nativeAccount.Session is { StepUpFresh: false, StepUpAt: null },
+            "browser sign-in did not open a distinct native session without fresh verification");
+
+        Task<HttpResponseMessage>? stepUpReturn = null;
+        var denied = await session.BrowserStepUpAsync(async (uri, token) =>
+        {
+            var callback = await Decide(uri, "deny", token);
+            stepUpReturn = loopback.GetAsync(callback, deadline.Token);
+        }, deadline.Token);
+        using (var returned = await (stepUpReturn ?? throw new Exception("step-up did not open the browser")))
+            returned.EnsureSuccessStatusCode();
+        Expect(!denied && session.ErrorMessage == "Browser verification was denied.", "browser verification denial was not reported");
+        await ExpectNativeSessionUnchanged();
+
+        using var stepUpCancel = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var stepUpOpened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceledStepUp = session.BrowserStepUpAsync((uri, _) =>
+        {
+            CheckAuthorizationUri(uri);
+            stepUpOpened.SetResult();
+            return Task.CompletedTask;
+        }, stepUpCancel.Token);
+        await stepUpOpened.Task.WaitAsync(deadline.Token);
+        stepUpCancel.Cancel();
+        await ExpectCanceled(canceledStepUp);
+        Expect(session.ErrorMessage is null, "canceling browser verification reported an error");
+        await ExpectNativeSessionUnchanged();
+
+        Expect(await ApproveAndStepUp(), $"browser verification did not confirm the native session: {session.ErrorMessage}");
+        var steppedUp = await nativeClient.MeAsync(deadline.Token);
+        Expect(ReferenceEquals(session.Client, nativeClient) && steppedUp.Session.Id == nativeAccount.Session.Id &&
+            steppedUp.Session.Method == nativeAccount.Session.Method && steppedUp.Session is { StepUpFresh: true, StepUpAt: not null },
+            "passkey verification did not freshen the same native session");
+        Expect(!await ApproveAndStepUp(staleConfirmation: true) &&
+            session.ErrorMessage == "The server did not confirm verification for this session." &&
+            session.Phase == DesktopPhase.Authenticated && ReferenceEquals(session.Client, nativeClient),
+            "a redeemed callback reported success without fresh confirmation from the server");
+
+        var stepUpApproved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var staleStepUp = session.BrowserStepUpAsync(async (uri, token) =>
+        {
+            _ = fixture.ApproveDesktopStepUp(CheckAuthorizationUri(uri));
+            stepUpApproved.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+        }, deadline.Token);
+        await stepUpApproved.Task.WaitAsync(deadline.Token);
+        using var replacementServer = new FixedResponseServer("""{"ok":true,"instanceId":"other","version":"check"}""");
+        await session.ConnectAsync(replacementServer.Origin, deadline.Token);
+        Expect(!await staleStepUp.WaitAsync(deadline.Token) && session.Origin == replacementServer.Origin &&
+            session.Phase == DesktopPhase.SignedOut &&
+            session.CurrentUser is null && session.ErrorMessage is null && !ReferenceEquals(session.Client, nativeClient),
+            "a stale browser verification changed the newly connected session");
+
+        await session.ConnectAsync(origin, deadline.Token);
+        var expiryCodeRequest = session.RequestCodeAsync(email, deadline.Token);
+        var expiryCode = fixture.WaitForEmailCode(email);
+        await expiryCodeRequest;
+        await session.VerifyAsync(email, expiryCode, deadline.Token);
+        fixture.Send("unauthorized-next-me");
+        fixture.WaitFor("unauthorized-me-armed");
+        var expiredClient = session.Client;
+        var openedAfterExpiry = false;
+        Expect(!await session.BrowserStepUpAsync((_, _) =>
+        {
+            openedAfterExpiry = true;
+            return Task.CompletedTask;
+        }, deadline.Token) && session.Phase == DesktopPhase.SignedOut && session.CurrentUser is null &&
+            session.Sessions.Count == 0 && !ReferenceEquals(session.Client, expiredClient) &&
+            session.ErrorMessage == "Your session expired. Sign in again." && !openedAfterExpiry,
+            "an authoritative unauthorized session check did not expire the native session");
+
+        async Task<bool> ApproveAndStepUp(bool staleConfirmation = false)
+        {
+            Task<HttpResponseMessage>? returnRequest = null;
+            var confirmed = await session.BrowserStepUpAsync((uri, _) =>
+            {
+                var callback = fixture.ApproveDesktopStepUp(CheckAuthorizationUri(uri), staleConfirmation);
+                returnRequest = loopback.GetAsync(callback, deadline.Token);
+                return Task.CompletedTask;
+            }, deadline.Token);
+            using var returned = await (returnRequest ?? throw new Exception("step-up did not open the browser"));
+            returned.EnsureSuccessStatusCode();
+            return confirmed;
+        }
+
+        async Task ExpectNativeSessionUnchanged()
+        {
+            Expect(session.Phase == DesktopPhase.Authenticated && session.CurrentUser?.Email == email &&
+                ReferenceEquals(session.Client, nativeClient) &&
+                (await nativeClient.MeAsync(deadline.Token)).Session == nativeAccount.Session,
+                "denying or canceling browser verification changed the signed-in session");
+        }
+
+        async Task DecideAndSignIn(string decision)
+        {
+            Task<HttpResponseMessage>? returnRequest = null;
+            await session.BrowserSignInAsync(async (uri, token) =>
+            {
+                var callback = await Decide(uri, decision, token);
+                returnRequest = loopback.GetAsync(callback, deadline.Token);
+            }, deadline.Token);
+            using var returned = await (returnRequest ?? throw new Exception(session.ErrorMessage ?? "sign-in did not open the browser"));
+            returned.EnsureSuccessStatusCode();
+        }
+
+        async Task<Uri> Decide(Uri uri, string decision, CancellationToken token)
+        {
+            var id = CheckAuthorizationUri(uri);
+            using var response = await browser.PostAsJsonAsync($"{origin}/api/auth/desktop/requests/{id}/{decision}", new { }, token);
+            Expect(response.StatusCode == HttpStatusCode.Found, $"browser {decision} failed: HTTP {response.StatusCode}");
+            return response.Headers.Location ?? throw new Exception("browser decision did not return a loopback callback");
+        }
+
+        string CheckAuthorizationUri(Uri uri)
+        {
+            var prefix = origin + "/#/desktop/authorize/";
+            Expect(uri.OriginalString.StartsWith(prefix, StringComparison.Ordinal), "the opener received a different authorization origin");
+            return uri.OriginalString[prefix.Length..];
+        }
+
+        async Task ExpectCanceled(Task operation)
+        {
+            try { await operation.WaitAsync(deadline.Token); }
+            catch (OperationCanceledException) when (!deadline.IsCancellationRequested) { return; }
+            throw new Exception("browser authorization did not observe cancellation");
+        }
+    }
+}
+
 async Task EmailSessionAccountAndLogout()
 {
     var backend = await StartBackend();
@@ -137,6 +341,37 @@ async Task EmailSessionAccountAndLogout()
 
         using var separateClient = new ApiClient(session.Origin!);
         await ExpectUnauthorized(() => separateClient.MeAsync());
+
+        var client = session.Client ?? throw new Exception("signed-in session has no API client");
+        await ExpectUnauthorized(() => separateClient.ListRunsAsync());
+        var runsForbidden = false;
+        try { await client.ListRunsAsync(); }
+        catch (ApiException error) when (error.Kind == ApiErrorKind.Forbidden) { runsForbidden = true; }
+        Expect(runsForbidden, "the Zig backend exposed runs to an ordinary member");
+        var seed = new ProcessStartInfo("bun") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        seed.ArgumentList.Add("-e");
+        seed.ArgumentList.Add("""
+            import { Database } from "bun:sqlite";
+            using db = new Database(process.argv[1], { strict: true });
+            db.transaction(() => {
+              db.query("UPDATE users SET instance_admin = 1 WHERE email = ?").run(process.argv[2]);
+              db.query("INSERT INTO runs (id, agent_id, repo, prompt, state, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+                .run("zig-desktop-run", "local-fixture", "/fixture/zig-repo", "Fixture run", "failed", Date.now());
+            })();
+            """);
+        seed.ArgumentList.Add(Path.Combine(backend.Home, "harness.db"));
+        seed.ArgumentList.Add(email);
+        var (seedExit, seedOutput) = await RunOwnedProcess(seed, TimeSpan.FromSeconds(10), "Zig run seed");
+        Expect(seedExit == 0, $"could not seed the private Zig run fixture: {string.Join(' ', seedOutput)}");
+        Expect((await client.ListRunsAsync()).Single() ==
+            new RunSummary("zig-desktop-run", "local-fixture", "/fixture/zig-repo", "failed"),
+            "the Zig backend run was not decoded from its canonical list");
+        var runDetail = await client.GetRunDetailAsync("zig-desktop-run");
+        Expect(runDetail.Run.Id == "zig-desktop-run" && runDetail.Run.Prompt == "Fixture run" &&
+            runDetail.Run.State == "failed" && runDetail.Events.Length == 0,
+            "Zig run detail was not decoded from the current backend");
+        await ExpectUnauthorized(() => separateClient.GetRunDetailAsync("zig-desktop-run"));
+        Console.WriteLine("PASS zig-native-runs-list-contract");
 
         await session.SignOutAsync();
         Expect(session.Phase == DesktopPhase.SignedOut, "sign out should clear local account state");
@@ -262,6 +497,10 @@ async Task NativeFormClearsInputsAndRejectsDetachedActions()
         Click(window, "Connect");
         WaitForUi(() => FindTextBlock(window, "Connected server") is not null, "first server did not connect");
 
+        Expect(FindButton(window, "Sign in with browser").IsEnabled, "browser sign-in was unavailable on the sign-in form");
+        Expect(window.GetVisualDescendants().OfType<Button>().Count(button =>
+            AutomationProperties.GetName(button)?.StartsWith("Sign in ", StringComparison.Ordinal) == true) == 1,
+            "a second browser sign-in action bypassed desktop authorization");
         FindTextBox(window, "Email address").Text = email;
         var issuedCodeTask = RequestCode(firstBackend, email, () => Task.CompletedTask);
         Click(window, "Request email code");
@@ -308,6 +547,10 @@ async Task NativeFormClearsInputsAndRejectsDetachedActions()
         Expect(FindButtonOrNull(window, "Sign out") is null, "a detached account action changed the new server session");
         Expect(FindTextBlock(window, "Error") is null, "a detached verification action reached the new server");
         window.Close();
+        CheckRunsView(secondBackend.Port);
+        Console.WriteLine("PASS native-runs-refresh-and-session-isolation");
+        CheckRunCreation(secondBackend.Port);
+        Console.WriteLine("PASS native-run-creation-step-up-draft-and-session-isolation");
         WorkspaceCheck.Run();
         Console.WriteLine("PASS native-workspace-selects-granted-projects-and-rejects-stale-actions");
     }
@@ -315,6 +558,327 @@ async Task NativeFormClearsInputsAndRejectsDetachedActions()
     {
         secondBackend?.Stop();
         firstBackend.Stop();
+    }
+}
+
+void CheckRunsView(int otherPort)
+{
+    using var fixture = WorkspaceFixture.Start();
+    using var loopback = new HttpClient(new HttpClientHandler { UseProxy = false });
+    Task<HttpResponseMessage>? returnRequest = null;
+    var browserOpens = 0;
+    Func<Uri, CancellationToken, Task> openBrowser = (uri, token) =>
+    {
+        if (++browserOpens == 1) return Task.CompletedTask;
+        var callback = fixture.ApproveDesktopStepUp(uri.Fragment.Split('/').Last());
+        returnRequest = loopback.GetAsync(callback, token);
+        return Task.CompletedTask;
+    };
+    var window = (MainWindow)(Activator.CreateInstance(typeof(MainWindow),
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+        binder: null, args: [openBrowser], culture: null) ?? throw new Exception("could not create Runs check window"));
+    window.Show();
+    try
+    {
+        Connect(fixture.Ready.Port);
+        SignIn(fixture.Ready.GranteeEmail);
+        Expect(FindButtonOrNull(window, "Runs") is null, "an ordinary member could open the Runs view");
+        Click(window, "Sign out");
+        WaitForUi(() => FindButtonOrNull(window, "Request email code") is { IsEnabled: true }, "sign-out did not complete");
+        SignIn(fixture.Ready.OwnerEmail);
+        Click(window, "Runs");
+        WaitForUi(() => HasText(window, "No runs yet."), "a new fixture did not show an empty Runs list");
+
+        Command("seed-runs", "runs-seeded");
+        Click(window, "Refresh runs");
+        const string row = "completed · local-fixture\n/fixture/desktop-repo\nRun ID desktop-check-run";
+        WaitForUi(() => HasText(window, row), "the Runs list did not show the persisted Bun run");
+        Click(window, "View run desktop-check-run");
+        WaitForUi(() => HasText(window, "Fixture run"), "completed run detail did not open");
+        Expect(!FindButton(window, "Cancel run").IsVisible, "a completed run could be canceled");
+
+        fixture.Send("start-desktop-run");
+        var started = fixture.WaitForPumping("desktop-run-started");
+        var id = started.GetProperty("id").GetString() ?? throw new Exception("fixture did not return a run ID");
+        Expect(started.GetProperty("state").GetString() == "running", "fixture did not start a live run");
+        Click(window, "Refresh runs");
+        WaitForUi(() => HasText(window, "Fixture run") &&
+            FindButtonOrNull(window, $"View run {id}") is { IsEffectivelyEnabled: true },
+            "refresh did not preserve the selected run and show the new one");
+
+        Command("hold-run-detail", "run-detail-armed");
+        var oldRun = FindButton(window, $"View run {id}");
+        Click(window, $"View run {id}");
+        var heldDetail = fixture.WaitForPumping("run-detail-held");
+        Expect(heldDetail.GetProperty("status").GetInt32() == 200 && HasText(window, "Loading run detail…"),
+            "fixture did not hold an authorized detail response");
+        Click(window, "Workspace");
+        Command("release-run-detail", "run-detail-released");
+        oldRun.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Click(window, "Runs");
+        WaitForUi(() => FindButtonOrNull(window, $"View run {id}") is { IsEffectivelyEnabled: true },
+            "Runs did not return after navigation");
+        Expect(ReferenceEquals(oldRun, FindButton(window, $"View run {id}")) && HasText(window, "Disposable cancellation check"),
+            "same-session navigation replaced the Runs view or discarded the authorized detail");
+
+        WaitForUi(() => HasText(window, "Disposable cancellation check") &&
+            HasText(window, "Disposable fixture run is waiting.") &&
+            FindButtonOrNull(window, "Cancel run") is { IsVisible: true, IsEffectivelyEnabled: true },
+            "live run details did not show the fixture prompt, event and cancellation action");
+        Command("fail-next-runs", "run-read-failure-armed");
+        Click(window, "Refresh runs");
+        WaitForUi(() => oldRun.IsEffectivelyEnabled && HasText(window, "Disposable cancellation check") &&
+            FindControl<TextBlock>(window, "Runs status").Text?.Contains("Showing the last loaded runs.") == true,
+            "a transient list failure cleared the last successful list or detail");
+        Command("fail-next-run-detail", "run-read-failure-armed");
+        Click(window, "Refresh runs");
+        WaitForUi(() => HasText(window, "Disposable cancellation check") &&
+            FindControl<TextBlock>(window, "Runs status").Text?.Contains($"Showing the last loaded detail for run {id}.") == true,
+            "a transient detail failure cleared the selected run");
+        Expect(!FindButton(window, "Cancel run").IsEnabled, "cancellation became available using stale detail");
+        Click(window, "Refresh runs");
+        WaitForUi(() => FindButton(window, "Cancel run").IsEffectivelyEnabled, "the fresh detail did not restore cancellation");
+        Click(window, "Cancel run");
+        WaitForUi(() => HasText(window, "Verify your identity before canceling this run."),
+            "the cancellation step-up requirement did not reach the Runs view");
+        Expect(fixture.WaitForPumping("desktop-run-kill").GetProperty("status").GetInt32() == 403,
+            "the real backend did not require step-up for cancellation");
+        Click(window, "Verify identity in browser");
+        WaitForUi(() => browserOpens == 1 && FindButton(window, "Cancel verification").IsVisible,
+            "browser verification did not open");
+        Click(window, "Cancel verification");
+        WaitForUi(() => HasText(window, "Identity verification canceled."), "verification did not cancel");
+        Click(window, "Verify identity in browser");
+        WaitForUi(() => HasText(window, "Identity verified. Choose Cancel run again."),
+            "browser callback did not verify the current native session");
+        WaitForUi(() => returnRequest is { IsCompletedSuccessfully: true }, "the run step-up loopback callback did not return");
+        using var callbackResponse = returnRequest?.Result;
+        Expect(callbackResponse?.IsSuccessStatusCode == true, "the run step-up loopback callback failed");
+        fixture.Send("desktop-run-status");
+        var verified = fixture.WaitForPumping("desktop-run-status");
+        Expect(verified.GetProperty("state").GetString() == "running" &&
+            verified.GetProperty("killRequests").GetInt32() == 1,
+            "browser verification retried cancellation without an explicit user click");
+
+        Click(window, "Cancel run");
+        Expect(fixture.WaitForPumping("desktop-run-kill").GetProperty("status").GetInt32() == 200,
+            "the backend did not accept the explicit cancellation retry");
+        fixture.Send("wait-desktop-run-end");
+        var canceled = fixture.WaitForPumping("desktop-run-status");
+        Expect(canceled.GetProperty("state").GetString() == "killed" &&
+            canceled.GetProperty("reason").GetString() == "killed_by_user" &&
+            canceled.GetProperty("killRequests").GetInt32() == 2,
+            "the real fixture run did not terminate with the expected cancellation receipt");
+        WaitForUi(() => HasText(window, "Run cancellation requested.") &&
+            FindButton(window, "Refresh runs").IsEffectivelyEnabled,
+            "the cancellation acknowledgement did not appear");
+        Click(window, "Refresh runs");
+        WaitForUi(() => HasText(window, "Reason killed_by_user") && !FindButton(window, "Cancel run").IsVisible,
+            "refresh did not preserve the canceled run detail and disable cancellation");
+
+        var revokedStatus = FindControl<TextBlock>(window, "Runs status");
+        Command("revoke-runs", "runs-permission-updated");
+        Click(window, "Refresh runs");
+        WaitForUi(() => HasText(window, "This account no longer has access to runs."),
+            "the Runs view did not report permission loss");
+        Expect(string.IsNullOrEmpty(revokedStatus.Text) && !HasText(window, row) && !HasText(window, "Disposable cancellation check"),
+            "permission loss retained the old view or protected run details");
+
+        Command("restore-runs", "runs-permission-updated");
+        Command("hold-runs", "runs-armed");
+        Click(window, "Refresh runs");
+        var held = fixture.WaitForPumping("runs-held");
+        var oldRefresh = FindButton(window, "Refresh runs");
+        var oldStatus = FindControl<TextBlock>(window, "Runs status");
+        Expect(held.GetProperty("status").GetInt32() == 200 && HasText(window, "Loading runs…"),
+            "the fixture did not hold an authorized request with the loading state visible");
+        Click(window, "Change server");
+        Expect(string.IsNullOrEmpty(oldStatus.Text), "the previous origin retained its Runs status");
+        Connect(otherPort);
+        Command("release-runs", "runs-released");
+        oldRefresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Expect(FindButtonOrNull(window, "Runs") is null && !HasText(window, row),
+            "a stale Runs response or detached refresh reached the new origin");
+    }
+    finally { window.Close(); }
+
+    void Command(string action, string receipt)
+    {
+        fixture.Send(action);
+        fixture.WaitForPumping(receipt);
+    }
+
+    void Connect(int port)
+    {
+        FindTextBox(window, "Server address").Text = $"http://localhost:{port}";
+        Click(window, "Connect");
+        WaitForUi(() => FindTextBlock(window, "Connected server") is not null, "Runs check did not connect");
+    }
+
+    void SignIn(string email)
+    {
+        FindTextBox(window, "Email address").Text = email;
+        Click(window, "Request email code");
+        var code = fixture.WaitForEmailCode(email);
+        WaitForUi(() => FindButtonOrNull(window, "Verify and sign in") is { IsEnabled: true }, "the Runs sign-in form did not return");
+        FindTextBox(window, "Verification code").Text = code;
+        Click(window, "Verify and sign in");
+        WaitForUi(() => FindButtonOrNull(window, "Workspace") is not null, "the Runs account did not sign in");
+    }
+}
+
+void CheckRunCreation(int otherPort)
+{
+    using var fixture = WorkspaceFixture.Start();
+    using var loopback = new HttpClient(new HttpClientHandler { UseProxy = false });
+    Task<HttpResponseMessage>? returnRequest = null;
+    var browserOpens = 0;
+    Func<Uri, CancellationToken, Task> openBrowser = (uri, token) =>
+    {
+        if (++browserOpens == 1) return Task.CompletedTask;
+        var callback = fixture.ApproveDesktopStepUp(uri.Fragment.Split('/').Last());
+        returnRequest = loopback.GetAsync(callback, token);
+        return Task.CompletedTask;
+    };
+    var window = (MainWindow)(Activator.CreateInstance(typeof(MainWindow),
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+        binder: null, args: [openBrowser], culture: null) ?? throw new Exception("could not create run creation check window"));
+    window.Show();
+    try
+    {
+        FindTextBox(window, "Server address").Text = $"http://localhost:{fixture.Ready.Port}";
+        Click(window, "Connect");
+        WaitForUi(() => FindTextBlock(window, "Connected server") is not null, "run creation did not connect");
+        FindTextBox(window, "Email address").Text = fixture.Ready.OwnerEmail;
+        Click(window, "Request email code");
+        var code = fixture.WaitForEmailCode(fixture.Ready.OwnerEmail);
+        WaitForUi(() => FindButtonOrNull(window, "Verify and sign in") is { IsEnabled: true }, "sign-in form did not return");
+        FindTextBox(window, "Verification code").Text = code;
+        Click(window, "Verify and sign in");
+        WaitForUi(() => FindButtonOrNull(window, "Runs") is not null, "fixture did not sign in as instance admin");
+        Click(window, "Runs");
+        WaitForUi(() => FindButtonOrNull(window, "New run") is { IsEnabled: true }, "run creation was unavailable to the admin");
+        Command("seed-runs", "runs-seeded");
+        Click(window, "Refresh runs");
+        WaitForUi(() => FindButtonOrNull(window, "View run desktop-check-run") is { IsEffectivelyEnabled: true }, "the existing run did not load");
+        Click(window, "View run desktop-check-run");
+        WaitForUi(() => HasText(window, "Fixture run") && FindButton(window, "New run").IsEnabled, "the previous run detail did not load");
+        Click(window, "New run");
+        var agent = FindControl<ComboBox>(window, "Agent");
+        WaitForUi(() => agent.IsEffectivelyEnabled && agent.ItemCount > 0, "linked run agents did not load");
+        Expect(agent.Items.OfType<RunAgent>().Single().Id == "desktop-fixture",
+            "an installed but unlinked or a linked but uninstalled agent could be selected");
+        agent.SelectedIndex = 0;
+        var model = FindControl<AutoCompleteBox>(window, "Model (optional)");
+        Expect(model.ItemsSource?.OfType<string>().Single() == "fixture-model", "published agent model was unavailable");
+        var repo = FindTextBox(window, "Repository path on server");
+        var prompt = FindTextBox(window, "Prompt");
+        var start = FindButton(window, "Start run");
+        const string draft = "Disposable native run creation check\nPreserve the draft.";
+        prompt.Text = draft;
+        model.Text = "fixture-model";
+        repo.Text = "relative/repo";
+        Click(window, "Start run");
+        Expect(HasText(window, "Enter an absolute repository path on the Harness server, starting with /.") && CreateCount() == 0,
+            "the relative path reached the server");
+
+        repo.Text = fixture.Ready.RunRepo;
+        Click(window, "Start run");
+        Expect(CreationReceipt(403).GetProperty("requests").GetInt32() == 1, "the native start did not reach the protected route");
+        WaitForUi(() => HasText(window, "Verify your identity before starting this run."), "creation did not show the step-up challenge");
+        Click(window, "Verify run creation in browser");
+        WaitForUi(() => browserOpens == 1 && FindButton(window, "Cancel run creation verification").IsVisible,
+            "run creation verification did not open the browser");
+        Click(window, "Cancel run creation verification");
+        WaitForUi(() => HasText(window, "Identity verification canceled."), "run creation verification did not cancel");
+        Expect(DraftRetained() && CreateCount() == 1, "canceling verification discarded or submitted the draft");
+
+        Click(window, "Verify run creation in browser");
+        WaitForUi(() => HasText(window, "Identity verified. Choose Start run again."), "verification did not return to the draft");
+        WaitForUi(() => returnRequest is { IsCompletedSuccessfully: true }, "run creation callback did not return");
+        using var callback = returnRequest?.Result;
+        Expect(callback?.IsSuccessStatusCode == true && DraftRetained() && CreateCount() == 1,
+            "verification discarded or submitted the draft");
+
+        Command("halt-desktop-starts", "desktop-starts-updated");
+        Click(window, "Start run");
+        CreationReceipt(409);
+        WaitForUi(() => FindControl<TextBlock>(window, "Run creation status").Text?.Contains("halted") == true,
+            "run creation did not show the backend refusal");
+        Expect(DraftRetained() && start.IsEffectivelyEnabled, "backend refusal discarded the draft or blocked the retry");
+        Click(window, "Workspace");
+        start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Expect(CreateCount() == 2, "a detached start action reached the server");
+        Click(window, "Runs");
+        Expect(DraftRetained() && ReferenceEquals(start, FindButton(window, "Start run")) &&
+            FindControl<TextBlock>(window, "Run creation status").Text?.Contains("halted") == true,
+            "normal navigation discarded the draft or the refusal status");
+        Command("resume-desktop-starts", "desktop-starts-updated");
+        Command("fail-next-runs", "run-read-failure-armed");
+        Command("fail-next-run-detail", "run-read-failure-armed");
+        Click(window, "Start run");
+        var id = CreationReceipt(201).GetProperty("id").GetString();
+        WaitForUi(() => FindControl<TextBlock>(window, "Runs status").Text is { } result &&
+            result.Contains("Run created.") && result.Contains("Could not load runs.") && result.Contains("Could not load run details.") &&
+            HasText(window, "Fixture run") && FindButtonOrNull(window, "View run desktop-check-run") is { IsEnabled: true },
+            "failed reads after the confirmed write cleared the previous list or detail or lost the creation receipt");
+        Click(window, "Refresh runs");
+        WaitForUi(() => HasText(window, draft) && HasText(window, "Model fixture-model") &&
+            HasText(window, "Disposable fixture run executed.") &&
+            FindButtonOrNull(window, $"View run {id}") is { IsEnabled: true },
+            "the created run did not open its persisted detail and event");
+        Expect(string.IsNullOrEmpty(prompt.Text) && string.IsNullOrEmpty(repo.Text) && string.IsNullOrEmpty(model.Text),
+            "the confirmed run retained draft fields");
+
+        Click(window, "New run");
+        WaitForUi(() => agent.IsEffectivelyEnabled && agent.ItemCount == 1, "the agent list did not reload");
+        agent.SelectedIndex = 0;
+        repo.Text = fixture.Ready.RunRepo;
+        prompt.Text = "Run reply held during server switch";
+        Command("hold-run-creation", "run-creation-armed");
+        Click(window, "Start run");
+        var heldId = CreationReceipt(201).GetProperty("id").GetString();
+        Click(window, "Workspace");
+        Click(window, "Runs");
+        Expect(ReferenceEquals(start, FindButton(window, "Start run")) && !start.IsEnabled &&
+            prompt.Text == "Run reply held during server switch", "navigation dropped the in-flight submission guard or draft");
+        start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Expect(CreateCount() == 4, "a duplicate creation reached the backend while the first receipt was pending");
+        Click(window, "Change server");
+        Expect(string.IsNullOrEmpty(prompt.Text) && string.IsNullOrEmpty(repo.Text), "the old view retained its draft after replacement");
+        FindTextBox(window, "Server address").Text = $"http://localhost:{otherPort}";
+        Click(window, "Connect");
+        WaitForUi(() => FindTextBlock(window, "Connected server") is not null, "the replacement server did not connect");
+        Command("release-run-creation", "run-creation-released");
+        start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Expect(CreateCount() == 4 && FindButtonOrNull(window, "Runs") is null &&
+            FindButtonOrNull(window, $"View run {heldId}") is null && !HasText(window, "Run created."),
+            "a stale submit or confirmation affected the replacement session");
+
+        bool DraftRetained() => prompt.Text == draft && repo.Text == fixture.Ready.RunRepo &&
+            model.Text == "fixture-model" && agent.SelectedItem is RunAgent { Id: "desktop-fixture" };
+    }
+    finally { window.Close(); }
+
+    void Command(string action, string receipt)
+    {
+        fixture.Send(action);
+        fixture.WaitForPumping(receipt);
+    }
+
+    int CreateCount()
+    {
+        fixture.Send("desktop-run-create-count");
+        return fixture.WaitForPumping("desktop-run-create-count").GetProperty("requests").GetInt32();
+    }
+
+    JsonElement CreationReceipt(int status)
+    {
+        var receipt = fixture.WaitForPumping("desktop-run-created");
+        Expect(receipt.GetProperty("status").GetInt32() == status, $"run creation did not return HTTP {status}");
+        return receipt;
     }
 }
 
@@ -409,7 +973,7 @@ async Task VerifyCancelAfterCookieRotatesAuthenticatedClient()
 async Task<TestBackend> StartBackend()
 {
     var home = Path.Combine(Path.GetTempPath(), $"harness-desktop-check-{Guid.NewGuid():N}");
-    var backend = new BackendProcess(binary, home);
+    var backend = new BackendProcess(binary, home, developmentConsoleCodes: true);
     try { await backend.StartAsync(); }
     catch
     {
@@ -507,7 +1071,7 @@ static void Expect(bool condition, string message)
     if (!condition) throw new Exception(message);
 }
 
-static async Task ExpectUnauthorized(Func<Task<Me>> action)
+static async Task ExpectUnauthorized(Func<Task> action)
 {
     try { await action(); }
     catch (ApiException error) when (error.Kind == ApiErrorKind.Unauthorized) { return; }

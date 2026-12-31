@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { redact } from "../logs/api";
 import { readCatFileBatch } from "./git-batch";
 import { assertSafeVaultRepo, vaultGitArgs, vaultGitEnv } from "./git-safety";
+import { hasReservedDisk } from "./note-reservations";
 import { diskToLocated } from "./paths";
 import { vaultDir } from "./vault";
 
@@ -279,7 +280,8 @@ export async function commitAll(
     if (status.length === 0) return true;
     // Back to HEAD first: tracked notes keep their history, and only what stageNotes adds is staged.
     await must(dir, ["reset", "-q"]);
-    await stageNotes(dir, await changedNotes(dir));
+    const notes = (await changedNotes(dir)).filter((disk) => !hasReservedDisk(db, disk));
+    await stageNotes(dir, notes);
     await unstageNonNotes(dir);
     await unstageNonFiles(dir);
     await unstageSecrets(dir);

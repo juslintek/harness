@@ -26,6 +26,8 @@ class FakeWorkspaceRepository(
     val devices = initialDevices.toMutableList()
 
     var lastSinceMsQueried: Long? = null
+    var lastPushRegistration: MobilePushSubscribeBody? = null
+        private set
 
     override suspend fun getDashboard(orgSlug: String, sinceMs: Long): DashboardFixture {
         lastSinceMsQueried = sinceMs
@@ -180,6 +182,7 @@ class FakeWorkspaceRepository(
     override suspend fun getTargets(orgSlug: String): List<TargetView> = targets
 
     override suspend fun registerMobilePush(orgSlug: String, body: MobilePushSubscribeBody): String {
+        lastPushRegistration = body
         val id = "tgt_${System.currentTimeMillis()}"
         targets.add(TargetView(id, "push", "Push Target (${body.pushToken.take(8)})"))
         return id

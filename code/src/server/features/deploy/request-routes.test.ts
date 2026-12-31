@@ -116,7 +116,7 @@ test("two concurrent run calls execute the deploy once", async () => {
   const statuses = (await Promise.all([run(), run()])).map((res) => res.status).sort();
   expect(statuses).toEqual([202, 409]);
   const view = await settled(kit, id);
-  kit.transport.stop();
+  await kit.transport.stop();
   expect(kit.transportsMade()).toBe(1);
   expect(view.status).toBe("failed");
   expect(view.result?.error).toContain("did not answer /api/health");
@@ -166,7 +166,7 @@ test("a remote target gets no pairing code and the health probe runs through the
   await decide(kit, view.id, "approve");
   await kit.api().request(`/requests/${view.id}/run`, post({}));
   expect((await settled(kit, view.id)).result?.error).toContain("did not answer /api/health");
-  kit.transport.stop();
+  await kit.transport.stop();
   expect(kit.puts.some((put) => put.path.endsWith("/bin/harness"))).toBe(true);
   expect(kit.puts.some((put) => put.path.endsWith("pair-invite"))).toBe(false);
 });

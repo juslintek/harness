@@ -1,0 +1,1078 @@
+[
+  {
+    "request": {
+      "name": "search_tools"
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool search_tools: Invalid input: expected string, received undefined at query"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {}
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool search_tools: Invalid input: expected string, received undefined at query"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool"
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool describe_tool: Invalid input: expected string, received undefined at name"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool",
+      "arguments": {}
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool describe_tool: Invalid input: expected string, received undefined at name"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool"
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool call_tool: Invalid input: expected string, received undefined at name\nInvalid input: expected string, received undefined at arguments_json"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {}
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool call_tool: Invalid input: expected string, received undefined at name\nInvalid input: expected string, received undefined at arguments_json"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {
+        "query": null,
+        "ignored": true
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool search_tools: Invalid input: expected string, received null at query"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {
+        "query": 1,
+        "ignored": true
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool search_tools: Invalid input: expected string, received number at query"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {
+        "query": [],
+        "ignored": true
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool search_tools: Invalid input: expected string, received array at query\nToo small: expected array to have >=1 items at query"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {
+        "query": {},
+        "ignored": true
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool search_tools: Invalid input: expected string, received object at query"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {
+        "query": "",
+        "ignored": true
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool search_tools: Too small: expected string to have >=1 characters at query"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {
+        "query": "  　﻿ ",
+        "ignored": true
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool search_tools: Too small: expected string to have >=1 characters at query"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {
+        "query": " task ",
+        "ignored": true
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "[{\"name\":\"task_checkout\",\"description\":\"Take a task and start it\"},{\"name\":\"task_comment\",\"description\":\"Comment on a task\"},{\"name\":\"task_create\",\"description\":\"Create a task in a project\"},{\"name\":\"task_delegate\",\"description\":\"Split a subtask to a report and notify them in channel. Returns subtask number\"},{\"name\":\"task_depend\",\"description\":\"Make a task depend on another task of the same project\"},{\"name\":\"task_estimate\",\"description\":\"Record minutes estimate on a task (planner or reviewer)\"},{\"name\":\"task_get\",\"description\":\"Show a task with deps, subtasks and comments\"},{\"name\":\"task_move\",\"description\":\"Move a task to another status\"}]"
+        }
+      ]
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {
+        "query": "+++",
+        "ignored": true
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "[]"
+        }
+      ]
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {
+        "query": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "ignored": true
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "[]"
+        }
+      ]
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {
+        "query": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "ignored": true
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool search_tools: Too big: expected string to have <=256 characters at query"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "search_tools",
+      "arguments": {
+        "query": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ignored": true
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool search_tools: Too big: expected string to have <=256 characters at query"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool",
+      "arguments": {
+        "name": null
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool describe_tool: Invalid input: expected string, received null at name"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool",
+      "arguments": {
+        "name": 1
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool describe_tool: Invalid input: expected string, received number at name"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool",
+      "arguments": {
+        "name": ""
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool describe_tool: Too small: expected string to have >=1 characters at name"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool",
+      "arguments": {
+        "name": "report"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"name\":\"report\",\"description\":\"Send a progress note to the manager\",\"inputSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"properties\":{\"text\":{\"maxLength\":4000,\"type\":\"string\"}},\"required\":[\"text\"],\"type\":\"object\"},\"execution\":{\"taskSupport\":\"forbidden\"}}"
+        }
+      ]
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool",
+      "arguments": {
+        "name": "Report"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Unknown Harness tool: Report"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool",
+      "arguments": {
+        "name": "external_tool"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Unknown Harness tool: external_tool"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool",
+      "arguments": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Unknown Harness tool: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool",
+      "arguments": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool describe_tool: Too big: expected string to have <=128 characters at name"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool",
+      "arguments": {
+        "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Unknown Harness tool: 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "describe_tool",
+      "arguments": {
+        "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool describe_tool: Too big: expected string to have <=128 characters at name"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": null
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool call_tool: Invalid input: expected string, received null at arguments_json"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": 1
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool call_tool: Invalid input: expected string, received number at arguments_json"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "arguments_json must be a JSON object"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "[]"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "arguments_json must be a JSON object"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "null"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "arguments_json must be a JSON object"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "1"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "arguments_json must be a JSON object"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "\"text\""
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "arguments_json must be a JSON object"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{\"text\":\"ok\"}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "delegated"
+        }
+      ]
+    },
+    "delegated": {
+      "name": "report",
+      "arguments": {
+        "text": "ok"
+      }
+    },
+    "delegated_json": "{\"text\":\"ok\"}",
+    "delegated_numbers": []
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{\"text\":\"first\",\"text\":\"last\"}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "delegated"
+        }
+      ]
+    },
+    "delegated": {
+      "name": "report",
+      "arguments": {
+        "text": "last"
+      }
+    },
+    "delegated_json": "{\"text\":\"last\"}",
+    "delegated_numbers": []
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{\"nested\":{\"list\":[1,true,null]},\"unicode\":\"𐐀\"}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "delegated"
+        }
+      ]
+    },
+    "delegated": {
+      "name": "report",
+      "arguments": {
+        "nested": {
+          "list": [
+            1,
+            true,
+            null
+          ]
+        },
+        "unicode": "𐐀"
+      }
+    },
+    "delegated_json": "{\"nested\":{\"list\":[1,true,null]},\"unicode\":\"𐐀\"}",
+    "delegated_numbers": [
+      {
+        "path": [
+          "nested",
+          "list",
+          "0"
+        ],
+        "bits": "3ff0000000000000"
+      }
+    ]
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{\"value\":9007199254740993}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "delegated"
+        }
+      ]
+    },
+    "delegated": {
+      "name": "report",
+      "arguments": {
+        "value": 9007199254740992
+      }
+    },
+    "delegated_json": "{\"value\":9007199254740992}",
+    "delegated_numbers": [
+      {
+        "path": [
+          "value"
+        ],
+        "bits": "4340000000000000"
+      }
+    ]
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{\"value\":-9007199254740993}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "delegated"
+        }
+      ]
+    },
+    "delegated": {
+      "name": "report",
+      "arguments": {
+        "value": -9007199254740992
+      }
+    },
+    "delegated_json": "{\"value\":-9007199254740992}",
+    "delegated_numbers": [
+      {
+        "path": [
+          "value"
+        ],
+        "bits": "c340000000000000"
+      }
+    ]
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{\"value\":9223372036854775807}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "delegated"
+        }
+      ]
+    },
+    "delegated": {
+      "name": "report",
+      "arguments": {
+        "value": 9223372036854776000
+      }
+    },
+    "delegated_json": "{\"value\":9223372036854776000}",
+    "delegated_numbers": [
+      {
+        "path": [
+          "value"
+        ],
+        "bits": "43e0000000000000"
+      }
+    ]
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{\"value\":-9223372036854775809}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "delegated"
+        }
+      ]
+    },
+    "delegated": {
+      "name": "report",
+      "arguments": {
+        "value": -9223372036854776000
+      }
+    },
+    "delegated_json": "{\"value\":-9223372036854776000}",
+    "delegated_numbers": [
+      {
+        "path": [
+          "value"
+        ],
+        "bits": "c3e0000000000000"
+      }
+    ]
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{\"value\":1.25e3}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "delegated"
+        }
+      ]
+    },
+    "delegated": {
+      "name": "report",
+      "arguments": {
+        "value": 1250
+      }
+    },
+    "delegated_json": "{\"value\":1250}",
+    "delegated_numbers": [
+      {
+        "path": [
+          "value"
+        ],
+        "bits": "4093880000000000"
+      }
+    ]
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{\"value\":1e9999}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "delegated"
+        }
+      ]
+    },
+    "delegated": {
+      "name": "report",
+      "arguments": {
+        "value": null
+      }
+    },
+    "delegated_json": "{\"value\":null}",
+    "delegated_numbers": [
+      {
+        "path": [
+          "value"
+        ],
+        "bits": "7ff0000000000000"
+      }
+    ]
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{\"value\":-1e9999}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "delegated"
+        }
+      ]
+    },
+    "delegated": {
+      "name": "report",
+      "arguments": {
+        "value": null
+      }
+    },
+    "delegated_json": "{\"value\":null}",
+    "delegated_numbers": [
+      {
+        "path": [
+          "value"
+        ],
+        "bits": "fff0000000000000"
+      }
+    ]
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "report",
+        "arguments_json": "{\"value\":-0,\"nested\":[-0,1e-9999,5e-324]}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "delegated"
+        }
+      ]
+    },
+    "delegated": {
+      "name": "report",
+      "arguments": {
+        "value": 0,
+        "nested": [
+          0,
+          0,
+          5e-324
+        ]
+      }
+    },
+    "delegated_json": "{\"value\":0,\"nested\":[0,0,5e-324]}",
+    "delegated_numbers": [
+      {
+        "path": [
+          "value"
+        ],
+        "bits": "8000000000000000"
+      },
+      {
+        "path": [
+          "nested",
+          "0"
+        ],
+        "bits": "8000000000000000"
+      },
+      {
+        "path": [
+          "nested",
+          "1"
+        ],
+        "bits": "0000000000000000"
+      },
+      {
+        "path": [
+          "nested",
+          "2"
+        ],
+        "bits": "0000000000000001"
+      }
+    ]
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": null,
+        "arguments_json": "{}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool call_tool: Invalid input: expected string, received null at name"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": 1,
+        "arguments_json": "{}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool call_tool: Invalid input: expected string, received number at name"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "",
+        "arguments_json": "{}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool call_tool: Too small: expected string to have >=1 characters at name"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "Report",
+        "arguments_json": "{}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Unknown Harness tool: Report"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "external_tool",
+        "arguments_json": "{}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Unknown Harness tool: external_tool"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "arguments_json": "{}"
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool call_tool: Too big: expected string to have <=128 characters at name"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "request": {
+      "name": "call_tool",
+      "arguments": {
+        "name": 7,
+        "arguments_json": false
+      }
+    },
+    "reply": {
+      "content": [
+        {
+          "type": "text",
+          "text": "MCP error -32602: Input validation error: Invalid arguments for tool call_tool: Invalid input: expected string, received number at name\nInvalid input: expected string, received boolean at arguments_json"
+        }
+      ],
+      "isError": true
+    }
+  }
+]

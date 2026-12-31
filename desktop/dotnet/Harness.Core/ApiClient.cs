@@ -173,7 +173,7 @@ public sealed partial class ApiClient : IDisposable
     sealed record VerifyReply(User User);
     sealed record ErrorBody(string Error);
 
-    async Task<byte[]> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct)
+    HttpRequestMessage BuildRequest(HttpMethod method, string path, object? body)
     {
         ArgumentNullException.ThrowIfNull(path);
         if (path.Length == 0 || path[0] != '/' || path.StartsWith("//", StringComparison.Ordinal) || path.StartsWith("/\\", StringComparison.Ordinal))
@@ -184,11 +184,17 @@ public sealed partial class ApiClient : IDisposable
             !url.Scheme.Equals(origin.Scheme, StringComparison.OrdinalIgnoreCase) ||
             !url.IdnHost.Equals(origin.IdnHost, StringComparison.OrdinalIgnoreCase) || url.Port != origin.Port)
             throw new ArgumentException("The API path must resolve to this origin.", nameof(path));
-        using var request = new HttpRequestMessage(method, url);
+        var request = new HttpRequestMessage(method, url);
         request.Headers.TryAddWithoutValidation("Origin", Origin);
         if (body is not null)
             request.Content = new StringContent(JsonSerializer.Serialize(body, Json), Encoding.UTF8, "application/json");
 
+        return request;
+    }
+
+    async Task<byte[]> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct)
+    {
+        using var request = BuildRequest(method, path, body);
         HttpStatusCode status;
         byte[] data;
         try

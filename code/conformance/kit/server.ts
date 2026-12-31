@@ -34,6 +34,7 @@ export interface AgentSpec {
 export interface BootOpts {
   // Runs against the migrated, still unopened database before the server starts.
   seed?: (db: Database) => void;
+  migrationVersion?: number | undefined;
   target?: Target;
   agents?: AgentSpec[];
   env?: Record<string, string>;
@@ -110,10 +111,10 @@ function childEnv(home: string, opts: BootOpts): Record<string, string> {
   return env;
 }
 
-function seedHome(home: string, seed: (db: Database) => void): void {
+function seedHome(home: string, seed: (db: Database) => void, migrationVersion?: number): void {
   const db = openSeedDb(join(home, "harness.db"));
   try {
-    applyMigrations(db);
+    applyMigrations(db, migrationVersion);
     seed(db);
   } finally {
     db.close();
@@ -165,7 +166,7 @@ export async function boot(opts: BootOpts = {}): Promise<Booted> {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "harness-conf-")));
   let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
   try {
-    if (opts.seed) seedHome(home, opts.seed);
+    if (opts.seed) seedHome(home, opts.seed, opts.migrationVersion);
     proc = Bun.spawn(argv, {
       cwd,
       env: childEnv(home, opts),

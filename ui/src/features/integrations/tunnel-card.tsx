@@ -26,6 +26,7 @@ const infoSchema = z.object({
   }),
   config: z.object({ provider: providerSchema, origin: z.string().optional() }).nullable(),
   running: providerSchema.nullable(),
+  cleanupPending: providerSchema.optional(),
   commands: z.object({
     "tailscale-serve": command,
     "tailscale-funnel": command,
@@ -39,6 +40,7 @@ const startSchema = z.object({ warning: z.string(), origin: z.string().nullable(
 
 function Tunnel(props: { info: TunnelInfo; onChanged: () => Promise<void> }): JSX.Element {
   const running = (): Provider | null => props.info.running;
+  const canStop = (): boolean => running() !== null || props.info.cleanupPending !== undefined;
   const [provider, setProvider] = createSignal<Provider>(
     running() ?? props.info.config?.provider ?? "tailscale-serve",
   );
@@ -65,19 +67,25 @@ function Tunnel(props: { info: TunnelInfo; onChanged: () => Promise<void> }): JS
         body: { provider: provider(), ...(name ? { hostname: name } : {}) },
       });
       await props.onChanged();
-      const done = await api("/api/tunnel/start", startSchema, {
-        method: "POST",
-        body: startBody(provider(), ticked()),
-      });
-      setStarted({ origin: done.origin, warning: done.warning || saved.warning });
-      await props.onChanged();
+      try {
+        const done = await api("/api/tunnel/start", startSchema, {
+          method: "POST",
+          body: startBody(provider(), ticked()),
+        });
+        setStarted({ origin: done.origin, warning: done.warning || saved.warning });
+      } finally {
+        await props.onChanged();
+      }
     });
   };
   const stop = (): void => {
     void action.run(async () => {
-      await api("/api/tunnel", ignored, { method: "DELETE" });
-      setStarted(null);
-      await props.onChanged();
+      try {
+        await api("/api/tunnel", ignored, { method: "DELETE" });
+        setStarted(null);
+      } finally {
+        await props.onChanged();
+      }
     });
   };
   return (
@@ -106,10 +114,16 @@ function Tunnel(props: { info: TunnelInfo; onChanged: () => Promise<void> }): JS
       <Show
         when={running()}
         fallback={
-          <Notice tone="info" title="Stopped" standing>
-            {props.info.config
-              ? `Saved choice: ${PROVIDERS.find((p) => p.id === props.info.config?.provider)?.name ?? ""}${props.info.config.origin ? ` at ${props.info.config.origin}` : ""}.`
-              : "Nothing saved yet."}
+          <Notice
+            tone={props.info.cleanupPending ? "warning" : "info"}
+            title={props.info.cleanupPending ? "Tunnel cleanup required" : "Stopped"}
+            standing
+          >
+            {props.info.cleanupPending
+              ? "Stop the tunnel before starting it again."
+              : props.info.config
+                ? `Saved choice: ${PROVIDERS.find((p) => p.id === props.info.config?.provider)?.name ?? ""}${props.info.config.origin ? ` at ${props.info.config.origin}` : ""}.`
+                : "Nothing saved yet."}
           </Notice>
         }
       >
@@ -214,7 +228,7 @@ function Tunnel(props: { info: TunnelInfo; onChanged: () => Promise<void> }): JS
             text={`Start with ${current().name}`}
             disabled={
               action.busy() ||
-              running() !== null ||
+              canStop() ||
               !canConfirmStart(provider(), ticked()) ||
               (provider() !== "cloudflare" && hostname().trim() === "")
             }
@@ -225,14 +239,14 @@ function Tunnel(props: { info: TunnelInfo; onChanged: () => Promise<void> }): JS
           />
           <ConfirmButton
             text="Stop tunnel"
-            disabled={action.busy() || running() === null}
+            disabled={action.busy() || !canStop()}
             title="Stop remote access?"
             message="Phones and claude.ai lose the connection to this instance. Localhost keeps working."
             confirm="Stop tunnel"
             onConfirm={stop}
           />
         </div>
-        <Show when={running() === null}>
+        <Show when={!canStop()}>
           <Help small>
             Start saves your choice and starts the tunnel. Both ask for your passkey. Stop is
             available once it runs.
@@ -253,8 +267,8 @@ export function TunnelCard(): JSX.Element {
         <Show when={info.data()}>
           {(d) => (
             <StatusBadge
-              tone={d().running ? "info" : "neutral"}
-              value={d().running ? "running" : "stopped"}
+              tone={d().cleanupPending ? "warning" : d().running ? "info" : "neutral"}
+              value={d().cleanupPending ? "cleanup required" : d().running ? "running" : "stopped"}
             />
           )}
         </Show>

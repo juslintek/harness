@@ -233,9 +233,11 @@ function settle(db: Database, head: HireHead, input: DecideInput, now: number): 
     )
     .run(status, input.decidedBy, input.reason, now, head.id).changes;
   if (flipped === 0) throw new DomainError("already decided");
-  const chosen = candidatesOf(db, head.id).find((c) => c.id === input.candidateId);
-  for (const c of candidatesOf(db, head.id)) {
-    if (c.status !== "failed") setCandidateStatus(db, c.id, c === chosen ? "hired" : "rejected");
+  const candidates = candidatesOf(db, head.id);
+  const chosen = candidates.find((c) => c.id === input.candidateId);
+  for (const c of candidates) {
+    if (c.status !== "failed")
+      setCandidateStatus(db, c.id, c.id === chosen?.id ? "hired" : "rejected");
   }
   if (!chosen) return null;
   const memberId = createHired(db, head, chosen.profileId);
@@ -276,8 +278,8 @@ export function decide(db: Database, deps: HiringDeps, input: DecideInput): Deci
   const head = getHead(db, input.requestId);
   if (!head) return { ok: false, reason: "unknown request" };
   if (!mayDecide(db, head, input.decidedBy)) return { ok: false, reason: "not allowed to decide" };
-  const chosen = input.candidateId ? getCandidate(db, input.candidateId) : null;
-  if (input.candidateId && (chosen?.requestId !== head.id || chosen.status === "failed")) {
+  const chosen = input.candidateId === null ? null : getCandidate(db, input.candidateId);
+  if (input.candidateId !== null && (chosen?.requestId !== head.id || chosen.status === "failed")) {
     return { ok: false, reason: "unknown candidate" };
   }
   if (head.status !== "deciding") {

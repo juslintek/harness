@@ -82,6 +82,11 @@ public struct ChatRootView: View {
             initChatStore()
             Task { await refreshData() }
         }
+        .onChange(of: chatStore?.activeChannel?.id) { previous, current in
+            if current == nil, selectedChannel?.id == previous {
+                selectedChannel = nil
+            }
+        }
         .task(id: store.pendingDeepLink) {
             if let url = store.pendingDeepLink, let cs = chatStore {
                 let handled = await cs.handleDeepLink(url: url, orgSlug: currentOrgSlug)

@@ -1,3 +1,4 @@
+import { HARNESS_DISCOVERY_INSTRUCTIONS } from "../../../shared/harness-tools";
 import type { Rec } from "./acp-rpc";
 import { abortion, type Clock, Connection, idleClock, rec, terminate, within } from "./acp-rpc";
 import { pickOption, UpdateSink, usageRecords } from "./acp-updates";
@@ -96,10 +97,13 @@ async function converse(
   for (const option of options) {
     await conn.request("session/set_config_option", { sessionId, ...option });
   }
+  const progressive =
+    ctx.mcp && URL.parse(ctx.mcp.url)?.searchParams.get("discovery") === "progressive";
+  const text = progressive ? `${HARNESS_DISCOVERY_INSTRUCTIONS}\n\n${ctx.prompt}` : ctx.prompt;
   const response = rec(
     await conn.request("session/prompt", {
       sessionId,
-      prompt: [{ type: "text", text: ctx.prompt }],
+      prompt: [{ type: "text", text }],
     }),
   );
   sink.flush();

@@ -7,8 +7,10 @@ import {
   listGrantOrgIds,
   listMembers,
   type MemberRow,
+  memberForUser,
   onOrgCreated,
   projectAccess,
+  projectMember,
 } from "../orgs/api";
 import { parseMessage } from "./parse";
 import {
@@ -92,13 +94,25 @@ function ids(db: Database, table: string, orgId?: string): string[] {
 export function wireChat(db: Database): void {
   for (const id of ids(db, "orgs")) ensureOrgChannel(db, id);
   for (const id of ids(db, "teams")) ensureTeamChannel(db, id);
-  for (const id of ids(db, "projects")) ensureProjectChannel(db, id);
+  for (const { id } of db
+    .query<{ id: string }, []>("SELECT id FROM projects WHERE home_instance IS NULL")
+    .all())
+    ensureProjectChannel(db, id);
   onOrgCreated((eventDb, org) => {
     ensureOrgChannel(eventDb, org.id);
     for (const id of ids(eventDb, "teams", org.id)) {
       ensureTeamChannel(eventDb, id);
     }
   });
+}
+
+export function channelMember(
+  db: Database,
+  userId: string,
+  channel: ChannelView,
+): MemberRow | null {
+  if (channel.projectId) return projectMember(db, userId, channel.projectId)?.member ?? null;
+  return memberForUser(db, channel.orgId, userId);
 }
 
 export function channelAccess(
@@ -191,13 +205,17 @@ export interface PostInput {
   threadRootId?: string;
 }
 
-function checkThreadRoot(db: Database, channelId: string, rootId: string, readerId: string): void {
-  const root = getMessage(db, rootId, readerId);
-  if (!root || root.channelId !== channelId) throw new ChatError("invalid", "bad thread root");
-  if (root.threadRootId !== null) throw new ChatError("invalid", "cannot reply to a reply");
+export function postMessage(db: Database, input: PostInput): MessageView {
+  const event = postMessageWithEvent(db, input);
+  emitMessagePosted(event);
+  return event.message;
 }
 
-export function postMessage(db: Database, input: PostInput): MessageView {
+export function emitMessagePosted(event: ChatEvent): void {
+  notifyChatListeners(event, listeners);
+}
+
+export function postMessageWithEvent(db: Database, input: PostInput): ChatEvent {
   if (!messageBodySchema.safeParse(input.body).success) {
     throw new ChatError("invalid", "body must be 1 to 8000 characters");
   }
@@ -206,9 +224,29 @@ export function postMessage(db: Database, input: PostInput): MessageView {
   if (channelAccess(db, input.authorId, channel.id) !== "write") {
     throw new ChatError("forbidden", "no write access");
   }
-  if (input.threadRootId !== undefined)
-    checkThreadRoot(db, channel.id, input.threadRootId, input.authorId);
-  const parsed = parseMessage(input.body);
+  if (input.threadRootId !== undefined) {
+    const root = getMessage(db, input.threadRootId, input.authorId);
+    if (!root || root.channelId !== channel.id) throw new ChatError("invalid", "bad thread root");
+    if (root.threadRootId !== null) throw new ChatError("invalid", "cannot reply to a reply");
+  }
+  const { mentions, taskIds } = messageReferences(db, channel, input.body);
+  const message = insertMessage(db, {
+    channelId: channel.id,
+    authorId: input.authorId,
+    body: input.body,
+    threadRootId: input.threadRootId ?? null,
+    mentions,
+    taskIds,
+  });
+  return { message, mentions, channel };
+}
+
+export function messageReferences(
+  db: Database,
+  channel: ChannelView,
+  body: string,
+): { mentions: string[]; taskIds: string[] } {
+  const parsed = parseMessage(body);
   const mentions = parsed.handles.flatMap((handle) => {
     // A project channel is open to grantee-org members, so the same handle can match two people.
     const open = findMembersByHandle(db, handle).filter(
@@ -216,20 +254,11 @@ export function postMessage(db: Database, input: PostInput): MessageView {
     );
     return open.length === 1 && open[0] ? [open[0].id] : [];
   });
-  const message = insertMessage(db, {
-    channelId: channel.id,
-    authorId: input.authorId,
-    body: input.body,
-    threadRootId: input.threadRootId ?? null,
-    mentions,
-    taskIds: resolveTaskIds(db, channel, parsed.taskNumbers),
-  });
-  notify({ message, mentions, channel });
-  return message;
+  return { mentions, taskIds: resolveTaskIds(db, channel, parsed.taskNumbers) };
 }
 
-function notify(event: ChatEvent): void {
-  for (const fn of listeners) {
+export function notifyChatListeners<T>(event: T, subscribers: Set<(event: T) => void>): void {
+  for (const fn of subscribers) {
     try {
       fn(event);
     } catch (err) {
@@ -249,7 +278,7 @@ export function postSystemMessage(db: Database, orgId: string, body: string): Me
     mentions: [],
     taskIds: [],
   });
-  notify({ message, mentions: [], channel });
+  notifyChatListeners({ message, mentions: [], channel }, listeners);
   return message;
 }
 

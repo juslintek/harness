@@ -32,16 +32,25 @@ export function submitCard(db: Database, profileId: string, raw: unknown): CardR
 export function ensureProfile(db: Database, memberId: string): ProfileView {
   const agent = agentOf(db, memberId);
   if (!agent) throw new DomainError("not an agent member");
-  const existing = agent.profileId ? getProfile(db, agent.profileId) : null;
+  const existing = profileOfMember(db, memberId);
   if (existing) return existing;
-  const profile = createProfile(db, agent.orgId, {
-    runtime: agent.agentId,
-    model: agent.model,
-    persona: "",
-    skills: [],
-    scope: { readOnly: false },
-    fallbacks: [],
-  });
-  attachProfile(db, memberId, profile.id);
-  return profile;
+  return db
+    .transaction(() => {
+      const agent = agentOf(db, memberId);
+      if (!agent) throw new DomainError("not an agent member");
+      const existing = profileOfMember(db, memberId);
+      if (existing) return existing;
+      if (agent.profileId !== null) throw new DomainError("no profile");
+      const profile = createProfile(db, agent.orgId, {
+        runtime: agent.agentId,
+        model: agent.model,
+        persona: "",
+        skills: [],
+        scope: { readOnly: false },
+        fallbacks: [],
+      });
+      attachProfile(db, memberId, profile.id);
+      return profile;
+    })
+    .immediate();
 }

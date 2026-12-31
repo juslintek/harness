@@ -1,15 +1,11 @@
-//! The guard routes: `GET /api/approvals` and `POST /api/approvals/:id` of guard/routes.ts, and
-//! `POST /api/guard/hook` of http.ts. `GET /api/approvals/:id` (the deep link) belongs to phase 5.
-//!
-//! The approvals are not behind the instance-admin gate: an org owner or admin may decide the runs
-//! of its own members. The session gate has run; `requireOrgAdmin` is the first thing each handler
-//! does, as the `app.use("*")` of TS is.
+//! The approvals and guard hook HTTP routes.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const app_mod = @import("../app.zig");
 const middleware = @import("../auth/middleware.zig");
 const headers = @import("../http/headers.zig");
 const ids = @import("../ids.zig");
+const json = @import("../json.zig");
 const logs = @import("../logs/api.zig");
 const policy = @import("../http/policy.zig");
 const routes = @import("../http/routes.zig");
@@ -118,6 +114,25 @@ pub fn list(call: *routes.Call) anyerror!void {
     try headers.sendJson(call.res, views);
 }
 
+const DetailArgs = struct { arena: Allocator, actor: policy.Actor, id: []const u8 };
+
+fn detailLocked(args: DetailArgs, state: *State) !?approvals.View {
+    const db = try dbOf(state);
+    const row = try approvals.get(db, args.arena, args.id) orelse return null;
+    if (!try mayDecide(db, args.arena, args.actor, row.run_id)) return null;
+    return try approvals.view(args.arena, row);
+}
+
+pub fn detail(call: *routes.Call) anyerror!void {
+    const actor = call.actor orelse return error.Unauthorized;
+    const raw_id = call.req.param("id") orelse return headers.sendError(call.res, 404, "unknown approval");
+    const arena = call.res.arena;
+    const id = try middleware.percentDecode(arena, raw_id);
+    const view = try call.services.app.withLock(DetailArgs{ .arena = arena, .actor = actor, .id = id }, detailLocked) orelse
+        return headers.sendError(call.res, 404, "unknown approval");
+    try headers.sendJson(call.res, view);
+}
+
 // ---- POST /api/approvals/:id ----
 
 /// A string field of a parsed body, or null when the body is no object or the field is missing or
@@ -205,7 +220,7 @@ const HookBody = struct {
     runId: []const u8,
     /// `allow`, `ask` or `deny`.
     verdict: []const u8,
-    rule: []const u8,
+    rule: ?[]const u8,
     command: []const u8,
 };
 const max_rule_chars = 200;
@@ -223,10 +238,16 @@ fn bearer(header: ?[]const u8) ?[]const u8 {
 }
 
 fn hookBody(parsed: std.json.Value) ?HookBody {
+    if (parsed != .object) return null;
+    const rule = parsed.object.get("rule") orelse return null;
     return .{
         .runId = textField(parsed, "runId") orelse return null,
         .verdict = textField(parsed, "verdict") orelse return null,
-        .rule = textField(parsed, "rule") orelse return null,
+        .rule = switch (rule) {
+            .null => null,
+            .string => |text| text,
+            else => return null,
+        },
         .command = textField(parsed, "command") orelse return null,
     };
 }
@@ -237,7 +258,7 @@ fn verdictOf(text: []const u8) ?types.GuardVerdict {
 
 fn validHook(body: HookBody) bool {
     if (body.runId.len == 0 or verdictOf(body.verdict) == null) return false;
-    const rule = std.unicode.utf8CountCodepoints(body.rule) catch return false;
+    const rule = std.unicode.utf8CountCodepoints(body.rule orelse "") catch return false;
     const command = std.unicode.utf8CountCodepoints(body.command) catch return false;
     return rule <= max_rule_chars and command <= max_command_chars;
 }
@@ -264,13 +285,21 @@ pub fn hook(call: *routes.Call) anyerror!void {
     const res = call.res;
     const token = bearer(call.req.header("authorization")) orelse return headers.sendError(res, 401, "unauthorized");
     const identity = try tokens.verify(app, res.arena, token) orelse return headers.sendError(res, 401, "unauthorized");
-    if (!identity.hasScope("guard_hook")) return headers.sendError(res, 403, "forbidden");
-    const parsed = headers.parseBody(std.json.Value, call.req) catch return headers.sendError(res, 400, "invalid body");
-    const body = hookBody(parsed) orelse return headers.sendError(res, 400, "invalid body");
-    if (!validHook(body)) return headers.sendError(res, 400, "invalid body");
-    if (!std.mem.eql(u8, body.runId, identity.run_id)) return headers.sendError(res, 403, "forbidden");
-    try app.withLock(AppendArgs{ .io = app.io, .gpa = app.gpa, .body = body }, appendLocked);
+    hookPost(app, res.arena, identity, call.req.body() orelse "") catch |err| switch (err) {
+        error.InvalidBody => return headers.sendError(res, 400, "invalid body"),
+        error.Forbidden => return headers.sendError(res, 403, "forbidden"),
+        else => return err,
+    };
     try headers.sendJson(res, .{ .ok = true });
+}
+
+pub fn hookPost(app: *app_mod.App, arena: Allocator, identity: tokens.Identity, raw: []const u8) !void {
+    if (!identity.hasScope("guard_hook")) return error.Forbidden;
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, json.parse_options) catch return error.InvalidBody;
+    const body = hookBody(parsed) orelse return error.InvalidBody;
+    if (!validHook(body)) return error.InvalidBody;
+    if (!std.mem.eql(u8, body.runId, identity.run_id)) return error.Forbidden;
+    try app.withLock(AppendArgs{ .io = app.io, .gpa = app.gpa, .body = body }, appendLocked);
 }
 
 test {

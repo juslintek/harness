@@ -13,6 +13,7 @@ import {
 } from "./lessons";
 import { decideLesson } from "./lessons-decide";
 import { finishAcceptedLessons } from "./lessons-recover";
+import { hasReservedNote } from "./note-reservations";
 import type { Located, Viewer } from "./paths";
 import { reconcile } from "./reconcile";
 import { saveNote, setRemoteNoteWriter } from "./remote";
@@ -45,6 +46,7 @@ export {
   deleteNote,
   drainCommits,
   getIndexedByDisk,
+  hasReservedNote,
   listLessons,
   logRead,
   MemoryError,

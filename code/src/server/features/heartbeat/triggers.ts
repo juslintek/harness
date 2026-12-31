@@ -56,10 +56,16 @@ export function overCap(db: Database, memberId: string): boolean {
   return startedRunsSince(db, memberId, Date.now() - HOUR_MS) >= capOf(db, memberId);
 }
 
-function store(db: Database, member: MemberRow, input: WakeInput): string {
+function store(
+  db: Database,
+  member: MemberRow,
+  input: WakeInput,
+  afterCommit?: Array<() => void>,
+): string {
   const now = Date.now();
   if (overCap(db, member.id)) {
-    logCap(db, member, now);
+    if (afterCommit) afterCommit.push(() => logCap(db, member, now));
+    else logCap(db, member, now);
     const detail = { ...(input.detail as object | undefined), cap: "hourly" };
     return insertWake(db, { ...input, detail, status: "skipped" });
   }
@@ -97,11 +103,15 @@ export function staleAssignment(
 }
 
 // Agents only, never for their own doing, never while paused and never where they cannot work.
-export function recordWake(db: Database, input: WakeInput): string | null {
+export function recordWake(
+  db: Database,
+  input: WakeInput,
+  afterCommit?: Array<() => void>,
+): string | null {
   const member = getMember(db, input.memberId);
   if (member?.kind !== "agent" || member.paused) return null;
   if (input.causedBy === member.id || !mayWork(db, member.id, input)) return null;
-  return store(db, member, input);
+  return store(db, member, input, afterCommit);
 }
 
 export class ViewerError extends Error {

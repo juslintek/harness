@@ -3,6 +3,7 @@
 //! and the rate limiter of the chain; the account ones get an actor from the session gate.
 //! `me` and `logout` are in middleware.zig.
 const std = @import("std");
+const builtin = @import("builtin");
 const httpz = @import("httpz");
 const app_mod = @import("../app.zig");
 const headers = @import("../http/headers.zig");
@@ -18,135 +19,146 @@ const App = app_mod.App;
 const Call = http_routes.Call;
 const Allocator = std.mem.Allocator;
 
-// ---- seams other slices fill in ----
+pub const EmailDelivery = struct {
+    ctx: *anyopaque,
+    send_fn: *const fn (*anyopaque, std.Io, []const u8, []const u8) void,
+};
 
-/// What happens to an email code for a user that exists. The default is the stdout line of
-/// http.ts. The route answers first and a short-lived thread calls the sink, as TS queues the
-/// delivery, so a slow or blocked sink neither delays the reply (which would show whether the
-/// address is known) nor holds an HTTP worker.
-pub const EmailSink = *const fn (io: std.Io, email: []const u8, code: []const u8) void;
-pub var email_sink: EmailSink = printEmailCode;
-
-fn printEmailCode(io: std.Io, email: []const u8, code: []const u8) void {
-    var buf: [512]u8 = undefined;
-    const line = std.fmt.bufPrint(&buf, "email code for {s}: {s}\n", .{ email, code }) catch return;
-    std.Io.File.stdout().writeStreamingAll(io, line) catch |err| std.log.warn("email code line not written: {t}", .{err});
-}
-
-/// Email codes wait here for a small fixed set of worker threads. Nothing is allocated per code, so
-/// a sink that never returns costs a slot, not memory, and a flood cannot grow the thread count.
 const delivery_workers = 2;
 const delivery_capacity = 64;
 
 const Job = struct {
-    email: [254]u8,
+    email: [body.email_max]u8,
     email_len: u8,
     code: [6]u8,
 };
 
-const Deliveries = struct {
+pub const EmailQueue = struct {
+    delivery: EmailDelivery,
     mutex: std.Io.Mutex = .init,
-    /// Signalled on every enqueue and when the workers are told to stop; idle workers sleep on it.
     wake: std.Io.Condition = .init,
     jobs: [delivery_capacity]Job = undefined,
     head: usize = 0,
     len: usize = 0,
-    busy: usize = 0,
+    workers: std.Io.Group = .init,
     alive: usize = 0,
-    started: bool = false,
+    busy: usize = 0,
     stopping: bool = false,
+    reported_full: bool = false,
+
+    pub fn init(delivery: EmailDelivery) EmailQueue {
+        return .{ .delivery = delivery };
+    }
+
+    fn requestCode(queue: *EmailQueue, app: *App, arena: Allocator, email: []const u8, now: i64) !bool {
+        const io = app.io;
+        queue.mutex.lockUncancelable(io);
+        defer queue.mutex.unlock(io);
+        if (queue.stopping) return true;
+        if (queue.len == delivery_capacity) {
+            if (!queue.reported_full) std.log.warn("email delivery queue full", .{});
+            queue.reported_full = true;
+            return codes.emailCodeAllowed(app, email, now);
+        }
+        queue.reported_full = false;
+        if (queue.alive == 0) {
+            for (0..delivery_workers) |_| {
+                queue.workers.concurrent(io, work, .{ queue, io }) catch |err| {
+                    std.log.warn("email delivery worker could not start: {t}", .{err});
+                    break;
+                };
+                queue.alive += 1;
+            }
+            if (queue.alive == 0) return codes.emailCodeAllowed(app, email, now);
+        }
+        const request = try codes.requestEmailCode(app, arena, email, now);
+        if (!request.deliver) return request.allowed;
+        const job = &queue.jobs[(queue.head + queue.len) % delivery_capacity];
+        @memcpy(job.email[0..email.len], email);
+        job.email_len = @intCast(email.len);
+        job.code = request.code;
+        queue.len += 1;
+        queue.wake.signal(io);
+        return true;
+    }
+
+    fn work(queue: *EmailQueue, io: std.Io) void {
+        queue.mutex.lockUncancelable(io);
+        defer queue.mutex.unlock(io);
+        while (true) {
+            while (queue.len == 0 and !queue.stopping) {
+                queue.wake.waitUncancelable(io, &queue.mutex);
+                if (builtin.is_test and queue == &test_deliveries) _ = delivery_wakeups.fetchAdd(1, .monotonic);
+            }
+            if (queue.len == 0) {
+                queue.alive -= 1;
+                return;
+            }
+            const job = queue.jobs[queue.head];
+            queue.head = (queue.head + 1) % delivery_capacity;
+            queue.len -= 1;
+            queue.busy += 1;
+            queue.mutex.unlock(io);
+            queue.delivery.send_fn(queue.delivery.ctx, io, job.email[0..job.email_len], &job.code);
+            queue.mutex.lockUncancelable(io);
+            queue.busy -= 1;
+        }
+    }
+
+    pub fn shutdown(queue: *EmailQueue, io: std.Io) void {
+        queue.mutex.lockUncancelable(io);
+        queue.stopping = true;
+        queue.len = 0;
+        queue.wake.broadcast(io);
+        queue.mutex.unlock(io);
+        queue.workers.cancel(io);
+    }
 };
 
-var deliveries: Deliveries = .{};
-
-/// How often a worker came out of its wait; the tests read it to see that idle workers sleep.
+pub const EmailSink = *const fn (std.Io, []const u8, []const u8) void;
+pub var email_sink: EmailSink = ignoreTestEmail;
 pub var delivery_wakeups: std.atomic.Value(usize) = .init(0);
+var test_ctx: u8 = 0;
+var test_deliveries: EmailQueue = .init(.{ .ctx = &test_ctx, .send_fn = sendTestEmail });
 
-fn deliveryWorker(io: std.Io) void {
-    while (true) {
-        deliveries.mutex.lockUncancelable(io);
-        while (deliveries.len == 0 and !deliveries.stopping) {
-            deliveries.wake.waitUncancelable(io, &deliveries.mutex);
-            _ = delivery_wakeups.fetchAdd(1, .monotonic);
-        }
-        if (deliveries.len == 0) {
-            deliveries.alive -= 1;
-            deliveries.mutex.unlock(io);
-            return;
-        }
-        const job = deliveries.jobs[deliveries.head];
-        deliveries.head = (deliveries.head + 1) % delivery_capacity;
-        deliveries.len -= 1;
-        deliveries.busy += 1;
-        deliveries.mutex.unlock(io);
-        email_sink(io, job.email[0..job.email_len], &job.code);
-        deliveries.mutex.lockUncancelable(io);
-        deliveries.busy -= 1;
-        deliveries.mutex.unlock(io);
-    }
+fn ignoreTestEmail(_: std.Io, _: []const u8, _: []const u8) void {}
+
+fn sendTestEmail(_: *anyopaque, io: std.Io, email: []const u8, code: []const u8) void {
+    email_sink(io, email, code);
 }
 
-/// Queues the code for the sink. A full queue or a failed thread start drops it with a log line;
-/// the reply the caller already sent is the same either way.
-fn deliverAsync(app: *App, email: []const u8, code: [6]u8) void {
-    const io = app.io;
-    if (email.len > 254) return;
-    var job: Job = .{ .email = undefined, .email_len = @intCast(email.len), .code = code };
-    @memcpy(job.email[0..email.len], email);
-    deliveries.mutex.lockUncancelable(io);
-    defer deliveries.mutex.unlock(io);
-    if (deliveries.len == delivery_capacity) return std.log.warn("email code dropped: delivery queue is full", .{});
-    if (!deliveries.started) {
-        deliveries.stopping = false;
-        for (0..delivery_workers) |_| {
-            const thread = std.Thread.spawn(.{}, deliveryWorker, .{io}) catch |err| {
-                std.log.err("email delivery worker not started: {t}", .{err});
-                break;
-            };
-            thread.detach();
-            deliveries.alive += 1;
-        }
-        deliveries.started = deliveries.alive > 0;
-        if (!deliveries.started) return std.log.warn("email code dropped: no delivery worker", .{});
-    }
-    deliveries.jobs[(deliveries.head + deliveries.len) % delivery_capacity] = job;
-    deliveries.len += 1;
-    deliveries.wake.signal(io);
-}
-
-/// How many delivery threads exist right now.
 pub fn deliveryThreads(io: std.Io) usize {
-    deliveries.mutex.lockUncancelable(io);
-    defer deliveries.mutex.unlock(io);
-    return deliveries.alive;
+    test_deliveries.mutex.lockUncancelable(io);
+    defer test_deliveries.mutex.unlock(io);
+    return test_deliveries.alive;
 }
 
 fn deliveriesIdle(io: std.Io) bool {
-    deliveries.mutex.lockUncancelable(io);
-    defer deliveries.mutex.unlock(io);
-    return deliveries.len == 0 and deliveries.busy == 0;
+    test_deliveries.mutex.lockUncancelable(io);
+    defer test_deliveries.mutex.unlock(io);
+    return test_deliveries.len == 0 and test_deliveries.busy == 0;
 }
 
-/// Lets queued codes go out, then stops the workers, waiting at most `deadline_ms` in all. A sink
-/// that is stuck is abandoned: its worker is detached, owns no heap, and ends when the sink does.
 pub fn drainDeliveriesWithin(io: std.Io, deadline_ms: i64) void {
     const end = std.Io.Clock.awake.now(io).toMilliseconds() + deadline_ms;
     while (!deliveriesIdle(io) and std.Io.Clock.awake.now(io).toMilliseconds() < end) io.sleep(.fromMilliseconds(5), .awake) catch return;
-    deliveries.mutex.lockUncancelable(io);
-    deliveries.stopping = true;
-    deliveries.wake.broadcast(io);
-    deliveries.mutex.unlock(io);
-    while (std.Io.Clock.awake.now(io).toMilliseconds() < end) {
-        deliveries.mutex.lockUncancelable(io);
-        const alive = deliveries.alive;
-        if (alive == 0) deliveries.started = false;
-        deliveries.mutex.unlock(io);
-        if (alive == 0) return;
+    test_deliveries.mutex.lockUncancelable(io);
+    test_deliveries.stopping = true;
+    test_deliveries.wake.broadcast(io);
+    test_deliveries.mutex.unlock(io);
+    while (true) {
+        if (deliveryThreads(io) == 0) {
+            test_deliveries.workers.await(io) catch {};
+            test_deliveries.mutex.lockUncancelable(io);
+            test_deliveries.stopping = false;
+            test_deliveries.mutex.unlock(io);
+            return;
+        }
+        if (std.Io.Clock.awake.now(io).toMilliseconds() >= end) return;
         io.sleep(.fromMilliseconds(5), .awake) catch return;
     }
 }
 
-/// `harness serve` and the tests wait for a short while; see `drainDeliveriesWithin`.
 pub fn drainDeliveries(io: std.Io) void {
     drainDeliveriesWithin(io, 5000);
 }
@@ -304,10 +316,15 @@ pub fn loginVerify(call: *Call) anyerror!void {
 pub fn emailRequest(call: *Call) anyerror!void {
     const parsed = try body.emailOnly(call.req);
     const app = call.services.app;
-    const request = try codes.requestEmailCode(app, call.res.arena, parsed.email, nowOf(call));
-    if (!request.allowed) return headers.sendError(call.res, 429, "too many attempts");
+    const arena = call.res.arena;
+    const now = nowOf(call);
+    const queue: ?*EmailQueue = if (call.services.email_delivery) |delivery| delivery else if (builtin.is_test) &test_deliveries else null;
+    const allowed = if (queue) |delivery|
+        try delivery.requestCode(app, arena, parsed.email, now)
+    else
+        (try codes.requestEmailCode(app, arena, parsed.email, now)).allowed;
+    if (!allowed) return headers.sendError(call.res, 429, "too many attempts");
     sendRaw(call, ok_body);
-    if (request.deliver) deliverAsync(app, parsed.email, request.code);
 }
 
 /// `POST /api/auth/email/verify`. The session is stored in the transaction that spends the code.
@@ -506,6 +523,7 @@ pub fn sessionDelete(call: *Call) anyerror!void {
     const id = try param(call, "id") orelse return headers.sendError(call.res, 404, "unknown session");
     if (!std.mem.eql(u8, id, actor.session_id) and !try middleware.requireStepUp(call.res, actor, nowOf(call))) return;
     if (try sessions.revoke(call.services.app, actor.user_id, id, nowOf(call))) {
+        if (call.services.hub) |hub| _ = hub.registry.closeSession(id);
         sendRaw(call, ok_body);
     } else {
         try headers.sendError(call.res, 404, "unknown session");

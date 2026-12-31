@@ -3,23 +3,18 @@ import { type Context, Hono } from "hono";
 import {
   type ChannelView,
   dmBody,
+  editMessageBody,
   groupBody,
   messagesQuery,
   postMessageBody,
 } from "../../../shared/chat";
 import { defined, forbidden, notFound, parseBody, parseQuery, routeError } from "../../route-kit";
 import type { AuthEnv } from "../auth/api";
-import {
-  getOrg,
-  getOrgBySlug,
-  type MemberRow,
-  memberForUser,
-  projectMember,
-  roleAtLeast,
-} from "../orgs/api";
+import { getOrg, getOrgBySlug, type MemberRow, memberForUser, roleAtLeast } from "../orgs/api";
 import {
   ChatError,
   channelAccess,
+  channelMember,
   channelMembers,
   createGroup,
   getChannel,
@@ -29,6 +24,7 @@ import {
   openDm,
   postMessage,
 } from "./api";
+import { editMessage } from "./edit";
 
 const CHAT_STATUS = { not_found: 404, forbidden: 403, invalid: 400 } as const;
 
@@ -40,12 +36,6 @@ function chatError(err: Error, c: Context): Response {
 function orgMember(db: Database, c: Context<AuthEnv>): MemberRow | null {
   const org = getOrgBySlug(db, c.req.param("org") ?? "");
   return org ? memberForUser(db, org.id, c.get("actor").userId) : null;
-}
-
-// Project channels are open to grantee orgs, so the acting member is whichever one has project access.
-function channelMember(db: Database, userId: string, channel: ChannelView): MemberRow | null {
-  if (channel.projectId) return projectMember(db, userId, channel.projectId)?.member ?? null;
-  return memberForUser(db, channel.orgId, userId);
 }
 
 // channelAccess decides everything: none is a 404 so channel ids do not leak, read-only gets 403 on writes.
@@ -82,6 +72,24 @@ function orgChatRoutes(db: Database, app: Hono<AuthEnv>): void {
     const body = await parseBody(c, dmBody);
     if (body instanceof Response) return body;
     return c.json(openDm(db, member.id, body.memberId));
+  });
+}
+
+function messageEditRoute(db: Database, app: Hono<AuthEnv>): void {
+  app.patch("/channels/:id/messages/:messageId", async (c) => {
+    const found = channelScope(db, c, "read");
+    if (found instanceof Response) return found;
+    const body = await parseBody(c, editMessageBody);
+    if (body instanceof Response) return body;
+    const message = editMessage(db, {
+      channelId: found.channel.id,
+      messageId: c.req.param("messageId"),
+      userId: c.get("actor").userId,
+      body: body.body,
+    });
+    if (message === "not_found") return notFound(c);
+    if (message === "forbidden") return forbidden(c);
+    return c.json(message);
   });
 }
 
@@ -142,5 +150,6 @@ export function chatRoutes(db: Database): Hono<AuthEnv> {
   app.onError(chatError);
   orgChatRoutes(db, app);
   messageRoutes(db, app);
+  messageEditRoute(db, app);
   return app;
 }

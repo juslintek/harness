@@ -9,8 +9,8 @@ import {
   createCheckoutOwner,
   getCheckoutOwner,
   getCheckoutOwnerForRun,
-  markCheckoutReady,
 } from "./checkout-owners-repo";
+import { markCheckoutReady } from "./checkout-publication-repo";
 
 const ownerA = "018e1234-5678-7abc-8def-0123456789ab";
 const ownerB = "018e1234-5678-7abc-8def-0123456789ac";

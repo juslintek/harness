@@ -52,7 +52,7 @@ fn storeChallenge(db: sqlite.Db, a: StoreArgs) Error![ids.uuid_len]u8 {
     return id;
 }
 
-const ConsumeArgs = struct { alloc: Allocator, id: []const u8, purpose: Purpose, user_id: ?[]const u8, now: i64 };
+const ConsumeArgs = struct { alloc: Allocator, io: std.Io, id: []const u8, purpose: Purpose, user_id: ?[]const u8, now: ?i64 };
 
 /// The row is deleted before it is checked, so a challenge is spent even by a failed attempt, and
 /// two requests for one id cannot both win.
@@ -60,12 +60,13 @@ fn consumeChallenge(db: sqlite.Db, a: ConsumeArgs) Error!?[]const u8 {
     const stmt = try codes.prepared(db, "DELETE FROM challenges WHERE id = ? RETURNING challenge, purpose, user_id, expires_at", &.{.{ .text = a.id }});
     defer stmt.finalize();
     if (!try stmt.step()) return null;
+    const now = a.now orelse ids.nowMs(a.io);
     const challenge = try stmt.textAlloc(a.alloc, 0) orelse return error.CorruptRow;
     const purpose = try stmt.text(1) orelse return error.CorruptRow;
     const bound = try stmt.text(2);
     const expires_at = stmt.int(3);
     // The text slices die with the next step, so the verdict is taken before the cursor is drained.
-    const valid = expires_at >= a.now and std.mem.eql(u8, purpose, @tagName(a.purpose)) and sameUser(bound, a.user_id);
+    const valid = expires_at >= now and std.mem.eql(u8, purpose, @tagName(a.purpose)) and sameUser(bound, a.user_id);
     while (try stmt.step()) {}
     return if (valid) challenge else null;
 }
@@ -75,8 +76,8 @@ fn sameUser(stored: ?[]const u8, expected: ?[]const u8) bool {
     return std.mem.eql(u8, stored.?, expected.?);
 }
 
-fn consume(app: *App, alloc: Allocator, id: []const u8, purpose: Purpose, user_id: ?[]const u8, now: i64) Error!?[]const u8 {
-    return codes.run(app, ConsumeArgs{ .alloc = alloc, .id = id, .purpose = purpose, .user_id = user_id, .now = now }, consumeChallenge);
+fn consume(app: *App, alloc: Allocator, id: []const u8, purpose: Purpose, user_id: ?[]const u8, now: ?i64) Error!?[]const u8 {
+    return codes.run(app, ConsumeArgs{ .alloc = alloc, .io = app.io, .id = id, .purpose = purpose, .user_id = user_id, .now = now }, consumeChallenge);
 }
 
 // ---- options ----
@@ -317,7 +318,7 @@ fn verifyAssertion(
     purpose: Purpose,
     expected_user: ?[]const u8,
     response: webauthn.Credential,
-    now: i64,
+    now: ?i64,
 ) !Outcome([]const u8) {
     const challenge = try consume(app, alloc, challenge_id, purpose, expected_user, now) orelse return .{ .failed = expired_reason };
     const credential_id = response.id orelse return .{ .failed = "unknown credential" };
@@ -333,7 +334,7 @@ fn verifyAssertion(
         .credential_counter = stored.counter,
     }) catch |err| return .{ .failed = try reasonOf(err) };
     if (builtin.is_test) if (between_verify_and_store) |hook| hook();
-    const moved = try codes.run(app, TouchArgs{ .id = credential_id, .counter = verified.new_counter, .read_counter = stored.counter, .now = now }, touchPasskey);
+    const moved = try codes.run(app, TouchArgs{ .id = credential_id, .counter = verified.new_counter, .read_counter = stored.counter, .now = now orelse ids.nowMs(app.io) }, touchPasskey);
     if (!moved) return .{ .failed = webauthn.message(error.CounterNotIncreased) };
     return .{ .ok = stored.user_id };
 }
@@ -353,9 +354,16 @@ fn stampStepUp(db: sqlite.Db, a: StepUpArgs) Error!bool {
     ) == 1;
 }
 
+pub fn verifyStepUpAssertion(app: *App, alloc: Allocator, rp: Rp, user_id: []const u8, challenge_id: []const u8, response: webauthn.Credential, now: ?i64) !Outcome(void) {
+    return switch (try verifyAssertion(app, alloc, rp, challenge_id, .step_up, user_id, response, now)) {
+        .failed => |reason| .{ .failed = reason },
+        .ok => .{ .ok = {} },
+    };
+}
+
 /// `finishStepUp`: a fresh assertion by the session's own user stamps `step_up_at` on that session.
 pub fn finishStepUp(app: *App, alloc: Allocator, rp: Rp, session_id: []const u8, user_id: []const u8, challenge_id: []const u8, response: webauthn.Credential, now: i64) !Outcome(void) {
-    switch (try verifyAssertion(app, alloc, rp, challenge_id, .step_up, user_id, response, now)) {
+    switch (try verifyStepUpAssertion(app, alloc, rp, user_id, challenge_id, response, now)) {
         .failed => |reason| return .{ .failed = reason },
         .ok => {},
     }

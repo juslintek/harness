@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Page, WebSocketRoute } from "@playwright/test";
 import { expect, signIn, test } from "./fixtures";
 
 const who = { email: "chat@example.com", name: "Chat Person" };
@@ -27,6 +27,25 @@ const invite = (page: Page) =>
     name: "Grace Hopper",
     handle: "grace",
   });
+
+async function chatWire(page: Page) {
+  const { org } = (await call(page, "GET", "/api/orgs/personal")) as { org: { id: string } };
+  let connection: WebSocketRoute | undefined;
+  let connections = 0;
+  await page.routeWebSocket("**/ws?topic=*", (socket) => {
+    socket.connectToServer();
+    if (new URL(socket.url()).searchParams.get("topic") === `org:${org.id}`) {
+      connection = socket;
+      connections++;
+    }
+  });
+  return {
+    org,
+    count: () => connections,
+    send: (frame: object) => connection?.send(JSON.stringify(frame)),
+    close: () => connection?.close({ code: 1001 }),
+  };
+}
 
 test("Enter sends, Shift+Enter keeps a newline, and a thread takes replies", async ({
   page,
@@ -118,6 +137,89 @@ test("a new group needs a name and appears under Groups", async ({ page, stack }
   const nav = page.getByRole("navigation", { name: "Channels" });
   await expect(nav.getByRole("list", { name: "Groups" })).toContainText("release-room");
   await expect(page.getByRole("heading", { level: 2 })).toHaveText("release-room");
+});
+
+test("replicated chat nudges update cached messages and the channel list", async ({
+  page,
+  stack,
+}) => {
+  await signIn(page, stack, who);
+  const wire = await chatWire(page);
+  await page.goto("/#/o/personal/chat");
+  await expect(page.getByRole("navigation", { name: "Channels" })).toBeVisible();
+  await expect.poll(wire.count).toBeGreaterThan(0);
+
+  stack.sql(
+    "INSERT INTO projects (id, org_id, key, name, created_at) VALUES ('replica-fixture', ?, 'REPLICA', 'Replica room', 1)",
+    wire.org.id,
+  );
+  stack.sql(
+    "INSERT INTO channels (id, org_id, kind, name, project_id, created_at) VALUES ('replica-room', ?, 'project', 'Replica room', 'replica-fixture', 1)",
+    wire.org.id,
+  );
+  wire.send({ type: "chatChannels" });
+  const link = page.getByRole("link", { name: "Replica room", exact: true });
+  await link.click();
+  const base = "/api/channels/replica-room/messages";
+  await call(page, "POST", base, { body: "Retained on the replica" });
+  const removed = (await call(page, "POST", base, { body: "Removed on the home" })) as {
+    id: string;
+  };
+  await expect(page.getByText("Removed on the home")).toBeVisible();
+  stack.sql("DELETE FROM messages WHERE id = ?", removed.id);
+  wire.send({
+    type: "chat",
+    channelId: "replica-room",
+    messageId: removed.id,
+    threadRootId: null,
+    deleted: true,
+  });
+  await expect(page.getByText("Removed on the home")).toHaveCount(0);
+  await expect(page.getByText("Retained on the replica")).toBeVisible();
+
+  stack.sql("DELETE FROM channels WHERE id = 'replica-room'");
+  wire.send({ type: "chatChannels" });
+  await expect(link).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "general", level: 2 })).toBeVisible();
+});
+
+test("replicated chat refreshes an older edit and clears missed deletes after reconnect", async ({
+  page,
+  stack,
+}) => {
+  await signIn(page, stack, who);
+  const wire = await chatWire(page);
+  const channels = (await call(page, "GET", "/api/orgs/personal/channels")) as {
+    id: string;
+    kind: string;
+  }[];
+  const room = channels.find((channel) => channel.kind === "org");
+  if (!room) throw new Error("no org channel");
+  stack.sql(
+    `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 52)
+     INSERT INTO messages (id, channel_id, body, created_at)
+     SELECT 'history-' || n, ?, 'Initial history ' || n, n FROM seq`,
+    room.id,
+  );
+  await page.goto(`/#/o/personal/chat/${room.id}`);
+  const older = page.getByRole("button", { name: "Load older messages" });
+  await older.click();
+  await expect(page.getByText("Initial history 1", { exact: true })).toBeVisible();
+  stack.sql("UPDATE messages SET body = 'Edited older message' WHERE id = 'history-1'");
+  wire.send({
+    type: "chat",
+    channelId: room.id,
+    messageId: "history-1",
+    threadRootId: null,
+  });
+  await expect(page.getByText("Edited older message")).toBeVisible();
+  const count = wire.count();
+  wire.close();
+  stack.sql("DELETE FROM messages WHERE id IN ('history-1', 'history-52')");
+  await expect.poll(wire.count).toBeGreaterThan(count);
+  await expect(page.getByText("Initial history 52", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Edited older message")).toHaveCount(0);
+  await expect(page.getByText("Initial history 51", { exact: true })).toBeVisible();
 });
 
 test("older messages load on demand, and a new message leaves the reading position alone", async ({

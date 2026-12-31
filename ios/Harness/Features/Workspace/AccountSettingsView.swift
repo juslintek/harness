@@ -4,6 +4,9 @@ public struct AccountSettingsView: View {
     @Bindable var store: AccountStore
     @State private var newRelayUrl: String = ""
     @State private var newPushToken: String = ""
+    @State private var newRelaySecret: String = ""
+    @State private var pushError: String?
+    @State private var isRegisteringTarget = false
     @State private var isAddingTarget: Bool = false
 
     public init(store: AccountStore) {
@@ -152,10 +155,15 @@ public struct AccountSettingsView: View {
                         newPushToken = apnsHex
                     }
                     isAddingTarget.toggle()
+                    if !isAddingTarget {
+                        newRelaySecret = ""
+                        pushError = nil
+                    }
                 } label: {
                     Image(systemName: "plus.circle")
                         .foregroundStyle(StudioNorthTheme.link)
                 }
+                .disabled(isRegisteringTarget)
                 .accessibilityLabel("Add push target")
                 .accessibilityIdentifier("workspace.push.add")
             }
@@ -168,20 +176,41 @@ public struct AccountSettingsView: View {
                     TextField("Push Token", text: $newPushToken)
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("workspace.push.token")
+                    SecureField("Relay signing key (optional)", text: $newRelaySecret)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("workspace.push.signingKey")
+                    if let pushError {
+                        Text(pushError)
+                            .font(.caption)
+                            .foregroundStyle(StudioNorthTheme.danger)
+                    }
 
                     Button("Register Push Target") {
+                        isRegisteringTarget = true
+                        pushError = nil
+                        let relayUrl = newRelayUrl
+                        let pushToken = newPushToken
+                        let relaySecret = newRelaySecret.isEmpty ? nil : newRelaySecret
                         Task {
+                            defer { isRegisteringTarget = false }
                             _ = await PushRegistrationManager.shared.requestAuthorizationAndRegister()
-                            try? await store.registerPushTarget(
-                                relayUrl: newRelayUrl,
-                                appId: "dev.harness.mobile",
-                                pushToken: newPushToken
-                            )
-                            isAddingTarget = false
-                            newRelayUrl = ""
-                            newPushToken = ""
+                            do {
+                                try await store.registerPushTarget(
+                                    relayUrl: relayUrl,
+                                    appId: "dev.harness.mobile",
+                                    pushToken: pushToken,
+                                    relaySecret: relaySecret
+                                )
+                                isAddingTarget = false
+                                newRelayUrl = ""
+                                newPushToken = ""
+                                newRelaySecret = ""
+                            } catch {
+                                pushError = "Push target could not be registered."
+                            }
                         }
                     }
+                    .disabled(isRegisteringTarget)
                     .accessibilityIdentifier("workspace.push.register")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(StudioNorthTheme.onBrand)

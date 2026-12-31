@@ -9,7 +9,14 @@ import {
   type NextAttempt,
   nextAttemptOrPark,
 } from "../router/api";
-import { getRun, type RunRow, ShuttingDownError, startRun } from "../runtimes/api";
+import {
+  getRun,
+  getRunProjectId,
+  ProjectAccessLostError,
+  type RunRow,
+  ShuttingDownError,
+  startRun,
+} from "../runtimes/api";
 import { mcpOnly, memoryRun } from "./memory-notice";
 import { nudgeUndelegated } from "./nudge";
 import { clearExhaustedEpisode, parkWakes } from "./park";
@@ -50,7 +57,7 @@ async function startNext(
   const member = run.memberId === null ? null : getMember(db, run.memberId);
   if (!member) throw new Error("member is gone");
   const [first] = wakes;
-  const projectId = first ? wakeProject(db, first) : null;
+  const projectId = getRunProjectId(db, run.id) ?? (first ? wakeProject(db, first) : null);
   const mem = memoryRun(db, deps, member, next.engine.runtime, projectId, wakes);
   const runId = await startRun(db, deps.runDeps, {
     agentId: next.engine.runtime,
@@ -80,7 +87,9 @@ async function continueWithNext(
     nextRunId = await startNext(db, deps, run, wakes, next);
   } catch (err) {
     // The wakes go back in the queue for the next boot; a refusal is not a failure of the work.
-    if (err instanceof ShuttingDownError) setStatus(db, ids, "pending");
+    if (err instanceof ProjectAccessLostError)
+      setStatus(db, ids, "skipped", { detail: { reason: "no_access" } });
+    else if (err instanceof ShuttingDownError) setStatus(db, ids, "pending");
     else fail(db, ids, err);
     return;
   }

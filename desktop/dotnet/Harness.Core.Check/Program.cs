@@ -33,6 +33,7 @@ var scenarios = new (string Name, Func<Task> Run)[]
     ("stalled-child-times-out-and-is-killed", StalledChildTimesOutAndIsKilled),
     ("origin-validation", OriginValidation),
     ("chat-path-and-response-contract", ChatApiCheck.Run),
+    ("desktop-browser-authorization", DesktopAuthorizationCheck.Run),
     ("onboarding-guides-and-service-args", OnboardingGuidesCheck),
     ("remote-origin-live-backend", RemoteOriginLiveBackend),
     ("redirect-does-not-forward-verification", RedirectDoesNotForwardVerification),
@@ -188,7 +189,7 @@ async Task<(BackendProcess Backend, ApiClient Client)> StartBackend()
 {
     var home = Path.Combine(Path.GetTempPath(), $"harness-check-{Guid.NewGuid():N}");
     homes.Add(home);
-    var backend = new BackendProcess(binary, home);
+    var backend = new BackendProcess(binary, home, developmentConsoleCodes: true);
     started.Add(backend);
     try { await backend.StartAsync(); }
     catch (InvalidOperationException e)
@@ -305,7 +306,7 @@ async Task RemoteOriginLiveBackend()
 {
     var home = Path.Combine(Path.GetTempPath(), $"harness-check-{Guid.NewGuid():N}");
     homes.Add(home);
-    var backend = new BackendProcess(binary, home);
+    var backend = new BackendProcess(binary, home, developmentConsoleCodes: true);
     started.Add(backend);
     try { await backend.StartAsync(); }
     catch (InvalidOperationException e)

@@ -1,5 +1,215 @@
 import HarnessKit
+import Observation
 import SwiftUI
+
+@MainActor @Observable
+final class NewRunDraft {
+    var isPresented = false
+    var agentID: String?
+    var repository = ""
+    var prompt = ""
+    var model = ""
+    fileprivate(set) var agents: [RunAgent] = []
+    fileprivate(set) var loadingAgents = false
+    fileprivate(set) var submitting = false
+    fileprivate(set) var verifying = false
+    fileprivate(set) var needsVerification = false
+    fileprivate(set) var agentError: String?
+    fileprivate(set) var submitError: String?
+    fileprivate(set) var createdRunID: String?
+
+    var selectedAgent: RunAgent? { agents.first { $0.id == agentID } }
+    var requestedModel: String { model.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var validationMessage: String? {
+        guard repository.hasPrefix("/"), repository.utf16.count <= 4096,
+              !repository.utf8.contains(0) else {
+            return "Enter an absolute repository path on the Harness server, starting with /."
+        }
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              prompt.utf16.count <= 20_000 else {
+            return "Enter a prompt of up to 20,000 characters."
+        }
+        guard requestedModel.utf16.count <= 200 else {
+            return "Enter a model of up to 200 characters."
+        }
+        return nil
+    }
+}
+
+extension AppModel {
+    func loadRunAgents(
+        canActNow: () -> Bool, onAuthorizationFailure: (APIError) async -> Void
+    ) async {
+        let draft = newRun
+        guard let client, canActNow(), !draft.loadingAgents else { return }
+        let generation = sessionGeneration
+        draft.loadingAgents = true
+        draft.agentError = nil
+        defer { draft.loadingAgents = false }
+        do {
+            let agents = try await client.runAgents()
+            guard isCurrent(client, generation: generation), canActNow() else { return }
+            draft.agents = agents.filter { $0.enabled && $0.installed }
+            if draft.selectedAgent == nil { draft.agentID = nil }
+        } catch let failure as APIError where failure == .unauthorized || failure == .forbidden {
+            guard isCurrent(client, generation: generation), canActNow() else { return }
+            await onAuthorizationFailure(failure)
+        } catch {
+            guard isCurrent(client, generation: generation), canActNow() else { return }
+            draft.agentError = error.localizedDescription
+        }
+    }
+
+    func startRunFromDraft(
+        canActNow: () -> Bool, openBrowser: @escaping @Sendable (URL) throws -> Void,
+        onAuthorizationFailure: (APIError) async -> Void, onCreated: (String) -> Void
+    ) async {
+        let draft = newRun
+        guard let client, canActNow(), draft.isPresented,
+              !draft.loadingAgents, !draft.submitting, !draft.needsVerification,
+              !authorizingInBrowser, let agent = draft.selectedAgent else { return }
+        let generation = sessionGeneration
+        draft.submitError = draft.validationMessage
+        guard draft.submitError == nil else { return }
+        draft.submitting = true
+        defer { draft.submitting = false }
+        let requestedModel = draft.requestedModel
+        do {
+            let id = try await client.startRun(
+                agentId: agent.id, repo: draft.repository, prompt: draft.prompt,
+                model: requestedModel.isEmpty ? nil : requestedModel
+            )
+            guard isCurrent(client, generation: generation), canActNow() else { return }
+            draft.agentID = nil
+            draft.repository = ""
+            draft.prompt = ""
+            draft.model = ""
+            draft.isPresented = false
+            draft.createdRunID = id
+            onCreated(id)
+        } catch APIError.stepUpRequired {
+            guard isCurrent(client, generation: generation), canActNow() else { return }
+            draft.needsVerification = true
+            await verifyRunDraft(canActNow: canActNow, openBrowser: openBrowser)
+        } catch let failure as APIError where failure == .unauthorized || failure == .forbidden {
+            guard isCurrent(client, generation: generation), canActNow() else { return }
+            await onAuthorizationFailure(failure)
+        } catch {
+            guard isCurrent(client, generation: generation), canActNow() else { return }
+            switch error as? APIError {
+            case .transport, .decoding:
+                draft.submitError = "The server did not confirm the new run. Check recent runs before trying again."
+            default:
+                draft.submitError = error.localizedDescription
+            }
+        }
+    }
+
+    func verifyRunDraft(
+        canActNow: () -> Bool, openBrowser: @escaping @Sendable (URL) throws -> Void
+    ) async {
+        let draft = newRun
+        guard canActNow(), draft.isPresented, draft.needsVerification, !authorizingInBrowser else { return }
+        draft.verifying = true
+        defer { draft.verifying = false }
+        guard await stepUpInBrowser(openBrowser: openBrowser), newRun === draft, canActNow() else { return }
+        draft.needsVerification = false
+        draft.submitError = nil
+    }
+}
+
+struct NewRunView: View {
+    @Environment(AppModel.self) private var app
+    let canActNow: () -> Bool
+    let onAuthorizationFailure: (APIError) async -> Void
+    let onCreated: (String) -> Void
+
+    var body: some View {
+        @Bindable var draft = app.newRun
+        VStack(alignment: .leading, spacing: 16) {
+            Text("New Run").font(.title2)
+            Form {
+                Picker("Agent", selection: $draft.agentID) {
+                    Text("Select an agent").tag(nil as String?)
+                    ForEach(draft.agents) { agent in
+                        Text(agent.name).tag(Optional(agent.id))
+                    }
+                }
+                HStack {
+                    if draft.loadingAgents {
+                        ProgressView().controlSize(.small).accessibilityLabel("Loading run agents")
+                    } else if let error = draft.agentError {
+                        Text(error).foregroundStyle(.red)
+                    } else if draft.agents.isEmpty {
+                        Text("No linked agent is installed on this Harness server.").foregroundStyle(.secondary)
+                    }
+                    Button("Refresh Agents", systemImage: "arrow.clockwise") { Task { await loadAgents() } }
+                        .disabled(draft.loadingAgents)
+                }
+                TextField("Repository", text: $draft.repository, prompt: Text("/absolute/path"))
+                TextField("Prompt", text: $draft.prompt, axis: .vertical)
+                    .lineLimit(4...8)
+                HStack {
+                    TextField("Model (optional)", text: $draft.model)
+                    if let options = draft.selectedAgent?.models, !options.isEmpty {
+                        Menu("Choose Model") {
+                            ForEach(options) { model in
+                                Button(model.name) { draft.model = model.id }
+                            }
+                        }
+                    }
+                }
+            }
+            .formStyle(.columns)
+            .disabled(draft.submitting || draft.verifying)
+
+            if draft.needsVerification {
+                Text("Verify your identity, then select Start Run again.")
+                if let error = app.errorMessage { Text(error).foregroundStyle(.red) }
+                if draft.verifying {
+                    HStack {
+                        ProgressView().controlSize(.small).accessibilityLabel("Waiting for browser verification")
+                        Button("Cancel Browser Verification") { app.cancelBrowserAuthorization() }
+                    }
+                } else {
+                    Button("Verify in Browser") {
+                        Task { await app.verifyRunDraft(canActNow: canActNow, openBrowser: openSystemBrowser) }
+                    }
+                    .disabled(app.authorizingInBrowser)
+                }
+            } else if let error = draft.submitError {
+                Notice(title: "Could not start the run", message: error, isError: true)
+            }
+
+            HStack {
+                Spacer()
+                Button("Close") { draft.isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(draft.submitting || draft.verifying)
+                Button("Start Run") {
+                    Task {
+                        await app.startRunFromDraft(
+                            canActNow: canActNow, openBrowser: openSystemBrowser,
+                            onAuthorizationFailure: onAuthorizationFailure, onCreated: onCreated
+                        )
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(draft.selectedAgent == nil || draft.loadingAgents || draft.submitting ||
+                          draft.needsVerification || app.authorizingInBrowser)
+            }
+        }
+        .padding(24)
+        .frame(width: 560)
+        .interactiveDismissDisabled(draft.submitting || draft.verifying)
+        .onAppear { Task { await loadAgents() } }
+    }
+
+    private func loadAgents() async {
+        await app.loadRunAgents(canActNow: canActNow, onAuthorizationFailure: onAuthorizationFailure)
+    }
+}
 
 struct RunsView: View {
     let client: APIClient
@@ -9,6 +219,7 @@ struct RunsView: View {
     let sessionIdentity: String
     let canActNow: () -> Bool
     let onAuthorizationFailure: (APIError) async -> Void
+    let newRun: NewRunDraft
 
     @State private var runs: [Run] = []
     @State private var phase = Phase.loading
@@ -40,7 +251,7 @@ struct RunsView: View {
                 PhaseView(phase: phase) { Task { await load() } }
             } else if runs.isEmpty {
                 ContentUnavailableView("No runs yet", systemImage: "play.circle",
-                                       description: Text("A run is one agent working on one job in its own git worktree. It appears here when you assign a task to an agent, mention an agent in chat, or press Run now on a task."))
+                                       description: Text("A run is one agent working on one job in its own git worktree. It appears here when you assign a task to an agent, mention an agent in chat, press Run now on a task, or create one here."))
             }
         }
         .inspector(isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } })) {
@@ -56,9 +267,12 @@ struct RunsView: View {
         .navigationTitle("Runs")
         .navigationSubtitle(runs.isEmpty ? "" : summary)
         .toolbar {
+            Button("New Run", systemImage: "plus") { newRun.isPresented = true }
+                .disabled(phase != .ready || !canActNow())
             Button("Refresh", systemImage: "arrow.clockwise") { Task { await load() } }
                 .keyboardShortcut("r")
         }
+        .onChange(of: newRun.createdRunID) { _, _ in Task { await load() } }
         .task {
             await load()
             await client.watch(topic: "runs", onEvent: { _ in await load() }, onDisconnect: { await load() })
@@ -86,6 +300,7 @@ struct RunsView: View {
 }
 
 struct RunDetailView: View {
+    @Environment(AppModel.self) private var app
     let client: APIClient
     let runId: String
     let sessionGeneration: UInt64
@@ -112,7 +327,7 @@ struct RunDetailView: View {
 
     private var canStop: Bool {
         MonitorActionPolicy.canStop(run, snapshotCurrent: refreshError == nil && !stopUnavailable,
-                                    authorized: canActNow(), busy: stopping)
+                                    authorized: canActNow(), busy: stopping || app.authorizingInBrowser)
     }
 
     var body: some View {
@@ -144,7 +359,7 @@ struct RunDetailView: View {
                 .textSelection(.enabled)
                 if let stopError {
                     if stopError == .stepUpRequired, let url = URL(string: "\(client.origin)/#/runs/\(runId)") {
-                        StepUpNotice(url: url)
+                        StepUpNotice(client: client, url: url, canActNow: { canStop })
                     } else {
                         Notice(title: "Could not stop the run", message: stopError.localizedDescription, isError: true)
                     }

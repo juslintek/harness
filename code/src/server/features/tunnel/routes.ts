@@ -2,14 +2,12 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { parseBody } from "../../route-kit";
 import { type AuthEnv, requireStepUp } from "../auth/api";
-import { providerSchema, readTunnelConfig, writeTunnelConfig } from "./config";
+import { hostnameSchema, providerSchema, readTunnelConfig, writeTunnelConfig } from "./config";
 import { isPublic, type Tunnel } from "./providers";
-
-const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 
 const setupBody = z.object({
   provider: providerSchema,
-  hostname: z.string().max(253).toLowerCase().regex(HOSTNAME).optional(),
+  hostname: hostnameSchema.optional(),
 });
 
 // Both flags must be literally true: a missing or stringly "true" never exposes anything.

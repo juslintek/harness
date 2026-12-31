@@ -267,6 +267,38 @@ test("C2-approvals-list: an org owner sees only the runs of its own org [phase:2
   expect(theirs).toEqual(["ap-03-b", "ap-04-a-in-b"]);
 });
 
+test("C2-approvals-detail: deep links hide approval existence outside their audience [phase:2] [slice:guard]", async () => {
+  const server = await lazy.get();
+  const read = async (id: string, who?: keyof typeof sessions) => {
+    const response = await api(server, who ? sessions[who] : undefined).call(
+      "GET",
+      `/api/approvals/${id}`,
+    );
+    return { status: response.status, body: await response.json() };
+  };
+  expect((await read("ap-01-list")).status).toBe(401);
+  const hidden = { status: 404, body: { error: "unknown approval" } };
+  for (const [id, who] of [
+    ["missing", "admin"],
+    ["ap-01-list", "memberA"],
+    ["ap-01-list", "plain"],
+    ["ap-07-none", "ownerA"],
+    ["ap-04-a-in-b", "ownerA"],
+  ] as const) {
+    expect(await read(id, who)).toEqual(hidden);
+  }
+  const approved = (await list("admin", "?status=approved")).body as unknown[];
+  expect(await read("%61p-02-done", "ownerAStale")).toEqual({ status: 200, body: approved[0] });
+  expect(await read("ap-04-a-in-b", "ownerB")).toMatchObject({
+    status: 200,
+    body: { runId: "run-a-in-b" },
+  });
+  expect(await read("ap-07-none", "adminStale")).toMatchObject({
+    status: 200,
+    body: { runId: "run-none" },
+  });
+});
+
 test("C2-approvals-decide: approve with a fresh step-up answers the refreshed view [phase:2] [slice:guard]", async () => {
   const res = await post("admin", "ap-10-approve", { decision: "approve" });
   expect(res.status).toBe(200);
@@ -464,6 +496,7 @@ test("C2-guard-hook: a run token with the guard_hook scope reports for its own r
     { ...REPORT, verdict: 0 },
     { ...REPORT, verdict: [100, 101, 110, 121] },
     { ...REPORT, runId: [...Buffer.from("run-a")] },
+    { ...REPORT, rule: undefined },
     { ...REPORT, rule: [...Buffer.from("git.push")] },
     { ...REPORT, command: [...Buffer.from("git push origin main")] },
     { ...REPORT, rule: "r".repeat(201) },
@@ -477,16 +510,31 @@ test("C2-guard-hook: a run token with the guard_hook scope reports for its own r
   expect(await hook(tokens.hook, REPORT)).toEqual({ status: 200, body: { ok: true } });
   const edge = { ...REPORT, rule: "r".repeat(200), command: "\u{1F600}".repeat(20000) };
   expect(await hook(tokens.hook, edge)).toEqual({ status: 200, body: { ok: true } });
+  expect(
+    await hook(tokens.hook, { ...REPORT, verdict: "allow", rule: null, command: "ls" }),
+  ).toEqual({
+    status: 200,
+    body: { ok: true },
+  });
 
   const server = await lazy.get();
   const db = new Database(join(server.home, "harness.db"), { readonly: true });
   try {
     const events = db
-      .query<{ run_id: string; command: string; guard_verdict: string; guard_rule: string }, []>(
+      .query<
+        { run_id: string; command: string; guard_verdict: string; guard_rule: string | null },
+        []
+      >(
         "SELECT run_id, command, guard_verdict, guard_rule FROM events WHERE kind = 'guard' AND source = 'hook' ORDER BY ts, id",
       )
       .all();
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(3);
+    expect(events).toContainEqual({
+      run_id: "run-a",
+      command: "ls",
+      guard_verdict: "allow",
+      guard_rule: null,
+    });
     expect(events[0]).toEqual({
       run_id: "run-a",
       command: "git push origin main",

@@ -27,6 +27,29 @@ test("fresh db gets all migrations and rerun is a no-op", () => {
   expect(db.query("SELECT name FROM sqlite_master WHERE name = 'instance'").all()).toHaveLength(1);
 });
 
+test("both version 45 histories retain their schema and Cloudflare settings", () => {
+  for (const cloudflareFirst of [true, false]) {
+    const db = openDb(":memory:");
+    migrate(db, migrations.slice(0, cloudflareFirst ? 44 : 45));
+    if (cloudflareFirst) {
+      const cloudflare = migrations[57];
+      if (!cloudflare) throw new Error("Missing Cloudflare migration");
+      db.run(cloudflare.sql);
+      db.run(
+        "INSERT INTO cloudflare_access_config(id,team_domain,aud,updated_at) VALUES(1,'example.test','aud',1)",
+      );
+      db.run("PRAGMA user_version = 45");
+    }
+    migrate(db, migrations);
+    expect(db.query("SELECT storage_mode FROM private_git_owners").all()).toEqual([]);
+    expect(db.query("SELECT aud FROM cloudflare_access_config").all()).toEqual(
+      cloudflareFirst ? [{ aud: "aud" }] : [],
+    );
+    expect(userVersion(db)).toBe(migrations.length);
+    db.close();
+  }
+});
+
 test("pragmas are applied", () => {
   const db = openDb(join(dir, "t.db"));
   expect(db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode).toBe(
@@ -95,6 +118,33 @@ test("a db with a newer user_version than the known migrations is refused and le
   db.run(`PRAGMA user_version = ${migrations.length + 1}`);
   expect(() => migrate(db, migrations)).toThrow(/only knows up to/);
   expect(userVersion(db)).toBe(migrations.length + 1);
+});
+
+test("assignment admission requires a current wake created after migration", () => {
+  const db = openDb(join(dir, "t.db"));
+  migrate(db, migrations.slice(0, 46));
+  db.exec(`
+    INSERT INTO orgs (id, slug, name, created_at) VALUES ('org', 'org', 'Org', 1);
+    INSERT INTO members (id, org_id, kind, agent_id, handle, display_name, role, created_at)
+    VALUES ('a', 'org', 'agent', 'codex', 'a', 'A', 'member', 1);
+    INSERT INTO projects (id, org_id, key, name, created_at) VALUES ('p', 'org', 'P', 'Project', 1);
+    INSERT INTO tasks (id, org_id, project_id, number, title, status, rank, assignee_id, created_by, created_at, updated_at)
+    VALUES ('t', 'org', 'p', 1, 'Work', 'todo', 1, 'a', 'a', 1, 1);
+    INSERT INTO wakeups (id, member_id, reason, task_id, status, created_at)
+    VALUES ('old', 'a', 'assignment', 't', 'pending', 1);
+  `);
+  migrate(db, migrations);
+  const list = () =>
+    db.query("SELECT id, status, assignment_current FROM wakeups ORDER BY id").all();
+  expect(list()).toEqual([{ id: "old", status: "pending", assignment_current: 0 }]);
+  db.exec(`
+    INSERT INTO wakeups (id, member_id, reason, task_id, status, created_at)
+    VALUES ('new', 'a', 'assignment', 't', 'pending', 1);
+    UPDATE tasks SET assignee_id = 'a' WHERE id = 't';
+  `);
+  expect(list()[0]).toEqual({ id: "new", status: "pending", assignment_current: 1 });
+  db.exec("UPDATE tasks SET assignee_id = NULL; UPDATE tasks SET assignee_id = 'a'");
+  expect(list()[0]).toEqual({ id: "new", status: "pending", assignment_current: 0 });
 });
 
 test("a second lock on the same home is refused until the first is released", () => {

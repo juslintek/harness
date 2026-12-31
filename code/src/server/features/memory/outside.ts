@@ -4,6 +4,7 @@ import { hashText, parseNote, serializeNote } from "./frontmatter";
 import { queueCommit, setOutsideSyncer } from "./git-log";
 import { logWrite } from "./index-log";
 import { getIndexedByDisk, type IndexedNote, removeIndexed, upsertIndexed } from "./index-repo";
+import { hasReservedDisk } from "./note-reservations";
 import { diskToLocated, type Located } from "./paths";
 import { emitOutside } from "./store-kit";
 import { FileChanged, readNoteFile, writeNoteFileAtomic } from "./vault";
@@ -81,7 +82,7 @@ function settleId(db: Database, home: string, loc: Located, text: string): Index
 // commit and the others see an equal hash and do nothing.
 export function syncOutside(db: Database, home: string, disk: string): IndexedNote | null {
   const loc = diskToLocated(disk);
-  if (loc === null) return null;
+  if (loc === null || hasReservedDisk(db, disk)) return null;
   // A dir of an org this instance does not know cannot be indexed (foreign key).
   if (loc.orgId !== null && db.query("SELECT 1 FROM orgs WHERE id = ?").get(loc.orgId) === null)
     return null;

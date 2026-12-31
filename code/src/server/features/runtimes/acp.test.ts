@@ -156,6 +156,9 @@ test("session setup: claude meta, mode, model and mcp", async () => {
     { sessionId: "fake-session", configId: "mode", value: "default" },
     { sessionId: "fake-session", configId: "model", value: "opus" },
   ]);
+  expect(byMethod("session/prompt")).toEqual([
+    { sessionId: "fake-session", prompt: [{ type: "text", text: "go" }] },
+  ]);
 });
 
 test("non-claude spec sends no claude meta", async () => {
@@ -193,4 +196,21 @@ test("direct file steps run unwrapped against temp paths", async () => {
   ]);
   expect(messages(h)).toEqual(["readFile error ENOENTwriteFile okreadFile ok"]);
   expect(existsSync(target)).toBe(true);
+});
+
+test("progressive MCP adds discovery guidance to the ACP prompt and preserves its URL", async () => {
+  const url = "http://127.0.0.1:1/mcp?discovery=progressive";
+  const h = await drive([], { mcp: { url, token: "tok" } });
+  expect(
+    h.requests.find(({ method }) => method === "session/new")?.params.mcpServers,
+  ).toMatchObject([{ name: "harness", url }]);
+  const prompt = h.requests.find(({ method }) => method === "session/prompt")?.params.prompt;
+  expect(prompt).toEqual([
+    {
+      type: "text",
+      text: expect.stringMatching(
+        /^Use search_tools.*describe_tool.*call_tool.*arguments_json.*search_skills.*read_skill.*\n\ngo$/,
+      ),
+    },
+  ]);
 });

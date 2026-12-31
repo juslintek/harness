@@ -56,7 +56,10 @@ interface Request {
   headers: Record<string, string>;
   body: string | Uint8Array;
   timeoutMs: number;
+  authorize?: () => boolean;
 }
+
+export class EndpointAuthorizationError extends Error {}
 
 function testLoopback(url: URL): boolean {
   return (
@@ -111,7 +114,9 @@ export async function endpointProblem(raw: string): Promise<string | null> {
 }
 
 export async function requestEndpoint(endpoint: Endpoint, request: Request): Promise<number> {
+  const { authorize } = request;
   if (!endpoint.address) {
+    if (authorize && !authorize()) throw new EndpointAuthorizationError();
     const response = await fetch(endpoint.url, {
       method: request.method,
       headers: request.headers,
@@ -132,6 +137,7 @@ export async function requestEndpoint(endpoint: Endpoint, request: Request): Pro
           : { servername: endpoint.url.hostname }),
         lookup: pinnedLookup(endpoint.address ?? ""),
         signal: AbortSignal.timeout(request.timeoutMs),
+        ...(authorize ? { agent: false } : {}),
       },
       (response) => {
         response.resume();
@@ -139,6 +145,19 @@ export async function requestEndpoint(endpoint: Endpoint, request: Request): Pro
       },
     );
     outgoing.once("error", reject);
-    outgoing.end(request.body);
+    if (!authorize) {
+      outgoing.end(request.body);
+      return;
+    }
+    outgoing.once("socket", (socket) => {
+      socket.once("secureConnect", () => {
+        try {
+          if (!authorize()) throw new EndpointAuthorizationError();
+          outgoing.end(request.body);
+        } catch (error) {
+          outgoing.destroy(error as Error);
+        }
+      });
+    });
   });
 }

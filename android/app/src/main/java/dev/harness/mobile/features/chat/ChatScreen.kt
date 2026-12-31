@@ -18,11 +18,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.harness.mobile.core.network.HarnessWsClient
 import dev.harness.mobile.core.store.SessionRepository
+import dev.harness.mobile.core.store.SessionState
 import dev.harness.mobile.theme.ActionPill
 import dev.harness.mobile.theme.HairlineDivider
 import dev.harness.mobile.theme.SecondaryLinkButton
 import dev.harness.mobile.theme.StudioNorthTheme
+import kotlinx.coroutines.flow.onSubscription
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 @Composable
 fun ChatScreen(
@@ -33,33 +37,50 @@ fun ChatScreen(
     viewModel: ChatViewModel? = null
 ) {
     val colors = StudioNorthTheme.colors
-    val activeOrg by session.activeOrg.collectAsState()
-    var storedToken by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(Unit) {
-        storedToken = session.getStoredToken()
-    }
-
-    val chatVm = viewModel ?: remember(activeOrg?.id, storedToken) {
+    val sessionState by session.sessionState.collectAsState()
+    val authenticated = sessionState as? SessionState.Authenticated
+    val activeOrg = authenticated?.activeOrg
+    val storedToken = authenticated?.token
+    val origin = baseUrl.trimEnd('/')
+    val chatVm = viewModel ?: remember(session, origin, activeOrg?.id, storedToken) {
         val repo = ChatHttpRepository(
-            baseUrlProvider = { baseUrl },
+            baseUrlProvider = { origin },
             tokenProvider = { storedToken }
         )
         ChatViewModel(repository = repo, session = session)
     }
-
-    val state by chatVm.state.collectAsState()
-
-    LaunchedEffect(activeOrg?.slug, storedToken) {
-        val slug = activeOrg?.slug
-        if (!slug.isNullOrBlank() && (viewModel != null || !storedToken.isNullOrBlank())) {
-            chatVm.load(slug)
+    val socket = remember(viewModel, origin, activeOrg?.id, storedToken) {
+        if (viewModel == null && activeOrg != null && storedToken != null) {
+            val url = origin.toHttpUrl().newBuilder()
+                .encodedPath("/ws")
+                .addQueryParameter("topic", "org:${activeOrg.id}")
+                .build()
+            HarnessWsClient(
+                wsUrl = url.toString(),
+                tokenProvider = { storedToken },
+                originProvider = { origin }
+            )
+        } else {
+            null
         }
     }
 
-    LaunchedEffect(focusedChannelId) {
-        if (!focusedChannelId.isNullOrBlank()) {
-            chatVm.selectChannel(focusedChannelId)
+    val state by chatVm.state.collectAsState()
+
+    LaunchedEffect(chatVm, activeOrg?.slug, focusedChannelId) {
+        val slug = activeOrg?.slug
+        if (!slug.isNullOrBlank() && (viewModel != null || !storedToken.isNullOrBlank())) {
+            chatVm.load(slug, initialChannelId = focusedChannelId)
+        }
+    }
+
+    LaunchedEffect(chatVm, socket) {
+        if (socket != null) {
+            try {
+                socket.messages.onSubscription { socket.connect() }.collect(chatVm::handleWsMessage)
+            } finally {
+                socket.disconnect()
+            }
         }
     }
 

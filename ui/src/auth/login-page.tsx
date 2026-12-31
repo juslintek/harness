@@ -1,15 +1,16 @@
 import { onboardingStatusSchema } from "@shared/onboarding";
-import { createSignal, For, type JSX, Match, onMount, Show, Switch } from "solid-js";
+import { createSignal, type JSX, Match, onMount, Show, Switch } from "solid-js";
 import { z } from "zod";
 import { ApiError, api } from "../api";
-import { peekReturn } from "../return-hash";
 import { Button, ButtonLink } from "../ui/atoms";
 import { Field, Notice } from "../ui/molecules";
 import "./auth.css";
+import { peekReturn } from "../return-hash";
 import { AuthHead } from "./auth-head";
 import { type Action, createAction } from "./create-action";
 import { ErrorLine } from "./error-line";
 import { ignored, leaveLogin } from "./me";
+import { OidcSignIn } from "./oidc-sign-in";
 import { authenticate, requestChallengeSchema } from "./webauthn";
 
 const post = (body: unknown): { method: "POST"; body: unknown } => ({ method: "POST", body });
@@ -19,8 +20,6 @@ const cloudflareStatusSchema = z.object({
   name: z.string(),
   teamDomain: z.string().nullable(),
 });
-
-const oidcProvidersSchema = z.array(z.object({ id: z.string(), name: z.string() }));
 
 function pendingDesktopRequestId(): string | null {
   const fromSearch = new URLSearchParams(location.search).get("desktopRequestId")?.trim();
@@ -49,13 +48,11 @@ async function codeCall(action: Action, wrong: string, call: () => Promise<void>
 type View = "passkey" | "email" | "recovery";
 
 type CfStatus = z.infer<typeof cloudflareStatusSchema>;
-type OidcPublicProvider = z.infer<typeof oidcProvidersSchema>[number];
 
 function PasskeyLogin(props: {
   action: Action;
   go: (view: View) => void;
   cfStatus: CfStatus | null;
-  oidcProviders: OidcPublicProvider[];
 }): JSX.Element {
   const signIn = (): Promise<void> =>
     props.action.run(async () => {
@@ -99,18 +96,7 @@ function PasskeyLogin(props: {
             : "Sign in with Cloudflare"}
         </Button>
       </Show>
-      <For each={props.oidcProviders}>
-        {(provider) => (
-          <a
-            class="btn wide"
-            data-tone="secondary"
-            data-size="md"
-            href={appendDesktopQuery(`/api/auth/oidc/${encodeURIComponent(provider.id)}/start`)}
-          >
-            Sign in with {provider.name}
-          </a>
-        )}
-      </For>
+
       <div class="auth-links">
         <p class="auth-note">No passkey on this device?</p>
         <Button size="sm" tone="ghost" onClick={() => props.go("email")}>
@@ -249,16 +235,13 @@ export function LoginPage(): JSX.Element {
   const [view, setView] = createSignal<View>("passkey");
   const [needsSetup, setNeedsSetup] = createSignal(false);
   const [cfStatus, setCfStatus] = createSignal<CfStatus | null>(null);
-  const [oidcProviders, setOidcProviders] = createSignal<OidcPublicProvider[]>([]);
+
   onMount(() => {
     void api("/api/onboarding/status", onboardingStatusSchema)
       .then((s) => setNeedsSetup(!s.hasUsers))
       .catch(() => undefined);
     void api("/api/auth/cloudflare/status", cloudflareStatusSchema)
       .then((s) => setCfStatus(s))
-      .catch(() => undefined);
-    void api("/api/auth/oidc/providers/public", oidcProvidersSchema)
-      .then((list) => setOidcProviders(list))
       .catch(() => undefined);
   });
   return (
@@ -284,12 +267,8 @@ export function LoginPage(): JSX.Element {
         <ErrorLine message={action.error()} />
         <Switch>
           <Match when={view() === "passkey"}>
-            <PasskeyLogin
-              action={action}
-              go={setView}
-              cfStatus={cfStatus()}
-              oidcProviders={oidcProviders()}
-            />
+            <PasskeyLogin action={action} go={setView} cfStatus={cfStatus()} />
+            <OidcSignIn returnHash={peekReturn()} />
           </Match>
           <Match when={view() === "email"}>
             <EmailLogin action={action} />

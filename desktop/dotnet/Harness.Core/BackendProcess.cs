@@ -15,6 +15,7 @@ public sealed class BackendProcess
     static extern int kill(int pid, int signal);
 
     readonly string binary;
+    readonly bool developmentConsoleCodes;
     readonly object gate = new();
     readonly Queue<string> log = new();
     Process? process;
@@ -35,8 +36,12 @@ public sealed class BackendProcess
     public event Action<string>? Exited;
 
     public BackendProcess(string binary, string? home = null)
+        : this(binary, home, developmentConsoleCodes: false) { }
+
+    public BackendProcess(string binary, string? home, bool developmentConsoleCodes)
     {
         this.binary = binary;
+        this.developmentConsoleCodes = developmentConsoleCodes;
         Home = home ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Harness");
     }
 
@@ -72,6 +77,7 @@ public sealed class BackendProcess
         info.Environment["HARNESS_HOST"] = "127.0.0.1";
         info.Environment["HARNESS_PORT"] = "0";
         info.Environment["HARNESS_HOME"] = Home;
+        if (developmentConsoleCodes) info.Environment["NODE_ENV"] = "development";
 
         var child = new Process { StartInfo = info, EnableRaisingEvents = true };
         child.OutputDataReceived += (_, e) => OnLine(e.Data);

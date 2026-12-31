@@ -12,7 +12,7 @@ pub const token_len = sessions.token_len;
 
 /// `TokenScope`. `Identity.scopes` keeps the stored text instead: TS casts the parsed JSON and
 /// `whoami` prints whatever a row holds.
-pub const Scope = enum { report, guard_hook, board, chat, approvals_decide, interview, hiring, profile, policy, memory };
+pub const Scope = enum { report, guard_hook, board, chat, approvals_decide, interview, hiring, hiring_review, hiring_decide, profile, policy, policy_review, memory };
 
 /// `TokenHolder`.
 pub const Holder = union(enum) {
@@ -29,6 +29,7 @@ pub const Identity = struct {
     member_id: ?[]const u8,
     org_id: ?[]const u8,
     candidate_id: ?[]const u8,
+    verified_hash: ?[64]u8 = null,
 
     pub fn hasScope(identity: Identity, scope: []const u8) bool {
         for (identity.scopes) |held| if (std.mem.eql(u8, held, scope)) return true;
@@ -40,6 +41,7 @@ pub const Error = sqlite.Error || std.mem.Allocator.Error || error{
     /// Called before the boot installed the connection, or after teardown.
     NoDatabase,
     EntropyUnavailable,
+    RunAborted,
     /// `mint` for a member that is missing or belongs to another org.
     MemberNotInOrg,
     /// A stored `scopes` value that is not a JSON array of strings.
@@ -56,9 +58,13 @@ const MintArgs = struct {
     scopes_json: []const u8,
     holder: Holder,
     now: i64,
+    abort: ?*const std.Io.Event,
 };
 
 fn mintLocked(args: *const MintArgs, state: *State) Error!void {
+    if (args.abort) |abort| {
+        if (abort.isSet()) return error.RunAborted;
+    }
     const db = try dbOf(state);
     if (args.holder == .member) {
         const member = try db.prepare("SELECT org_id FROM members WHERE id = ?");
@@ -99,6 +105,14 @@ fn mintLocked(args: *const MintArgs, state: *State) Error!void {
 /// `mint`: 32 random bytes, base64url. The member-org check runs in the same lock as the insert,
 /// so a member cannot be moved between the two.
 pub fn mint(app: *App, run_id: []const u8, scopes: []const Scope, holder: Holder, now: i64) Error![token_len]u8 {
+    return mintWithAbort(app, run_id, scopes, holder, now, null);
+}
+
+pub fn mintForLiveRun(app: *App, run_id: []const u8, scopes: []const Scope, holder: Holder, now: i64, abort: *const std.Io.Event) Error![token_len]u8 {
+    return mintWithAbort(app, run_id, scopes, holder, now, abort);
+}
+
+fn mintWithAbort(app: *App, run_id: []const u8, scopes: []const Scope, holder: Holder, now: i64, abort: ?*const std.Io.Event) Error![token_len]u8 {
     const token = try sessions.newToken(app.io);
     var scopes_json: std.ArrayList(u8) = .empty;
     defer scopes_json.deinit(app.gpa);
@@ -111,11 +125,11 @@ pub fn mint(app: *App, run_id: []const u8, scopes: []const Scope, holder: Holder
     }
     try scopes_json.append(app.gpa, ']');
     const hash = sessions.tokenHash(&token);
-    try app.withLock(&MintArgs{ .hash = &hash, .run_id = run_id, .scopes_json = scopes_json.items, .holder = holder, .now = now }, mintLocked);
+    try app.withLock(&MintArgs{ .hash = &hash, .run_id = run_id, .scopes_json = scopes_json.items, .holder = holder, .now = now, .abort = abort }, mintLocked);
     return token;
 }
 
-const VerifyArgs = struct { alloc: std.mem.Allocator, hash: []const u8 };
+const VerifyArgs = struct { alloc: std.mem.Allocator, hash: *const [64]u8 };
 
 fn dupeOpt(alloc: std.mem.Allocator, stmt: sqlite.Stmt, column: c_int) Error!?[]const u8 {
     return try stmt.textAlloc(alloc, column);
@@ -139,6 +153,7 @@ fn verifyLocked(args: *const VerifyArgs, state: *State) Error!?Identity {
         .member_id = try dupeOpt(args.alloc, stmt, 2),
         .org_id = try dupeOpt(args.alloc, stmt, 3),
         .candidate_id = try dupeOpt(args.alloc, stmt, 4),
+        .verified_hash = args.hash.*,
     };
 }
 

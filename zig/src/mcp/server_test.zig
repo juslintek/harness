@@ -15,6 +15,19 @@ const tools = @import("tools.zig");
 const testing = std.testing;
 const t0: i64 = 1_700_000_000_000;
 
+const ChatPostCapture = struct {
+    calls: usize = 0,
+    channel_id: []const u8 = "",
+    message_id: []const u8 = "",
+
+    fn posted(ctx: ?*anyopaque, event: @import("../chat/repo.zig").MessagePosted) void {
+        const self: *ChatPostCapture = @ptrCast(@alignCast(ctx.?));
+        self.calls += 1;
+        self.channel_id = event.channel.id;
+        self.message_id = event.message.id;
+    }
+};
+
 const ok_headers: server.Headers = .{
     .accept = "application/json, text/event-stream",
     .content_type = "application/json",
@@ -113,19 +126,57 @@ test "mcp: ping, unknown methods and server/discover" {
     }
 }
 
-test "mcp: tools/list serves the whole dump without scopes" {
-    var rig = try Rig.init(&.{});
-    defer rig.deinit();
+fn expectListed(rig: *Rig, names: []const []const u8) !void {
     const body = try rig.body("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"cursor\":\"x\"}}");
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, rig.arena.allocator(), body, .{});
     const listed = parsed.object.get("result").?.object.get("tools").?.array.items;
-    try testing.expectEqual(tools.table.len, listed.len);
-    for (listed, tools.table) |entry, tool| {
-        try testing.expectEqualStrings(tool.name, entry.object.get("name").?.string);
+    try testing.expectEqual(names.len, listed.len);
+    for (listed, names) |entry, name| {
+        try testing.expectEqualStrings(name, entry.object.get("name").?.string);
         try testing.expect(entry.object.get("scope") == null);
     }
+}
+
+test "mcp: tools/list checks scopes and caller bindings" {
+    var rig = try Rig.init(&.{});
+    defer rig.deinit();
+    try expectListed(&rig, &.{"whoami"});
+    rig.identity.scopes = &.{ "report", "memory", "interview", "profile" };
+    try expectListed(&rig, &.{ "report", "whoami" });
+    rig.identity.candidate_id = "candidate";
+    rig.identity.org_id = "org";
+    try expectListed(&rig, &.{ "interview_answer", "profile_card_submit", "report", "whoami" });
+    rig.identity.candidate_id = null;
+    rig.identity.member_id = "member";
+    try expectListed(&rig, &.{ "lesson_propose", "lesson_review", "memory", "profile_card_submit", "profile_get", "report", "whoami" });
     const bad = try rig.send(ok_headers, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"cursor\":5}}");
     try testing.expect(std.mem.find(u8, bad.body, "\"code\":-32603") != null);
+}
+
+test "mcp: tools/list only shows manager tools with active direct reports" {
+    var rig = try Rig.init(&.{.board});
+    defer rig.deinit();
+    try rig.fx.run(
+        \\INSERT INTO orgs (id, name, slug, created_at) VALUES ('o', 'Acme', 'acme', 1);
+        \\INSERT INTO members (id, org_id, kind, agent_id, handle, display_name, role, created_at) VALUES
+        \\ ('lead', 'o', 'agent', 'a', 'ada', 'Ada', 'member', 1), ('dev', 'o', 'agent', 'b', 'bob', 'Bob', 'member', 1);
+        \\INSERT INTO positions (id, org_id, title, member_id, is_manager, reports_to, created_at) VALUES
+        \\ ('p1', 'o', 'Lead', 'lead', 1, NULL, 1), ('p2', 'o', 'Dev', 'dev', 0, 'p1', 1);
+    );
+    rig.identity.org_id = "o";
+    rig.identity.member_id = "lead";
+    const list = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}";
+    const active = try rig.body(list);
+    try rig.fx.run("UPDATE members SET paused = 1 WHERE id = 'dev'");
+    const paused = try rig.body(list);
+    try rig.fx.run("UPDATE members SET paused = 0, role = 'viewer' WHERE id = 'dev'");
+    const viewer = try rig.body(list);
+    for ([_][]const u8{ "task_delegate", "team_roster" }) |name| {
+        try testing.expect(std.mem.find(u8, active, name) != null);
+        try testing.expect(std.mem.find(u8, paused, name) == null);
+        try testing.expect(std.mem.find(u8, viewer, name) == null);
+    }
+    try testing.expect(std.mem.find(u8, paused, "board_list") != null);
 }
 
 test "mcp: whoami without a member, and with a member and positions" {
@@ -384,6 +435,7 @@ const Wire = struct {
         web.url(path);
         for (pairs) |pair| web.header(pair[0], pair[1]);
         if (body) |text| web.body(text);
+        web.req.address = .{ .ip4 = .loopback(0) };
         try wire.handler.chain(web.req, web.res, route(path));
         return web;
     }
@@ -550,6 +602,59 @@ test "mcp: report text with quotes and newlines is stored whole" {
     defer stmt.finalize();
     _ = try stmt.step();
     try testing.expectEqualStrings("say \"hi\"\nthen \\ done", (try stmt.text(0)).?);
+}
+
+test "mcp: chat_post validates, commits linked data, records mention heartbeat and nudges" {
+    var rig = try Rig.init(&.{.chat});
+    defer rig.deinit();
+    try rig.fx.run(
+        \\INSERT INTO orgs (id, slug, name, created_at) VALUES ('org', 'org', 'Org', 1);
+        \\INSERT INTO members (id, org_id, kind, user_id, handle, display_name, role, created_at) VALUES
+        \\('writer', 'org', 'human', 'writer', 'writer', 'Writer', 'member', 1);
+        \\INSERT INTO members (id, org_id, kind, agent_id, handle, display_name, role, created_at) VALUES
+        \\('agent', 'org', 'agent', 'agent', 'agent', 'Agent', 'member', 1);
+        \\INSERT INTO projects (id, org_id, key, name, created_at) VALUES ('project', 'org', 'P', 'Project', 1);
+        \\INSERT INTO tasks (id, org_id, project_id, number, title, status, rank, created_by, created_at, updated_at)
+        \\VALUES ('task', 'org', 'project', 12, 'Task', 'todo', 1, 'writer', 1, 1);
+        \\INSERT INTO channels (id, org_id, kind, name, created_at) VALUES ('channel', 'org', 'org', 'General', 1);
+        \\INSERT INTO messages (id, channel_id, author_id, body, created_at) VALUES ('root', 'channel', 'writer', 'root', 1);
+        \\INSERT INTO messages (id, channel_id, thread_root_id, author_id, body, created_at) VALUES ('reply', 'channel', 'root', 'writer', 'reply', 2);
+    );
+    const bearer = try tokens.mint(&rig.fx.app, "chat-run", &.{.chat}, .{ .member = .{ .member_id = "writer", .org_id = "org" } }, t0);
+    rig.identity = (try tokens.verify(&rig.fx.app, rig.arena.allocator(), &bearer)).?;
+    var capture: ChatPostCapture = .{};
+    rig.deps.chat_post_ctx = &capture;
+    rig.deps.on_chat_post = ChatPostCapture.posted;
+
+    const invalid = try rig.send(ok_headers, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"chat_post\",\"arguments\":{\"channel\":\"general\",\"body\":\"\"}}}");
+    try testing.expect(std.mem.find(u8, invalid.body, "Too small: expected string to have >=1 characters at body") != null);
+    try testing.expectEqual(@as(usize, 0), capture.calls);
+
+    const posted = try rig.send(ok_headers, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"chat_post\",\"arguments\":{\"channel\":\"#gEnErAl\",\"body\":\"hello @agent #12\"}}}");
+    try testing.expectEqual(@as(u16, 200), posted.status);
+    try testing.expectEqual(@as(usize, 1), capture.calls);
+    try testing.expectEqualStrings("channel", capture.channel_id);
+    const message = try rig.fx.db.prepare("SELECT id, body FROM messages WHERE id = ?");
+    defer message.finalize();
+    try message.bindText(1, capture.message_id);
+    try testing.expect(try message.step());
+    try testing.expectEqualStrings("hello @agent #12", (try message.text(1)).?);
+    const mention = try rig.fx.db.prepare("SELECT 1 FROM message_mentions WHERE message_id = ? AND member_id = 'agent'");
+    defer mention.finalize();
+    try mention.bindText(1, capture.message_id);
+    try testing.expect(try mention.step());
+    const task = try rig.fx.db.prepare("SELECT 1 FROM message_tasks WHERE message_id = ? AND task_id = 'task'");
+    defer task.finalize();
+    try task.bindText(1, capture.message_id);
+    try testing.expect(try task.step());
+    const wake = try rig.fx.db.prepare("SELECT 1 FROM wakeups WHERE message_id = ? AND member_id = 'agent' AND reason = 'mention'");
+    defer wake.finalize();
+    try wake.bindText(1, capture.message_id);
+    try testing.expect(try wake.step());
+
+    const reply_to_reply = try rig.send(ok_headers, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"chat_post\",\"arguments\":{\"channel\":\"general\",\"body\":\"nested\",\"thread\":\"reply\"}}}");
+    try testing.expect(std.mem.find(u8, reply_to_reply.body, "cannot reply to a reply") != null);
+    try testing.expectEqual(@as(usize, 1), capture.calls);
 }
 
 test "mcp: stdio answers a line over the buffer with a null-id error and goes on" {

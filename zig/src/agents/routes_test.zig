@@ -2,6 +2,7 @@ const std = @import("std");
 const httpz = @import("httpz");
 const Fixture = @import("../auth/fixture.zig").Fixture;
 const ids = @import("../ids.zig");
+const account_routes = @import("account_routes.zig");
 const policy = @import("../http/policy.zig");
 const process_mod = @import("../runtimes/process.zig");
 const routes = @import("../http/routes.zig");
@@ -82,12 +83,19 @@ const Rig = struct {
         return .{ .instance_admin = true, .user_id = "admin", .step_up_at = if (stepped_up) ids.nowMs(testing.io) else null };
     }
 
-    const Request = struct { id: ?[]const u8 = null, provider: ?[]const u8 = null, body: ?[]const u8 = null, stepped_up: bool = true };
+    const Request = struct {
+        id: ?[]const u8 = null,
+        account: ?[]const u8 = null,
+        provider: ?[]const u8 = null,
+        body: ?[]const u8 = null,
+        stepped_up: bool = true,
+    };
 
     fn call(self: *Rig, handler: routes.HandlerFn, request: Request) !httpz.testing.Testing {
         var web = httpz.testing.init(.{});
         errdefer web.deinit();
         if (request.id) |id| web.param("id", id);
+        if (request.account) |account| web.param("acct", account);
         if (request.provider) |provider| web.param("provider", provider);
         if (request.body) |body| web.body(body);
         var routed: routes.Call = .{ .services = &self.services, .req = web.req, .res = web.res, .actor = actor(request.stepped_up) };
@@ -404,4 +412,64 @@ test "agents: a login still running when the server stops is ended" {
         try testing.io.sleep(.fromMilliseconds(10), .awake);
     }
     return error.StillRunning;
+}
+
+fn checkNamedLoginRemoval(leave_helper: bool) !void {
+    const rig = try Rig.create();
+    defer rig.destroy();
+    try rig.tmp.dir.createDir(testing.io, "home", .default_dir);
+    const arena = rig.ctx.specs_arena.allocator();
+    const copy = try arena.dupe(specs_mod.Spec, rig.ctx.specs);
+    copy[0].account_isolation = true;
+    copy[0].logout_args = null;
+    copy[0].login_probe = null;
+    const script = "cd \"$CLAUDE_CONFIG_DIR\" || exit 99; trap '' TERM; /bin/sleep 30 & echo $! > helper; echo $$ > pid; ";
+    copy[0].login_args = if (leave_helper) &.{ "/bin/sh", "-c", script ++ "exit 0" } else &.{ "/bin/sh", "-c", script ++ "wait" };
+    rig.ctx.specs = copy;
+
+    var created = try rig.call(account_routes.add, .{ .id = "claude", .body = "{\"label\":\"Removal fixture\"}" });
+    defer created.deinit();
+    try testing.expectEqual(@as(u16, 201), created.res.status);
+    const value = try std.json.parseFromSlice(struct { id: []const u8, home: []const u8 }, testing.allocator, writtenBody(&created), .{ .ignore_unknown_fields = true });
+    defer value.deinit();
+    const account = value.value;
+
+    var started = try rig.call(account_routes.login, .{ .id = "claude", .account = account.id });
+    defer started.deinit();
+    try testing.expectEqual(@as(u16, 200), started.res.status);
+    const dir = try Io.Dir.openDirAbsolute(testing.io, account.home, .{});
+    defer dir.close(testing.io);
+    const pid = try waitForPid(dir, "pid");
+    const helper = try waitForPid(dir, "helper");
+
+    if (leave_helper) {
+        for (0..300) |_| {
+            if (loginsEmpty(rig) and !process_mod.pidExists(pid)) break;
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+        } else return error.LoginNeverEnded;
+        try testing.expect(!process_mod.groupExists(pid));
+        try testing.expect(!process_mod.pidExists(helper));
+        for (0..250) |_| {
+            var listed = try rig.call(account_routes.list, .{ .id = "claude" });
+            defer listed.deinit();
+            if (std.mem.find(u8, writtenBody(&listed), "\"state\":\"probe_failed\"") != null) break;
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+        } else return error.AccountNotProbed;
+    }
+
+    var removed = try rig.call(account_routes.remove, .{ .id = "claude", .account = account.id });
+    defer removed.deinit();
+    try testing.expectEqual(@as(u16, 200), removed.res.status);
+    try testing.expect(!process_mod.pidExists(pid));
+    try testing.expect(loginsEmpty(rig));
+    try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(testing.io, account.home, .{}));
+    try testing.expect(!process_mod.pidExists(helper));
+}
+
+test "agents: removing a named account waits for its login process group before deleting its home" {
+    try checkNamedLoginRemoval(false);
+}
+
+test "agents: a named login that exits before its helper keeps the process group fenced" {
+    try checkNamedLoginRemoval(true);
 }

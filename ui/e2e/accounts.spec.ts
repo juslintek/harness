@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Page } from "@playwright/test";
@@ -11,8 +11,11 @@ const FAKE_BIN = resolve(import.meta.dirname, "../../code/src/server/test-suppor
 const savedPath = process.env.PATH;
 let staleDir = "";
 test.beforeAll(() => {
-  process.env.PATH = `${FAKE_BIN}:${savedPath ?? ""}`;
   staleDir = mkdtempSync(join(tmpdir(), "harness-e2e-stale-"));
+  for (const cli of ["junie", "copilot", "agent", "gemini", "agy"]) {
+    writeFileSync(join(staleDir, cli), "#!/bin/sh\nexit 127\n", { mode: 0o700 });
+  }
+  process.env.PATH = `${FAKE_BIN}:${staleDir}:${savedPath ?? ""}`;
 });
 test.afterAll(() => {
   if (savedPath === undefined) delete process.env.PATH;

@@ -1,18 +1,17 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { type MessageView, messageListSchema } from "../../../shared/chat";
 import { api } from "../../api";
 
-export const PAGE_SIZE = 50;
-
-interface Seen {
-  key: string;
-  items: MessageView[];
-  exhausted: boolean;
-}
+const PAGE_SIZE = 50;
 
 function merge(a: MessageView[], b: MessageView[]): MessageView[] {
   const byId = new Map([...a, ...b].map((m) => [m.id, m]));
   return [...byId.values()].sort((x, y) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : 1));
+}
+
+function successor(items: MessageView[], id: string): MessageView | undefined {
+  const index = items.findIndex((m) => m.id === id);
+  return index < 0 ? undefined : items[index + 1];
 }
 
 export interface History {
@@ -21,46 +20,173 @@ export interface History {
   loadOlder: () => Promise<void>;
 }
 
-// The latest page is refetched on every chat event, so what was shown before is kept here:
-// older pages the user asked for must stay, and so must messages a busy channel pushed out of
-// the latest window. With a thread root the history is that thread's replies instead.
+interface RealtimeHistory extends History {
+  error: string | null;
+  reload: () => void;
+  refreshMessage: (id: string) => Promise<MessageView | undefined>;
+  reconnect: (root?: MessageView) => Promise<MessageView | null | undefined>;
+}
+
+export class MessageHistory {
+  items: MessageView[] = [];
+  hasOlder = false;
+  error: string | null = null;
+  private latest: MessageView[] = [];
+  private generation = 0;
+  private latestRequest = 0;
+  private exact = new Map<string, symbol>();
+  private live = false;
+  private rootCursor: { id: string; before: MessageView } | undefined;
+
+  constructor(
+    private readonly channelId: string | null,
+    private readonly threadRootId: string | null,
+    private readonly notify: () => void,
+  ) {}
+
+  start(): Promise<MessageView[] | undefined> {
+    this.live = true;
+    return this.reload();
+  }
+
+  stop(): void {
+    this.live = false;
+    this.generation++;
+    this.exact.clear();
+  }
+
+  private isCurrent(generation: number): boolean {
+    return this.live && this.generation === generation;
+  }
+
+  private page(
+    generation: number,
+    before?: MessageView,
+    limit = PAGE_SIZE,
+  ): Promise<MessageView[]> {
+    if (!this.channelId) return Promise.resolve([]);
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (this.threadRootId) query.set("thread", this.threadRootId);
+    if (before) query.set("before", `${before.createdAt}:${before.id}`);
+    return api(`/api/channels/${this.channelId}/messages?${query}`, messageListSchema, {
+      isCurrent: () => this.isCurrent(generation),
+    });
+  }
+
+  async reload(): Promise<MessageView[] | undefined> {
+    if (!this.live) return;
+    const generation = this.generation;
+    const request = ++this.latestRequest;
+    const current = (): boolean => this.isCurrent(generation) && this.latestRequest === request;
+    try {
+      const latest = await this.page(generation);
+      if (current()) {
+        if (this.items.length === 0) this.hasOlder = latest.length >= PAGE_SIZE;
+        this.items = merge(this.items, latest);
+        this.latest = latest;
+        this.error = null;
+        this.notify();
+      }
+      if (this.isCurrent(generation)) return latest;
+    } catch (error) {
+      if (current()) this.setError(error);
+    }
+  }
+
+  async loadOlder(before: MessageView): Promise<void> {
+    if (!this.live) return;
+    const generation = this.generation;
+    try {
+      const older = await this.page(generation, before);
+      if (!this.isCurrent(generation)) return;
+      this.items = merge(older, this.items);
+      this.hasOlder = older.length >= PAGE_SIZE;
+      this.notify();
+    } catch (error) {
+      if (this.isCurrent(generation)) throw error;
+    }
+  }
+
+  private beforeMessage(id: string): MessageView | undefined {
+    return (
+      successor(this.items, id) ?? (this.rootCursor?.id === id ? this.rootCursor.before : undefined)
+    );
+  }
+
+  async refreshMessage(id: string): Promise<MessageView | undefined> {
+    if (!this.live || this.latest.some((m) => m.id === id)) return;
+    const before = this.beforeMessage(id);
+    if (!before) return;
+    const generation = this.generation;
+    const request = Symbol();
+    this.exact.set(id, request);
+    const current = (): boolean => this.isCurrent(generation) && this.exact.get(id) === request;
+    try {
+      const [message] = await this.page(generation, before, 1);
+      if (current() && message?.id === id) {
+        this.items = this.items.map((row) => (row.id === id ? message : row));
+        this.notify();
+        return message;
+      }
+    } catch (error) {
+      if (current()) this.setError(error);
+    } finally {
+      if (current()) this.exact.delete(id);
+    }
+  }
+
+  async reconnect(root?: MessageView): Promise<MessageView | null | undefined> {
+    if (!this.live) return;
+    const before = root ? this.beforeMessage(root.id) : undefined;
+    this.rootCursor = root && before ? { id: root.id, before } : undefined;
+    const generation = ++this.generation;
+    this.items = [];
+    this.latest = [];
+    this.hasOlder = false;
+    this.exact.clear();
+    this.notify();
+    const latest = await this.reload();
+    if (!root || latest === undefined || !this.isCurrent(generation)) return;
+    const confirmed = latest.find((m) => m.id === root.id);
+    if (confirmed) return confirmed;
+    if (!before) return null;
+    try {
+      const [message] = await this.page(generation, before, 1);
+      if (this.isCurrent(generation)) return message?.id === root.id ? message : null;
+    } catch (error) {
+      if (this.isCurrent(generation)) this.setError(error);
+    }
+  }
+
+  private setError(error: unknown): void {
+    this.error = String(error);
+    this.notify();
+  }
+}
+
 export function useHistory(
   channelId: string | null,
-  latest: MessageView[] | null,
+  deleted: ReadonlySet<string>,
   threadRootId: string | null = null,
-): History {
-  const [seen, setSeen] = useState<Seen | null>(null);
-  const key = threadRootId ?? channelId;
-  const current =
-    latest?.filter((m) => m.channelId === channelId && m.threadRootId === threadRootId) ?? [];
-  const mine = seen !== null && seen.key === key ? seen : null;
+): RealtimeHistory {
+  const [, render] = useState(0);
+  const history = useMemo(
+    () => new MessageHistory(channelId, threadRootId, () => render((n) => n + 1)),
+    [channelId, threadRootId],
+  );
   useEffect(() => {
-    if (key === null || current.length === 0) return;
-    setSeen((s) =>
-      s?.key === key
-        ? { ...s, items: merge(s.items, current) }
-        : { key, items: current, exhausted: current.length < PAGE_SIZE },
-    );
-  }, [key, latest]);
-  const messages = merge(mine?.items ?? [], current);
+    void history.start();
+    return () => history.stop();
+  }, [history]);
+  const messages = history.items.filter((m) => !deleted.has(m.id));
   const oldest = messages[0];
-  const loadOlder = async (): Promise<void> => {
-    if (channelId === null || !oldest) return;
-    const cursor = `${oldest.createdAt}:${oldest.id}`;
-    const thread = threadRootId === null ? "" : `&thread=${threadRootId}`;
-    const page = await api(
-      `/api/channels/${channelId}/messages?before=${cursor}&limit=${PAGE_SIZE}${thread}`,
-      messageListSchema,
-    );
-    setSeen((s) =>
-      s?.key === key
-        ? { ...s, items: merge(s.items, page), exhausted: page.length < PAGE_SIZE }
-        : s,
-    );
-  };
   return {
     messages,
-    hasOlder: mine === null ? current.length >= PAGE_SIZE : !mine.exhausted,
-    loadOlder,
+    hasOlder: history.hasOlder,
+    loadOlder: () => (oldest ? history.loadOlder(oldest) : Promise.resolve()),
+    error: history.error,
+    reload: () => void history.reload(),
+    refreshMessage: (id: string) => history.refreshMessage(id),
+    reconnect: (root?: MessageView) => history.reconnect(root),
   };
 }

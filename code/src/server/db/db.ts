@@ -37,6 +37,17 @@ export function migrate(db: Database, migrations: readonly Migration[]): void {
   if (version > known) {
     throw new Error(`Database is at schema ${version}, this build only knows up to ${known}`);
   }
+  if (
+    version === 45 &&
+    migrations[44]?.sql.includes("ADD COLUMN storage_mode") &&
+    db
+      .query(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloudflare_access_config' AND NOT EXISTS (SELECT 1 FROM pragma_table_info('private_git_owners') WHERE name='storage_mode')",
+      )
+      .get()
+  ) {
+    version = 44;
+  }
   for (const migration of migrations) {
     if (migration.version <= version) continue;
     if (migration.version !== version + 1) {

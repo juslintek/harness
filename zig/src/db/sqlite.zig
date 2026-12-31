@@ -40,10 +40,22 @@ pub const Db = struct {
 
     /// Same PRAGMAs, in the same order, as openDb in code/src/server/db/db.ts.
     pub fn open(gpa: std.mem.Allocator, path: []const u8) Error!Db {
+        return openWithFlags(gpa, path, c.open_readwrite | c.open_create, true);
+    }
+
+    pub fn openExisting(gpa: std.mem.Allocator, path: []const u8) Error!Db {
+        return openWithFlags(gpa, path, c.open_readwrite, true);
+    }
+
+    pub fn openReadOnly(gpa: std.mem.Allocator, path: []const u8) Error!Db {
+        return openWithFlags(gpa, path, c.open_readonly, false);
+    }
+
+    fn openWithFlags(gpa: std.mem.Allocator, path: []const u8, access_flags: c_int, writable: bool) Error!Db {
         const path_z = try gpa.dupeSentinel(u8, path, 0);
         defer gpa.free(path_z);
         var handle: ?*c.Db = null;
-        const flags = c.open_readwrite | c.open_create | c.open_fullmutex;
+        const flags = access_flags | c.open_fullmutex;
         const rc = c.sqlite3_open_v2(path_z.ptr, &handle, flags, null);
         // SQLite returns a handle on most failures; it still has to be closed.
         const opened = handle orelse return mapStatus(rc, error.Open);
@@ -54,6 +66,10 @@ pub const Db = struct {
         }
         const db: Db = .{ .handle = opened };
         errdefer db.close();
+        if (!writable) {
+            try db.exec("PRAGMA busy_timeout = 5000");
+            return db;
+        }
         inline for (.{
             "PRAGMA journal_mode = WAL",
             "PRAGMA foreign_keys = ON",
@@ -66,6 +82,12 @@ pub const Db = struct {
     /// Fails with a log line when a statement is still unfinalized: that is a leak in the caller.
     pub fn close(db: Db) void {
         if (c.sqlite3_close(db.handle) != c.ok) std.log.warn("sqlite close: a statement is still open", .{});
+    }
+
+    pub fn closeChecked(db: Db) error{ Busy, Close }!void {
+        const rc = c.sqlite3_close(db.handle);
+        if (rc == sqlite_busy) return error.Busy;
+        if (rc != c.ok) return error.Close;
     }
 
     /// Valid until the next call on this connection; copy it to keep it.
@@ -111,6 +133,15 @@ pub const Db = struct {
         return c.sqlite3_get_autocommit(db.handle) == 0;
     }
 
+    pub fn copyFrom(destination: Db, source: Db) Error!void {
+        const backup = c.sqlite3_backup_init(destination.handle, "main", source.handle, "main") orelse
+            return mapStatus(c.sqlite3_extended_errcode(destination.handle), error.Exec);
+        const stepped = c.sqlite3_backup_step(backup, -1);
+        const finished = c.sqlite3_backup_finish(backup);
+        if (stepped != c.done) return mapStatus(stepped, error.Step);
+        if (finished != c.ok) return mapStatus(finished, error.Exec);
+    }
+
     pub fn commit(db: Db) Error!void {
         try db.exec("COMMIT");
     }
@@ -132,6 +163,26 @@ pub const Db = struct {
             return err;
         };
         return result;
+    }
+
+    pub fn durableTransaction(db: Db, ctx: anytype, comptime f: anytype) !@typeInfo(@typeInfo(@TypeOf(f)).@"fn".return_type.?).error_union.payload {
+        if (db.inTransaction()) return error.UnexpectedTransaction;
+        const restore: ?[:0]const u8 = switch (try db.synchronousLevel()) {
+            0 => "PRAGMA synchronous = OFF",
+            1 => "PRAGMA synchronous = NORMAL",
+            2, 3 => null,
+            else => return error.InvalidSynchronousLevel,
+        };
+        if (restore != null) try db.exec("PRAGMA synchronous = FULL");
+        defer if (restore) |sql| db.exec(sql) catch |err| std.log.err("restore SQLite synchronous level: {t}", .{err});
+        return db.transaction(ctx, f);
+    }
+
+    pub fn synchronousLevel(db: Db) Error!i64 {
+        const stmt = try db.prepare("PRAGMA synchronous");
+        defer stmt.finalize();
+        if (!try stmt.step()) return error.Step;
+        return stmt.int(0);
     }
 
     /// SQLite may already have rolled back (disk full, interrupt), so a failing ROLLBACK is
@@ -243,6 +294,21 @@ fn memoryDb() !Db {
     return Db.open(std.testing.allocator, ":memory:");
 }
 
+test "sqlite: checked close retains a busy connection until its statements are finalized" {
+    const db = try Db.open(std.testing.allocator, ":memory:");
+    const statement = try db.prepare("SELECT 42");
+    try std.testing.expectError(error.Busy, db.closeChecked());
+    try db.exec("CREATE TABLE retained (value INTEGER); INSERT INTO retained VALUES (7)");
+    try std.testing.expect(try statement.step());
+    try std.testing.expectEqual(@as(i64, 42), statement.int(0));
+    statement.finalize();
+    const query = try db.prepare("SELECT value FROM retained");
+    try std.testing.expect(try query.step());
+    try std.testing.expectEqual(@as(i64, 7), query.int(0));
+    query.finalize();
+    try db.closeChecked();
+}
+
 test "sqlite: open applies the TS pragmas" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -268,6 +334,41 @@ test "sqlite: open applies the TS pragmas" {
 
 test "sqlite: open of a missing directory fails" {
     try std.testing.expectError(error.Open, Db.open(std.testing.allocator, "/nonexistent-dir-for-test/t.db"));
+}
+
+test "sqlite: existing and read-only opens never create a missing source" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root_len = try tmp.dir.realPath(io, &root_buffer);
+    const path = try std.fs.path.join(gpa, &.{ root_buffer[0..root_len], "source.db" });
+    defer gpa.free(path);
+    try std.testing.expectError(error.Open, Db.openExisting(gpa, path));
+    try std.testing.expectError(error.Open, Db.openReadOnly(gpa, path));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "source.db", .{}));
+    {
+        const writable = try Db.open(gpa, path);
+        defer writable.close();
+        try writable.exec("PRAGMA journal_mode = DELETE; CREATE TABLE preserved (value TEXT); INSERT INTO preserved VALUES ('original')");
+    }
+    {
+        const readonly = try Db.openReadOnly(gpa, path);
+        defer readonly.close();
+        const journal = try readonly.prepare("PRAGMA journal_mode");
+        defer journal.finalize();
+        try std.testing.expect(try journal.step());
+        try std.testing.expectEqualStrings("delete", (try journal.text(0)).?);
+        try std.testing.expectError(error.Exec, readonly.exec("INSERT INTO preserved VALUES ('refused')"));
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "source.db-wal", .{}));
+    }
+    const existing = try Db.openExisting(gpa, path);
+    defer existing.close();
+    const rows = try existing.prepare("SELECT count(*) FROM preserved");
+    defer rows.finalize();
+    try std.testing.expect(try rows.step());
+    try std.testing.expectEqual(@as(i64, 1), rows.int(0));
 }
 
 test "sqlite: bound parameters round trip and nulls read back as null" {
@@ -320,6 +421,93 @@ test "sqlite: failures are errors with a message" {
     try insert.bindText(1, "a");
     try std.testing.expectError(error.Constraint, insert.step());
     try std.testing.expectError(error.Constraint, insert.reset());
+}
+
+test "sqlite: database replacement commits through SQLite and preserves rows on failure" {
+    const source = try memoryDb();
+    defer source.close();
+    const destination = try memoryDb();
+    defer destination.close();
+    try source.exec("CREATE TABLE original (value TEXT); INSERT INTO original VALUES ('snapshot'); PRAGMA user_version=7");
+    try destination.exec("CREATE TABLE marker (value TEXT); INSERT INTO marker VALUES ('post-snapshot')");
+    try destination.begin();
+    try std.testing.expectError(error.Exec, destination.copyFrom(source));
+    try destination.rollback();
+    {
+        const retained = try destination.prepare("SELECT value FROM marker");
+        defer retained.finalize();
+        try std.testing.expect(try retained.step());
+        try std.testing.expectEqualStrings("post-snapshot", (try retained.text(0)).?);
+    }
+    try destination.copyFrom(source);
+    try std.testing.expectEqual(@as(i64, 7), try destination.userVersion());
+    const copied = try destination.prepare("SELECT value FROM original");
+    defer copied.finalize();
+    try std.testing.expect(try copied.step());
+    try std.testing.expectEqualStrings("snapshot", (try copied.text(0)).?);
+    try std.testing.expectError(error.Exec, destination.copyFrom(destination));
+}
+
+test "sqlite: blocked WAL replacement preserves committed post-snapshot writes" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const path = try std.fs.path.join(gpa, &.{ root, "live.db" });
+    defer gpa.free(path);
+    const live = try Db.open(gpa, path);
+    defer live.close();
+    try live.exec("PRAGMA wal_autocheckpoint=0; CREATE TABLE marker (value TEXT); INSERT INTO marker VALUES ('post-snapshot')");
+    const writer = try Db.openExisting(gpa, path);
+    defer writer.close();
+    try writer.begin();
+    defer writer.rollback() catch {};
+    const source = try memoryDb();
+    defer source.close();
+    try source.exec("CREATE TABLE original (value TEXT); INSERT INTO original VALUES ('snapshot')");
+    try live.exec("PRAGMA busy_timeout=1");
+    try std.testing.expectError(error.Busy, live.copyFrom(source));
+    const marker = try live.prepare("SELECT value FROM marker");
+    defer marker.finalize();
+    try std.testing.expect(try marker.step());
+    try std.testing.expectEqualStrings("post-snapshot", (try marker.text(0)).?);
+    const wal = try tmp.dir.statFile(io, "live.db-wal", .{});
+    try std.testing.expect(wal.size > 0);
+    const integrity = try live.prepare("PRAGMA integrity_check");
+    defer integrity.finalize();
+    try std.testing.expect(try integrity.step());
+    try std.testing.expectEqualStrings("ok", (try integrity.text(0)).?);
+}
+
+test "sqlite: page exhaustion rolls back a partially copied WAL replacement" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const path = try std.fs.path.join(gpa, &.{ root, "live.db" });
+    defer gpa.free(path);
+    const live = try Db.open(gpa, path);
+    defer live.close();
+    try live.exec("PRAGMA wal_autocheckpoint=0; CREATE TABLE marker (value TEXT); INSERT INTO marker VALUES ('post-snapshot'); PRAGMA max_page_count=2");
+    const source = try memoryDb();
+    defer source.close();
+    try source.exec("CREATE TABLE original (value BLOB); INSERT INTO original VALUES (zeroblob(131072))");
+    try std.testing.expectError(error.Step, live.copyFrom(source));
+    const reopened = try Db.openReadOnly(gpa, path);
+    defer reopened.close();
+    const marker = try reopened.prepare("SELECT value FROM marker");
+    defer marker.finalize();
+    try std.testing.expect(try marker.step());
+    try std.testing.expectEqualStrings("post-snapshot", (try marker.text(0)).?);
+    const integrity = try reopened.prepare("PRAGMA integrity_check");
+    defer integrity.finalize();
+    try std.testing.expect(try integrity.step());
+    try std.testing.expectEqualStrings("ok", (try integrity.text(0)).?);
+    try std.testing.expect((try tmp.dir.statFile(io, "live.db-wal", .{})).size > 0);
 }
 
 test "sqlite: transaction commits on success and rolls back on error" {

@@ -2,16 +2,16 @@ import type { Database } from "bun:sqlite";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { type AgentSpec, getSpec } from "../agents/api";
-import { releaseHeldBy } from "../board/api";
+import { emitTaskChange, releaseHeldBy } from "../board/api";
 import { expireRunApprovals } from "../guard/api";
 import type { NewEvent } from "../logs/api";
-import { onGrantChanged, onMemberDemoted, onMemberRemoved } from "../orgs/api";
+import { revokeRunTokens } from "../mcp/api";
+import { getProject, onGrantChanged, onMemberDemoted, onMemberRemoved } from "../orgs/api";
 import { listAcpModels } from "./acp-models";
 import { createProbeLaunch, type RunCandidate, type RunDeps, type RunMember } from "./launch";
 import { AccountUnavailable, resolveRunAccount } from "./launch-accounts";
 import {
   setHalted as halt,
-  isHalted as halted,
   isShuttingDown,
   killRun as kill,
   onRunEvent as onEvent,
@@ -22,9 +22,12 @@ import {
 import { reapRuns } from "./orphans";
 import {
   getRun as get,
+  getRunProjectId,
+  isHalted as halted,
   listRuns as list,
   listLiveRuns,
   listUnendedRuns,
+  ProjectAccessLostError,
   type RunRow,
 } from "./runs-repo";
 import { scratchRepo as scratch } from "./scratch";
@@ -33,7 +36,7 @@ import { defaultBranch as defaultBranchOf } from "./worktree";
 
 export type { RunDeps, RunMember } from "./launch";
 export type { RunRow } from "./runs-repo";
-export { AccountUnavailable };
+export { AccountUnavailable, getRunProjectId, ProjectAccessLostError };
 
 export class HaltedError extends Error {
   constructor() {
@@ -100,15 +103,23 @@ function endRunsOf(db: Database, memberId: string, reason = "member_removed"): v
 
 // A grantee org's agents must stop working in a project once their org lost write access to it,
 // and the tasks they held there go back to the pool.
-function endRunsOnGrant(db: Database, projectId: string, orgId: string): void {
+function endRunsOnGrant(
+  db: Database,
+  projectId: string,
+  orgId: string,
+  afterCommit: (effect: () => void) => void,
+): void {
   const ids = db
     .query<{ id: string }, [string, string]>(
       `SELECT r.id FROM runs r JOIN members m ON m.id = r.member_id
        WHERE r.project_id = ? AND m.org_id = ? AND r.ended_at IS NULL`,
     )
     .all(projectId, orgId);
-  for (const { id } of ids) kill(db, id, "grant_changed");
-  releaseHeldBy(db, projectId, orgId);
+  for (const { id } of ids) {
+    revokeRunTokens(db, id);
+    afterCommit(() => kill(db, id, "grant_changed"));
+  }
+  releaseHeldBy(db, projectId, orgId, (change) => afterCommit(() => emitTaskChange(change)));
 }
 
 let wired = false;
@@ -119,8 +130,10 @@ export function wireRuntimes(): void {
   wired = true;
   onMemberRemoved((db, member) => endRunsOf(db, member.id));
   onMemberDemoted((db, member) => endRunsOf(db, member.id, "member_demoted"));
-  onGrantChanged((db, change) => {
-    if (change.permission !== "write") endRunsOnGrant(db, change.projectId, change.orgId);
+  onGrantChanged((db, change, afterCommit) => {
+    if (change.permission !== "write" && getProject(db, change.projectId)?.orgId !== change.orgId) {
+      endRunsOnGrant(db, change.projectId, change.orgId, afterCommit);
+    }
   });
 }
 

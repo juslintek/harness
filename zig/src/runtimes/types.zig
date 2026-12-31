@@ -64,6 +64,7 @@ pub const Spec = struct {
     argv: []const []const u8,
     mode_option: ?ModeOption = null,
     claude_meta: bool = false,
+    egress: []const []const u8 = &.{},
 
     pub const ModeOption = struct { config_id: []const u8, value: []const u8 };
 };
@@ -78,6 +79,8 @@ pub const Hooks = struct {
     on_quota: *const fn (ctx: *anyopaque, quota: Quota) anyerror!void,
     on_progress: *const fn (ctx: *anyopaque, context_tokens: i64) anyerror!void,
     on_spawn: *const fn (ctx: *anyopaque, pid: std.posix.pid_t) anyerror!void,
+    on_initialize: ?*const fn (ctx: *anyopaque) anyerror!void = null,
+    on_terminating: ?*const fn (ctx: *anyopaque) void = null,
     log_error: *const fn (ctx: *anyopaque, message: []const u8) void,
 };
 
@@ -119,6 +122,7 @@ pub const RunConfig = struct {
     spec: Spec,
     argv: []const []const u8,
     env: *const std.process.Environ.Map,
+    gated_start: bool = false,
     mcp: ?Mcp = null,
     /// The Claude hook settings, already serialised as a JSON value.
     claude_settings_json: []const u8 = "{}",
@@ -131,7 +135,19 @@ pub const RunConfig = struct {
     /// Test hook: that many terminations fail before doing anything, as if the group survived.
     inject_terminate_failures: u32 = 0,
 
-    pub const Mcp = struct { url: []const u8, token: []const u8 };
+    pub const Mcp = union(enum) {
+        http: struct { url: []const u8, token: []const u8 },
+        stdio: struct {
+            command: []const u8,
+            args: []const []const u8 = &.{},
+            env: []const EnvVariable = &.{},
+        },
+
+        pub const EnvVariable = struct {
+            name: []const u8,
+            value: []const u8,
+        };
+    };
 };
 
 test "types: an outcome frees its arena" {

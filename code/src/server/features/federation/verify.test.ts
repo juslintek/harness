@@ -230,7 +230,13 @@ test("a signature made as one instance is refused when presented as another that
   // The unique index normally keeps two active peers off one key; drop it to test the signature alone.
   db.run("DROP INDEX peers_active_public_key");
   for (const id of ["real", "twin"]) {
-    insertPeer(db, { id, name: id, url: b.origin, publicKey: publicKeyB64(b.home), pairedAt: 1 });
+    db.run("INSERT INTO peers (id, name, url, public_key, paired_at) VALUES (?, ?, ?, ?, ?)", [
+      id,
+      id,
+      b.origin,
+      publicKeyB64(b.home),
+      1,
+    ]);
   }
   const app = new Hono<PeerEnv>();
   app.use("*", requirePeer(db, { now: () => clock }));

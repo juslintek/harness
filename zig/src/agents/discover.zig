@@ -89,6 +89,7 @@ fn probeLogin(arena: std.mem.Allocator, probe: Probe, spec: *const Spec) std.mem
 /// `discoverOne`. Strings are allocated in `arena`.
 pub fn discoverOne(arena: std.mem.Allocator, probe: Probe, spec: *const Spec) std.mem.Allocator.Error!Discovered {
     const missing: Discovered = .{ .id = spec.id, .installed = false, .path = null, .version = null, .logged_in = null, .err = null };
+    if (spec.version_args.len == 0) return missing;
     if (std.mem.eql(u8, spec.id, "gemini") and !probe.gemini_key) {
         var found = missing;
         found.err = "GEMINI_API_KEY is not set";
@@ -223,6 +224,18 @@ test "agents: a missing binary is reported as not installed" {
     const found = try discoverById(arena.allocator(), &fake, "claude");
     try testing.expect(!found.installed);
     try testing.expect(found.path == null and found.version == null and found.logged_in == null and found.err == null);
+}
+
+test "agents: fixture without a version command does not spawn a probe" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const table = try specs_mod.builtin(arena.allocator(), .{ .adapter_dir = "/a", .home = "/h" });
+    var spec = specs_mod.find(table, "codex").?.*;
+    spec.version_args = &.{};
+    var fake: Fake = .{ .replies = &.{} };
+    const found = try discoverOne(arena.allocator(), .{ .runner = fake.runner(), .gemini_key = true }, &spec);
+    try testing.expect(!found.installed);
+    try testing.expectEqual(@as(usize, 0), fake.seen);
 }
 
 test "agents: version comes from the cli output, the path from which" {

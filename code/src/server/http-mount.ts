@@ -18,7 +18,7 @@ import { addEstimate, taskTrackingFields } from "./features/tracking/api";
 const hookBody = z.object({
   runId: z.string().min(1),
   verdict: z.enum(["allow", "ask", "deny"]),
-  rule: z.string().max(200),
+  rule: z.string().max(200).nullable(),
   command: z.string().max(20000),
 });
 
@@ -43,7 +43,7 @@ export function guardHook(db: Database): Hono {
       runId: body.data.runId,
       command: body.data.command,
       guardVerdict: body.data.verdict,
-      guardRule: body.data.rule,
+      ...(body.data.rule === null ? {} : { guardRule: body.data.rule }),
     });
     return c.json({ ok: true });
   });

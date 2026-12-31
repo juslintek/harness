@@ -390,3 +390,85 @@ test "hook: only plain loopback http URLs are targets" {
     try std.testing.expect(hook_http.parseUrl("http://127.0.0.1:1/a\r\nx: y") == null);
     try std.testing.expect(hook_http.parseUrl("") == null);
 }
+
+fn acceptAndClose(server: *std.Io.net.Server) std.Io.net.Server.AcceptError!void {
+    var connection = try server.accept(io);
+    connection.close(io);
+}
+
+fn expectNoConnection(server: *std.Io.net.Server) !void {
+    const Event = union(enum) {
+        connection: std.Io.net.Server.AcceptError!void,
+        quiet: std.Io.Cancelable!void,
+    };
+    var events: [2]Event = undefined;
+    var select: std.Io.Select(Event) = .init(io, &events);
+    defer select.cancelDiscard();
+    try select.concurrent(.connection, acceptAndClose, .{server});
+    try select.concurrent(.quiet, std.Io.sleep, .{ io, .fromMilliseconds(30), .awake });
+    switch (try select.await()) {
+        .connection => |received| {
+            try received;
+            return error.UnexpectedConnection;
+        },
+        .quiet => |elapsed| try elapsed,
+    }
+}
+
+test "hook: SRT mode posts through the configured loopback proxy without direct fallback" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var proxy = try Stub.start(.reply);
+    defer proxy.server.deinit(io);
+    var backend = try Stub.start(.reply);
+    defer backend.server.deinit(io);
+    const hook_url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/api/guard/hook", .{backend.port});
+    const proxy_url = try std.fmt.allocPrint(a, "http://tok%3D:pass@localhost:{d}", .{proxy.port});
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    try env.put("HARNESS_HOOK_SRT_PROXY_MODE", "1");
+    try env.put("HARNESS_HOOK_URL", hook_url);
+    try env.put("HARNESS_RUN_ID", "run-a");
+    try env.put("HARNESS_RUN_TOKEN", "run-token");
+    try env.put("http_proxy", proxy_url);
+    const report: hook.Report = .{ .verdict = .allow, .rule = "test", .command = "ls" };
+    var group: std.Io.Group = .init;
+    try group.concurrent(io, Stub.serve, .{&proxy});
+    hook.sendReport(a, io, &env, report);
+    group.cancel(io);
+    const request = proxy.request[0..proxy.request_len];
+    const first_line = try std.fmt.allocPrint(a, "POST {s} HTTP/1.1\r\n", .{hook_url});
+    try std.testing.expect(std.mem.startsWith(u8, request, first_line));
+    try std.testing.expect(std.mem.find(u8, request, "Proxy-Authorization: Basic dG9rPTpwYXNz\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, request, "authorization: Bearer run-token\r\n") != null);
+    try std.testing.expect(std.mem.endsWith(u8, request, "{\"runId\":\"run-a\",\"verdict\":\"allow\",\"rule\":\"test\",\"command\":\"ls\"}"));
+
+    var closed = try Stub.start(.reply);
+    closed.server.deinit(io);
+    const refused_proxies = [_][]const u8{
+        "",                                                                        "http://localhost",                                                "http://localhost:0",     "http://localhost:65536", "http://localhost:+1234",
+        "http://localhost:1_234",                                                  "http://127.0.0.1:1234",                                           "https://localhost:1234", "http://localhost:1234/", try std.fmt.allocPrint(a, "http://name:%+1@localhost:{d}", .{proxy.port}),
+        try std.fmt.allocPrint(a, "http://name:%0a@localhost:{d}", .{proxy.port}), try std.fmt.allocPrint(a, "http://localhost:{d}", .{closed.port}),
+    };
+    try env.put("http_proxy", "");
+    hook.sendReport(a, io, &env, report);
+    for (refused_proxies) |refused| {
+        try env.put("HTTP_PROXY", refused);
+        hook.sendReport(a, io, &env, report);
+    }
+    try env.put("HTTP_PROXY", proxy_url);
+    const refused_targets = [_][]const u8{
+        "http://127.0.0.1/api/guard/hook",              "http://127.0.0.1:0/api/guard/hook",               "http://127.0.0.1:+1/api/guard/hook",
+        try std.fmt.allocPrint(a, "{s}/", .{hook_url}), try std.fmt.allocPrint(a, "{s}?q=1", .{hook_url}),
+    };
+    for (refused_targets) |refused| {
+        try env.put("HARNESS_HOOK_URL", refused);
+        hook.sendReport(a, io, &env, report);
+    }
+    try env.put("HARNESS_HOOK_URL", hook_url);
+    try env.put("HARNESS_HOOK_SRT_PROXY_MODE", "invalid");
+    hook.sendReport(a, io, &env, report);
+    try expectNoConnection(&proxy.server);
+    try expectNoConnection(&backend.server);
+}

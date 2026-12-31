@@ -32,11 +32,13 @@ const Options = struct {
     idle_timeout_ms: i64 = 10_000,
     fail_emit_on: ?types.EventKind = null,
     abort_on: ?types.EventKind = null,
+    abort_on_decide: bool = false,
     fail_spawn_hook: bool = false,
+    gated_start: bool = false,
     fail_progress: bool = false,
     no_mode: bool = false,
     model: ?[]const u8 = null,
-    mcp: bool = false,
+    mcp: ?types.RunConfig.Mcp = null,
     claude_meta: bool = false,
     max_line: usize = 32 * 1024 * 1024,
 };
@@ -62,18 +64,46 @@ fn drive(script: []const u8, options: Options) !Driven {
     cfg.decide_timeout_ms = options.decide_timeout_ms;
     cfg.model = options.model;
     cfg.max_line = options.max_line;
+    cfg.gated_start = options.gated_start;
     cfg.spec.claude_meta = options.claude_meta;
     if (options.no_mode) cfg.spec.mode_option = null;
-    if (options.mcp) cfg.mcp = .{ .url = "http://127.0.0.1:1/mcp", .token = "tok" };
-    const hooks = rec.hooks();
+    cfg.mcp = options.mcp;
+    var hooks = rec.hooks();
+    if (options.abort_on_decide) hooks.decide = abortOnDecide;
     const outcome = try acp.execute(gpa, io, cfg, &hooks, &abort);
     return .{ .fake = fake, .rec = rec, .outcome = outcome };
+}
+
+fn abortOnDecide(ctx: *anyopaque, ask: types.Ask) anyerror!types.Verdict {
+    const rec: *kit.Recorder = @ptrCast(@alignCast(ctx));
+    const verdict = try rec.hooks().decide(ctx, ask);
+    rec.abort_event.?.set(rec.io);
+    return verdict;
 }
 
 fn expectGone(d: *Driven) !void {
     const pid = try d.fake.agentPid(testing.io);
     try testing.expect(!process.pidExists(pid));
     try testing.expect(!process.groupExists(pid));
+}
+
+fn expectSessionServers(d: *Driven, expected: []const u8) !void {
+    const gpa = testing.allocator;
+    const text = try Io.Dir.cwd().readFileAlloc(testing.io, d.fake.log_file, gpa, .limited(1 << 20));
+    defer gpa.free(text);
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, gpa, line, .{});
+        defer parsed.deinit();
+        const method = parsed.value.object.get("method").?.string;
+        if (!std.mem.eql(u8, method, "session/new")) continue;
+        const params = parsed.value.object.get("params").?;
+        const servers = params.object.get("mcpServers").?;
+        const actual = try std.json.Stringify.valueAlloc(gpa, servers, .{});
+        defer gpa.free(actual);
+        return testing.expectEqualStrings(expected, actual);
+    }
+    return error.NoSessionRequest;
 }
 
 test "acp: say and usage end the turn with one usage record" {
@@ -104,12 +134,21 @@ test "acp: a turn without usage yields no records" {
     try testing.expectEqual(@as(usize, 0), d.outcome.usage.len);
 }
 
+test "acp: the start gate keeps the adapter unstarted if saving its process identity fails" {
+    var d = try drive("[]", .{ .gated_start = true, .fail_spawn_hook = true });
+    defer d.deinit();
+    try testing.expectEqualStrings("PidWriteFailed", d.outcome.error_text.?);
+    try testing.expect(d.outcome.survivor == null);
+    try testing.expectError(error.FileNotFound, d.fake.agentPid(testing.io));
+}
+
 test "acp: the conversation is initialize, session/new, the mode, then the prompt" {
     var d = try drive("[]", .{});
     defer d.deinit();
     const methods = try d.methods();
     defer testing.allocator.free(methods);
     try testing.expectEqualStrings("initialize\nsession/new\nsession/set_config_option\nsession/prompt\n", methods);
+    try expectSessionServers(&d, "[]");
 }
 
 test "acp: deny picks the reject option and allow picks allow_once" {
@@ -182,6 +221,19 @@ test "acp: abort cancels the turn" {
     try expectGone(&d);
 }
 
+test "acp: abort rejects pending and subsequent direct permission requests" {
+    var d = try drive(
+        \\[{"ask":{"command":"pending"}},{"ask":{"command":"late","options":"codex"}},{"hang":true}]
+    , .{ .mode = .allow, .abort_on_decide = true });
+    defer d.deinit();
+    try testing.expectEqual(types.StopReason.cancelled, d.outcome.stop_reason);
+    try testing.expectEqualStrings("permission selected rejectpermission selected cancel", d.outcome.text);
+    try testing.expectEqual(@as(usize, 1), d.rec.ask_commands.items.len);
+    try testing.expectEqualStrings("pending", d.rec.ask_commands.items[0]);
+    try testing.expectEqual(@as(usize, 2), d.rec.countKind(.permission));
+    try expectGone(&d);
+}
+
 test "acp: an emit that fails ends the run as an adapter fault and kills the child" {
     var d = try drive("[{\"say\":\"x\"},{\"hang\":true}]", .{ .fail_emit_on = .message });
     defer d.deinit();
@@ -238,13 +290,44 @@ test "acp: an onSpawn hook that fails ends the run as an error and the process i
 }
 
 test "acp: model and the mcp server reach session setup" {
-    var d = try drive("[]", .{ .model = "fake-b", .mcp = true, .claude_meta = true });
+    var d = try drive("[]", .{
+        .model = "fake-b",
+        .mcp = .{ .http = .{ .url = "http://127.0.0.1:1/mcp", .token = "tok" } },
+        .claude_meta = true,
+    });
     defer d.deinit();
     const text = try Io.Dir.cwd().readFileAlloc(testing.io, d.fake.log_file, testing.allocator, .limited(1 << 20));
     defer testing.allocator.free(text);
     try testing.expect(std.mem.find(u8, text, "\"configId\":\"model\",\"value\":\"fake-b\"") != null);
-    try testing.expect(std.mem.find(u8, text, "Bearer tok") != null);
+    try expectSessionServers(&d,
+        \\[{"type":"http","name":"harness","url":"http://127.0.0.1:1/mcp","headers":[{"name":"Authorization","value":"Bearer tok"}]}]
+    );
     try testing.expect(std.mem.find(u8, text, "\"claudeCode\"") != null);
+}
+
+test "acp: a stdio mcp server reaches session setup with ordered arguments and environment" {
+    var d = try drive("[]", .{ .mcp = .{ .stdio = .{
+        .command = "/fixture/mcp helper",
+        .args = &.{ "--label", "two words", "a\"b" },
+        .env = &.{
+            .{ .name = "SECOND", .value = "fixture value" },
+            .{ .name = "FIRST", .value = "" },
+        },
+    } } });
+    defer d.deinit();
+    try testing.expectEqual(types.StopReason.end_turn, d.outcome.stop_reason);
+    try expectSessionServers(&d,
+        \\[{"name":"harness","command":"/fixture/mcp helper","args":["--label","two words","a\"b"],"env":[{"name":"SECOND","value":"fixture value"},{"name":"FIRST","value":""}]}]
+    );
+}
+
+test "acp: a stdio mcp server sends empty argument and environment arrays by default" {
+    var d = try drive("[]", .{ .mcp = .{ .stdio = .{ .command = "/fixture/mcp" } } });
+    defer d.deinit();
+    try testing.expectEqual(types.StopReason.end_turn, d.outcome.stop_reason);
+    try expectSessionServers(&d,
+        \\[{"name":"harness","command":"/fixture/mcp","args":[],"env":[]}]
+    );
 }
 
 test "acp: a flood of events is delivered and the run completes" {

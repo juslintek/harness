@@ -24,7 +24,7 @@ function ChatView({ slug, orgId }: { slug: string; orgId: string }): preact.JSX.
   const data = useChatData(slug, orgId);
   const ctx = useMessageContext(slug, data);
   const [dialog, setDialog] = useState<DialogKind | null>(null);
-  const { org, channels, messages, active, thread } = data;
+  const { org, channels, history, active, thread } = data;
   if (!org.data || !channels.data) {
     return <p class="muted">{org.error ?? channels.error ?? "Loading…"}</p>;
   }
@@ -37,7 +37,7 @@ function ChatView({ slug, orgId }: { slug: string; orgId: string }): preact.JSX.
       method: "POST",
       body: { body },
     });
-    messages.reload();
+    history.reload();
   };
   return (
     <div class="chat" data-thread={thread ? "open" : "closed"}>
@@ -51,9 +51,9 @@ function ChatView({ slug, orgId }: { slug: string; orgId: string }): preact.JSX.
       />
       <section class="pane" aria-label="Conversation">
         <h2>{active ? channelLabel(active, myHandle) : "No channel"}</h2>
-        {messages.error && (
+        {history.error && (
           <p class="error" role="alert">
-            {messages.error}
+            {history.error}
           </p>
         )}
         <MessageList history={data.history} ctx={ctx} onOpenThread={data.setThread} />
@@ -65,9 +65,9 @@ function ChatView({ slug, orgId }: { slug: string; orgId: string }): preact.JSX.
           root={thread}
           ctx={ctx}
           members={others}
-          refresh={data.threadNudge}
+          history={data.replies}
           onClose={() => data.setThread(null)}
-          onPosted={messages.reload}
+          onPosted={history.reload}
         />
       )}
       {dialog && (

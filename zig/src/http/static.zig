@@ -162,7 +162,13 @@ fn respondWith(res: *httpz.Response, body: []u8, relative: []const u8, pwa: ?Pwa
         res.header("cache-control", "no-cache");
         if (headers.service_worker_allowed) res.header("service-worker-allowed", "/");
     } else {
-        res.header("content-type", contentTypeFor(relative));
+        const content_type = contentTypeFor(relative);
+        res.header("content-type", content_type);
+        if (std.mem.startsWith(u8, content_type, "text/html")) {
+            res.header("Content-Security-Policy", "frame-ancestors 'none'");
+            res.header("X-Frame-Options", "DENY");
+            res.header("Referrer-Policy", "no-referrer");
+        }
     }
 }
 

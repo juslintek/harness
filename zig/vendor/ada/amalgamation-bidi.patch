@@ -1,0 +1,21 @@
+--- ada.cpp
++++ ada.cpp
+@@ -9506 +9506 @@
+-      for (size_t i = 0; i < last_non_nsm_char; i++) {
++      for (size_t i = 0; i <= last_non_nsm_char; i++) {
+@@ -9512,0 +9513 @@
++      }
+@@ -9514,4 +9515,3 @@
+-        if ((i == last_non_nsm_char) &&
+-            !(d == direction::L || d == direction::EN)) {
+-          return false;
+-        }
++      const direction last_non_nsm = find_direction(label[last_non_nsm_char]);
++      if (!(last_non_nsm == direction::L || last_non_nsm == direction::EN)) {
++        return false;
+@@ -9524,0 +9525,5 @@
++      const direction first_dir = find_direction(label[0]);
++      if (first_dir != direction::R && first_dir != direction::AL) {
++        return false;
++      }
++

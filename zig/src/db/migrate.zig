@@ -37,6 +37,11 @@ pub fn run(db: sqlite.Db, migrations: []const Migration) Error!i64 {
         std.log.warn("database is at schema {d}, this build only knows up to {d}", .{ version, known });
         return error.SchemaNewer;
     }
+    if (version == 45 and migrations.len >= 45 and std.mem.eql(u8, migrations[44].sql, embedded[44].sql)) {
+        const cloudflare_only = try db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloudflare_access_config' AND NOT EXISTS (SELECT 1 FROM pragma_table_info('private_git_owners') WHERE name='storage_mode')");
+        defer cloudflare_only.finalize();
+        if (try cloudflare_only.step()) version = 44;
+    }
     for (migrations) |migration| {
         if (migration.version <= version) continue;
         if (migration.version != version + 1) {
@@ -100,6 +105,7 @@ fn expectedTables(gpa: std.mem.Allocator) !std.StringArrayHashMapUnmanaged(void)
             } else if (std.mem.startsWith(u8, rest, plain)) {
                 rest = rest[plain.len..];
             } else continue;
+            if (std.mem.startsWith(u8, rest, "IF NOT EXISTS ")) rest = rest["IF NOT EXISTS ".len..];
             const end = std.mem.findAny(u8, rest, " (") orelse rest.len;
             if (std.mem.endsWith(u8, rest[0..end], "_new")) continue;
             try names.put(gpa, rest[0..end], {});
@@ -118,11 +124,57 @@ test "migrate: an empty in-memory database reaches the highest migration file nu
     for (embedded, 1..) |migration, number| try std.testing.expectEqual(@as(u32, @intCast(number)), migration.version);
 }
 
+test "migrate: both version 45 histories retain their schema and Cloudflare settings" {
+    for ([_]bool{ true, false }) |cloudflare_first| {
+        const db = try openMemory();
+        defer db.close();
+        _ = try run(db, embedded[0..44]);
+        if (cloudflare_first) {
+            try db.exec(embedded[57].sql);
+            try db.exec("INSERT INTO cloudflare_access_config(id, team_domain, aud, updated_at) VALUES(1,'example.test','aud',1); PRAGMA user_version = 45");
+        } else {
+            _ = try run(db, embedded[0..45]);
+        }
+        try std.testing.expectEqual(@as(i64, embedded.len), try run(db, &embedded));
+        const settings = try db.prepare("SELECT aud FROM cloudflare_access_config WHERE NOT EXISTS (SELECT storage_mode FROM private_git_owners)");
+        defer settings.finalize();
+        try std.testing.expectEqual(cloudflare_first, try settings.step());
+        if (cloudflare_first) try std.testing.expectEqualStrings("aud", (try settings.text(0)).?);
+    }
+}
+
 test "migrate: a rerun is a no-op" {
     const db = try openMemory();
     defer db.close();
     const first = try run(db, &embedded);
     try std.testing.expectEqual(first, try run(db, &embedded));
+}
+
+test "migrate: project chat rewinds only the board replica cursor and pending inbox" {
+    const db = try openMemory();
+    defer db.close();
+    try std.testing.expectEqual(@as(i64, 54), try run(db, embedded[0..54]));
+    try db.exec(
+        \\INSERT INTO peers(id, name, url, public_key, paired_at) VALUES ('peer', 'Peer', 'http://localhost', 'key', 1);
+        \\INSERT INTO fed_state(key, value) VALUES
+        \\  ('cursor:peer', '10'), ('cursor:board-v1:peer', '20'), ('cursor:board-v1:peer:lookahead', '30');
+        \\INSERT INTO fed_pending_copy(peer_id, seq, project_id, table_name, row_id, op, hlc)
+        \\  VALUES ('peer', 20, 'project', 'task_deps', 'task:dep', 'del', '20');
+        \\INSERT INTO fed_copy_tombstones(peer_id, project_id, table_name, row_id, hlc)
+        \\  VALUES ('peer', 'project', 'task_deps', 'task:dep', '20');
+    );
+    try std.testing.expectEqual(@as(i64, 55), try run(db, embedded[0..55]));
+    const result = try db.prepare(
+        \\SELECT (SELECT value FROM fed_state WHERE key = 'cursor:peer'),
+        \\  (SELECT COUNT(*) FROM fed_state WHERE key GLOB 'cursor:board-v1:*'),
+        \\  (SELECT COUNT(*) FROM fed_pending_copy), (SELECT hlc FROM fed_copy_tombstones)
+    );
+    defer result.finalize();
+    try std.testing.expect(try result.step());
+    try std.testing.expectEqualStrings("10", (try result.text(0)).?);
+    try std.testing.expectEqual(@as(i64, 0), result.int(1));
+    try std.testing.expectEqual(@as(i64, 0), result.int(2));
+    try std.testing.expectEqualStrings("20", (try result.text(3)).?);
 }
 
 test "migrate: every table named in the SQL exists after all migrations" {

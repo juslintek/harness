@@ -4,6 +4,36 @@ const ids = @import("../ids.zig");
 const triage_mod = @import("../router/triage.zig");
 const board = @import("../board/repo.zig");
 
+pub const Kind = enum { planner, reviewer };
+pub const Source = enum { agent, human };
+
+pub fn addAgentInTransaction(db: sqlite.Db, io: std.Io, task_id: []const u8, member_id: []const u8, kind: Kind, minutes: i64, rationale: ?[]const u8) sqlite.Error!void {
+    return addInTransaction(db, io, task_id, member_id, kind, minutes, rationale, .agent);
+}
+
+pub fn addInTransaction(db: sqlite.Db, io: std.Io, task_id: []const u8, member_id: []const u8, kind: Kind, minutes: i64, rationale: ?[]const u8, source: Source) sqlite.Error!void {
+    const id = ids.uuidV7(io);
+    const insert = try db.prepare("INSERT INTO task_estimates (id, task_id, kind, minutes, source, by_member, rationale, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)");
+    defer insert.finalize();
+    try insert.bindText(1, &id);
+    try insert.bindText(2, task_id);
+    try insert.bindText(3, @tagName(kind));
+    try insert.bindInt(4, minutes);
+    try insert.bindText(5, @tagName(source));
+    try insert.bindText(6, member_id);
+    if (rationale) |text| try insert.bindText(7, text) else try insert.bindNull(7);
+    try insert.bindInt(8, ids.nowMs(io));
+    _ = try insert.step();
+
+    if (kind == .planner) {
+        const update = try db.prepare("UPDATE tasks SET estimate_minutes = ?1 WHERE id = ?2");
+        defer update.finalize();
+        try update.bindInt(1, minutes);
+        try update.bindText(2, task_id);
+        _ = try update.step();
+    }
+}
+
 const SeedCtx = struct {
     io: std.Io,
     task_id: []const u8,
@@ -11,7 +41,7 @@ const SeedCtx = struct {
     now_ms: i64,
 };
 
-fn priorMinutes(size: triage_mod.Size) i64 {
+pub fn priorMinutes(size: triage_mod.Size) i64 {
     return switch (size) {
         .xs => 15,
         .s => 60,

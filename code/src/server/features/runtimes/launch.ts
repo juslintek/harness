@@ -72,6 +72,12 @@ export interface Launch {
   finish?: () => Promise<void>;
 }
 
+function callbackMcp(base: string, token: string | null): Launch["mcp"] {
+  if (token === null) return null;
+  const query = process.env.HARNESS_PROGRESSIVE_DISCOVERY === "1" ? "?discovery=progressive" : "";
+  return { url: `${base}/mcp${query}`, token };
+}
+
 const HOOK_SCRIPT = join(import.meta.dir, "../../../../scripts/guard-hook.ts");
 
 // The api lane runs in-process: nothing to sandbox and no worktree to give it.
@@ -109,7 +115,7 @@ async function scratchFor(
 interface RunEnvInput {
   runDir: string;
   runId: string;
-  token: string;
+  token: string | null;
   base: string;
   codexHome: string | null;
   account: RunAccount | null;
@@ -134,7 +140,7 @@ function runEnv(deps: RunDeps, i: RunEnvInput): Record<string, string> {
     HARNESS_SCOPE_ROOT: i.treePath,
     HARNESS_DEFAULT_BRANCH: i.branch,
     HARNESS_HOOK_URL: `${i.base}/api/guard/hook`,
-    HARNESS_RUN_TOKEN: i.token,
+    ...(i.token === null ? {} : { HARNESS_RUN_TOKEN: i.token }),
     HARNESS_RUN_ID: i.runId,
     ...(i.scratch === null ? {} : { HARNESS_SCRATCH: i.scratch.path }),
   });
@@ -172,20 +178,13 @@ async function writeRunSettings(i: SettingsInput): Promise<string> {
   });
 }
 
-const treeFor = (
-  repo: string,
-  runId: string,
-  home: string,
-  reuse: { worktree: string; branch: string } | undefined,
-): ReturnType<typeof reuseWorktree> =>
-  reuse ? reuseWorktree(reuse.worktree, reuse.branch) : createWorktree(repo, runId, home);
-
 export async function createLaunch(
   db: Database,
   deps: RunDeps,
   spec: AgentSpec,
   runId: string,
   repo: string,
+  signal: AbortSignal,
   member?: RunMember | RunCandidate,
   reuse?: { worktree: string; branch: string },
   account: RunAccount | null = null,
@@ -194,11 +193,13 @@ export async function createLaunch(
   // would leave the run's own tmp dir read-only and break heredocs.
   await mkdir(deps.home, { recursive: true });
   const home = await realpath(deps.home);
-  const tree = await treeFor(repo, runId, home, reuse);
+  const tree = reuse
+    ? await reuseWorktree(reuse.worktree, reuse.branch)
+    : await createWorktree(repo, runId, home);
   const branch = await defaultBranch(repo);
   const scratch = await scratchFor(repo, home, runId, member);
   const runDir = join(home, "runs", runId);
-  const token = tokenFor(db, runId, member);
+  const token = signal.aborted ? null : tokenFor(db, runId, member);
   const codex = await runCodexHome(spec, runDir, account);
   const codexHome = codex?.home ?? null;
   try {
@@ -232,7 +233,7 @@ export async function createLaunch(
       branch: tree.branch,
       argv: wrapCommand(settingsPath, [spec.bin, ...spec.args]),
       env,
-      mcp: { url: `${base}/mcp`, token },
+      mcp: callbackMcp(base, token),
       claudeSettings: claudeSettings(process.execPath, guardHookArg(HOOK_SCRIPT)),
       scope: { root: tree.path, home: homedir(), harnessHome: home, defaultBranch: branch },
       ...(codex?.finish ? { finish: codex.finish } : {}),

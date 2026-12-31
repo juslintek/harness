@@ -9,10 +9,19 @@
 const std = @import("std");
 const httpz = @import("httpz");
 const config = @import("../config.zig");
+const heartbeat = @import("../heartbeat/triggers.zig");
+const board_routes = @import("../board/routes.zig");
+const chat_routes = @import("../chat/routes.zig");
+const chat_repo = @import("../chat/repo.zig");
 const hook_http = @import("../guard/hook_http.zig");
+const hiring = @import("../hiring/write.zig");
 const routes = @import("../http/routes.zig");
+const Hub = @import("../realtime/hub.zig").Hub;
+const TriageService = @import("../router/service.zig").Service;
 const tokens = @import("tokens.zig");
+const local_routes = @import("local_routes.zig");
 const tools = @import("tools.zig");
+const discovery = @import("discovery.zig");
 
 pub const Deps = tools.Deps;
 
@@ -22,7 +31,7 @@ const supported_versions = [_][]const u8{ "2025-11-25", "2025-06-18", "2025-03-2
 const max_batch = 100;
 /// std.json builds a `Value` recursively, so a megabyte of `[` would overflow the stack of a pool
 /// thread. No message of ours nests deeper than a tool schema (about ten levels).
-const max_json_depth = 128;
+pub const max_json_depth = 128;
 /// The longest stdin line `mcp-stdio` forwards: the HTTP body cap and a newline.
 const max_line_bytes = 1024 * 1024 + 1;
 
@@ -37,6 +46,13 @@ pub const Env = struct {
     app: *@import("../app.zig").App,
     deps: *const Deps,
     identity: tokens.Identity,
+    local_grant: ?local_routes.Grant = null,
+    progressive: bool = false,
+    home: ?[]const u8 = null,
+    triage: ?*TriageService = null,
+    chat_email: ?*@import("../notify/chat_email.zig").Dispatcher = null,
+    origin: []const u8 = "",
+    run_abort: ?*const std.Io.Event = null,
 };
 
 // ---- JSON-RPC shapes ----
@@ -234,11 +250,19 @@ fn toolResult(jw: *std.json.Stringify, result: tools.Result) !void {
 }
 
 fn runTool(env: Env, name: []const u8, args: ?std.json.Value) tools.Result {
-    const tool = tools.find(name) orelse return .{
-        .is_error = true,
-        .text = std.fmt.allocPrint(env.arena, "MCP error -32602: Tool {s} not found", .{name}) catch "MCP error -32602: Tool not found",
+    const tool = tools.find(name) orelse return unknownTool(env.arena, name);
+    if (env.local_grant) |grant| if (!grant.exposes(name)) return unknownTool(env.arena, name);
+    var ctx: tools.Ctx = .{
+        .arena = env.arena,
+        .app = env.app,
+        .deps = env.deps,
+        .identity = env.identity,
+        .local_grant = env.local_grant,
+        .tool = tool,
+        .args = args,
+        .home = env.home,
+        .run_abort = env.run_abort,
     };
-    var ctx: tools.Ctx = .{ .arena = env.arena, .app = env.app, .deps = env.deps, .identity = env.identity, .tool = tool, .args = args };
     return tool.handler(&ctx) catch |err| {
         // The SDK turns a throwing handler into an error result with the exception message. The
         // message of a Zig error names internals, so the client gets a fixed text.
@@ -247,9 +271,17 @@ fn runTool(env: Env, name: []const u8, args: ?std.json.Value) tools.Result {
     };
 }
 
+fn unknownTool(arena: std.mem.Allocator, name: []const u8) tools.Result {
+    return .{
+        .is_error = true,
+        .text = std.fmt.allocPrint(arena, "MCP error -32602: Tool {s} not found", .{name}) catch "MCP error -32602: Tool not found",
+    };
+}
+
 fn respond(env: Env, request: Request, jw: *std.json.Stringify) !void {
     const id = request.id;
     const method = request.method;
+    const has_tools = if (env.local_grant) |grant| grant.hasTools() else true;
     if (std.mem.eql(u8, method, "initialize")) {
         var issues: Issues = .{ .arena = env.arena };
         try initializeIssues(&issues, request.params);
@@ -265,12 +297,19 @@ fn respond(env: Env, request: Request, jw: *std.json.Stringify) !void {
         try jw.write(version);
         try jw.objectField("capabilities");
         try jw.beginObject();
-        try jw.objectField("tools");
-        try jw.beginObject();
-        try jw.objectField("listChanged");
-        try jw.write(true);
+        if (has_tools) {
+            try jw.objectField("tools");
+            try jw.beginObject();
+            try jw.objectField("listChanged");
+            try jw.write(true);
+            try jw.endObject();
+        }
         try jw.endObject();
-        try jw.endObject();
+        if (env.progressive) {
+            const catalog = try discovery.metadata(env.arena);
+            try jw.objectField("instructions");
+            try jw.write(catalog.object.get("instructions").?.string);
+        }
         try jw.objectField("serverInfo");
         try jw.beginObject();
         try jw.objectField("name");
@@ -287,7 +326,7 @@ fn respond(env: Env, request: Request, jw: *std.json.Stringify) !void {
         try jw.endObject();
         return endResult(jw, id);
     }
-    if (std.mem.eql(u8, method, "tools/list")) {
+    if (has_tools and std.mem.eql(u8, method, "tools/list")) {
         const cursor = member(request.params, "cursor");
         if (cursor != null and cursor.? != .string) {
             var issues: Issues = .{ .arena = env.arena };
@@ -295,10 +334,19 @@ fn respond(env: Env, request: Request, jw: *std.json.Stringify) !void {
             return rpcError(jw, id, -32603, try issues.message());
         }
         try beginResult(jw);
-        try tools.writeToolsList(env.arena, jw);
+        if (env.progressive) {
+            const catalog = try discovery.metadata(env.arena);
+            try jw.write(.{ .tools = catalog.object.get("tools").? });
+            return endResult(jw, id);
+        }
+        const names = if (env.local_grant) |grant|
+            try grant.toolNames(env.arena)
+        else
+            try tools.visibleNames(env.arena, env.app, env.identity);
+        try tools.writeToolsList(env.arena, jw, names);
         return endResult(jw, id);
     }
-    if (std.mem.eql(u8, method, "tools/call")) {
+    if (has_tools and std.mem.eql(u8, method, "tools/call")) {
         var issues: Issues = .{ .arena = env.arena };
         if (!isObject(request.params)) {
             try issues.field("object", &.{"params"}, request.params);
@@ -308,7 +356,8 @@ fn respond(env: Env, request: Request, jw: *std.json.Stringify) !void {
         }
         if (issues.list.items.len > 0) return rpcError(jw, id, -32603, try issues.message());
         const name = member(request.params, "name").?.string;
-        const result = runTool(env, name, member(request.params, "arguments"));
+        const args = member(request.params, "arguments");
+        const result = if (env.progressive) try discovery.call(env, name, args, runTool) else runTool(env, name, args);
         try beginResult(jw);
         try toolResult(jw, result);
         return endResult(jw, id);
@@ -339,7 +388,7 @@ fn jsonError(arena: std.mem.Allocator, status: u16, code: i64, message: []const 
 }
 
 /// The nesting of `[` and `{` outside strings, counted without recursion.
-fn nestingDepth(body: []const u8) usize {
+pub fn nestingDepth(body: []const u8) usize {
     var depth: usize = 0;
     var deepest: usize = 0;
     var in_string = false;
@@ -450,7 +499,7 @@ pub fn post(env: Env, headers: Headers, body: []const u8) !Reply {
 // ---- the HTTP route ----
 
 /// `^Bearer (\S+)$`.
-fn bearer(header: ?[]const u8) ?[]const u8 {
+pub fn bearer(header: ?[]const u8) ?[]const u8 {
     const value = header orelse return null;
     const prefix = "Bearer ";
     if (!std.mem.startsWith(u8, value, prefix)) return null;
@@ -460,7 +509,7 @@ fn bearer(header: ?[]const u8) ?[]const u8 {
     return token;
 }
 
-fn plain(res: *httpz.Response, status: u16, text: []const u8) void {
+pub fn plain(res: *httpz.Response, status: u16, text: []const u8) void {
     res.status = status;
     res.header("content-type", "text/plain;charset=utf-8");
     res.body = text;
@@ -474,6 +523,68 @@ fn hostAllowed(host: ?[]const u8, port: u16) bool {
         if (std.mem.eql(u8, value, allowed)) return true;
     }
     return false;
+}
+
+const Realtime = struct {
+    app: *@import("../app.zig").App,
+    arena: std.mem.Allocator,
+    hub: ?*Hub,
+    triage: ?*TriageService,
+    chat_email: ?*@import("../notify/chat_email.zig").Dispatcher,
+    origin: []const u8,
+
+    fn chatPost(ctx: ?*anyopaque, event: chat_repo.MessagePosted) void {
+        const realtime: *Realtime = @ptrCast(@alignCast(ctx orelse return));
+        if (realtime.chat_email) |dispatcher| dispatcher.post(realtime.arena, realtime.origin, event);
+        chat_routes.dispatchPosted(realtime.app, realtime.arena, realtime.hub, event);
+    }
+
+    fn memoryChange(ctx: ?*anyopaque, org_id: []const u8) void {
+        const realtime: *Realtime = @ptrCast(@alignCast(ctx orelse return));
+        const hub = realtime.hub orelse return;
+        const topic = std.fmt.allocPrint(realtime.arena, "org:{s}", .{org_id}) catch return;
+        _ = hub.registry.publish(topic, .{ .memory = .{ .org_id = org_id } }) catch |err| {
+            std.log.warn("memory nudge publish failed: {t}", .{err});
+        };
+    }
+
+    fn taskChange(ctx: ?*anyopaque, change: heartbeat.TaskChange) void {
+        const realtime: *Realtime = @ptrCast(@alignCast(ctx orelse return));
+        board_routes.publishTask(realtime.app, realtime.arena, realtime.hub, change.task.projectId, change.task.id, @tagName(change.kind));
+        if (change.kind == .created) {
+            if (realtime.triage) |service| service.submitCreated(change.task.id, change.task.title, change.task.description) catch |err| {
+                std.log.err("task {s} triage was not queued: {t}", .{ change.task.id, err });
+            };
+        }
+    }
+};
+
+pub fn postWithRealtime(env: Env, maybe_hub: ?*Hub, headers: Headers, body: []const u8) !Reply {
+    if (maybe_hub == null and env.triage == null and env.chat_email == null) return post(env, headers, body);
+    var realtime: Realtime = .{
+        .app = env.app,
+        .arena = env.arena,
+        .hub = maybe_hub,
+        .triage = env.triage,
+        .chat_email = env.chat_email,
+        .origin = env.origin,
+    };
+    var deps = env.deps.*;
+    if (deps.on_chat_post == null) {
+        deps.chat_post_ctx = &realtime;
+        deps.on_chat_post = Realtime.chatPost;
+    }
+    if (deps.on_task_change == null) {
+        deps.task_change_ctx = &realtime;
+        deps.on_task_change = Realtime.taskChange;
+    }
+    if (deps.on_memory_change == null) {
+        deps.memory_change_ctx = &realtime;
+        deps.on_memory_change = Realtime.memoryChange;
+    }
+    var request = env;
+    request.deps = &deps;
+    return post(request, headers, body);
 }
 
 /// `app.all("/mcp", ...)`: Host allowlist, POST only, Bearer run token, then the transport.
@@ -493,11 +604,31 @@ pub fn handle(call: *routes.Call) anyerror!void {
     }.send;
     const token = bearer(req.header("authorization")) orelse return unauthorized(res);
     const identity = (try tokens.verify(call.services.app, res.arena, token)) orelse return unauthorized(res);
-    const reply = try post(
-        .{ .arena = res.arena, .app = call.services.app, .deps = &call.services.mcp, .identity = identity },
+    var deps = call.services.mcp;
+    deps.copy_leases = @import("../federation/copy_lease.zig").Context.fromCall(call);
+    deps.hiring_agents = call.services.agents;
+    deps.hiring_interview = hiring.interviewTarget(call.services.manager);
+    if (call.services.triage) |triage| deps.laya_client = &triage.client;
+    const reply = try postWithRealtime(
+        .{
+            .arena = res.arena,
+            .app = call.services.app,
+            .deps = &deps,
+            .identity = identity,
+            .progressive = std.mem.eql(u8, (try @import("../http/query.zig").first(res.arena, req.url.query, "discovery")) orelse "", "progressive"),
+            .home = call.services.home,
+            .triage = call.services.triage,
+            .chat_email = call.services.chat_email,
+            .origin = call.origin,
+        },
+        call.services.hub,
         .{ .accept = req.header("accept"), .content_type = req.header("content-type"), .protocol_version = req.header("mcp-protocol-version") },
         req.body() orelse "",
     );
+    sendReply(res, reply);
+}
+
+pub fn sendReply(res: *httpz.Response, reply: Reply) void {
     res.status = reply.status;
     if (reply.body.len > 0) {
         res.header("content-type", "application/json");

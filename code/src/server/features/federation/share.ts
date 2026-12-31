@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { DomainError } from "../../route-kit";
-import { ensureRemoteOrg, findRemoteOrg, grantProject, revokeGrant } from "../orgs/api";
+import { ensureRemoteOrg, mutateProjectGrants } from "../orgs/api";
 import { getPeer } from "./peers-repo";
 
 export interface ShareView {
@@ -62,27 +62,29 @@ export function shareProject(
   permission: ShareView["permission"],
   grantedBy: string,
 ): void {
-  const peer = getPeer(db, peerId);
-  if (!peer || peer.revokedAt !== null) throw new DomainError("unknown peer");
-  if (!isHomeProject(db, projectId))
-    throw new DomainError("only the home instance shares a project");
-  db.transaction(() => {
-    grantProject(db, projectId, ensureRemoteOrg(db, peerId, peer.name), permission, grantedBy);
+  mutateProjectGrants(db, (grants) => {
+    const peer = getPeer(db, peerId);
+    if (!peer || peer.revokedAt !== null) throw new DomainError("unknown peer");
+    if (!isHomeProject(db, projectId))
+      throw new DomainError("only the home instance shares a project");
+    grants.grant(projectId, ensureRemoteOrg(db, peerId, peer.name), permission, grantedBy);
     markProjectDirty(db, projectId);
-  })();
+  });
 }
 
 // Revoking only stops the feed: the peer keeps the copy it already pulled, because this instance
 // cannot reach into another one's database. Delete on the peer's side if that matters.
 export function unshareProject(db: Database, projectId: string, peerId: string): boolean {
-  const orgId = findRemoteOrg(db, peerId);
-  const held =
-    orgId !== null &&
-    db.query("SELECT 1 FROM grants WHERE project_id = ? AND org_id = ?").get(projectId, orgId) !==
-      null;
-  if (orgId === null || !held) return false;
-  revokeGrant(db, projectId, orgId);
-  return true;
+  return mutateProjectGrants(db, (grants) => {
+    const rows = db
+      .query<{ org_id: string }, [string, string]>(
+        `SELECT g.org_id FROM grants g JOIN orgs o ON o.id = g.org_id
+         WHERE g.project_id = ? AND o.home_instance = ? ORDER BY g.created_at, g.id`,
+      )
+      .all(projectId, peerId);
+    for (const row of rows) grants.revoke(projectId, row.org_id);
+    return rows.length !== 0;
+  });
 }
 
 export function listShares(

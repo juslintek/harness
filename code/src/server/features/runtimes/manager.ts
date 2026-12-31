@@ -16,9 +16,9 @@ import { createLaunch, inProcessLaunch, type Launch, type RunDeps, type RunMembe
 import { accountTag, type RunAccount } from "./launch-accounts";
 import { pidIdentity } from "./orphans";
 import {
-  getFlag,
+  admitRun,
   getRun,
-  insertRun,
+  isHalted,
   markEnded,
   markRunning,
   type RunRow,
@@ -53,10 +53,6 @@ const APPROVAL_SLACK_MS = 30_000;
 const live = new Map<string, Live>();
 const waits = new Map<string, Promise<RunRow>>();
 const listeners = new Set<(runId: string, e: NewEvent) => void>();
-
-export function isHalted(db: Database): boolean {
-  return getFlag(db, "halted") === "1";
-}
 
 export function killRun(db: Database, runId: string, reason = "killed_by_user"): boolean {
   const run = live.get(runId);
@@ -219,6 +215,7 @@ async function prepare(
   deps: RunDeps,
   spec: AgentSpec,
   input: StartInput & { id: string },
+  signal: AbortSignal,
 ): Promise<Launch | { failed: string }> {
   try {
     const reuse = input.reuseWorktreeOf ? worktreeOf(db, input.reuseWorktreeOf) : undefined;
@@ -226,7 +223,17 @@ async function prepare(
     const launch =
       spec.lane === "api"
         ? inProcessLaunch(input.repo)
-        : await createLaunch(db, deps, spec, input.id, input.repo, who, reuse, input.account);
+        : await createLaunch(
+            db,
+            deps,
+            spec,
+            input.id,
+            input.repo,
+            signal,
+            who,
+            reuse,
+            input.account,
+          );
     setStarting(db, input.id, launch.worktree, launch.branch);
     return launch;
   } catch (err) {
@@ -246,19 +253,13 @@ export async function startRun(
   spec: AgentSpec,
   input: StartInput,
 ): Promise<string> {
-  const full = { ...input, id: Bun.randomUUIDv7() };
-  insertRun(db, {
-    id: full.id,
+  const full = { ...input, id: Bun.randomUUIDv7(), accountId: input.account?.id };
+  admitRun(db, {
+    ...full,
     taskId: input.taskId ?? null,
-    member: input.member ?? null,
     chargedTo: input.candidate?.chargedTo,
     agentId: spec.id,
     model: input.model ?? null,
-    repo: input.repo,
-    prompt: input.prompt,
-    attempt: input.attempt,
-    batchId: input.batchId,
-    accountId: input.account?.id,
   });
   const run: Live = {
     db,
@@ -269,9 +270,13 @@ export async function startRun(
     pid: null,
   };
   live.set(full.id, run);
-  const launch = await prepare(db, deps, spec, full);
+  const launch = await prepare(db, deps, spec, full, run.abort.signal);
   if ("failed" in launch) {
-    waits.set(full.id, Promise.resolve(finalize(db, full.id, spec.id, "failed", launch.failed)));
+    const state = run.killReason === null ? "failed" : "killed";
+    waits.set(
+      full.id,
+      Promise.resolve(finalize(db, full.id, spec.id, state, run.killReason ?? launch.failed)),
+    );
     return full.id;
   }
   if (isHalted(db)) run.killReason ??= "halted";

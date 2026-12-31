@@ -62,8 +62,10 @@ pub const Nudge = union(enum) {
     run: struct { view_json: []const u8 },
     approval: struct { view_json: []const u8 },
     task: struct { project_id: []const u8, task_id: []const u8, kind: []const u8 },
-    chat: struct { channel_id: []const u8, message_id: []const u8, thread_root_id: ?[]const u8 },
+    chat: struct { channel_id: []const u8, message_id: []const u8, thread_root_id: ?[]const u8, deleted: bool = false },
+    chatChannels,
     dashboard,
+    memory: struct { org_id: []const u8 },
 
     /// Key order is the one the TS object literals use, so `JSON.stringify` and this agree byte
     /// for byte.
@@ -111,8 +113,16 @@ pub const Nudge = union(enum) {
                 try jw.write(c.message_id);
                 try jw.objectField("threadRootId");
                 try jw.write(c.thread_root_id);
+                if (c.deleted) {
+                    try jw.objectField("deleted");
+                    try jw.write(true);
+                }
             },
-            .dashboard => {},
+            .chatChannels, .dashboard => {},
+            .memory => |m| {
+                try jw.objectField("orgId");
+                try jw.write(m.org_id);
+            },
         }
         try jw.endObject();
     }
@@ -364,8 +374,15 @@ pub const Registry = struct {
     ) error{OutOfMemory}!usize {
         var builder = try FrameBuilder.init(registry.gpa);
         defer builder.deinit();
-        const frame = try nudgeFrame(&builder, nudge);
+        return registry.publishPreparedWhere(ctx, match, try nudgeFrame(&builder, nudge));
+    }
 
+    pub fn publishPreparedWhere(
+        registry: *Registry,
+        ctx: anytype,
+        comptime match: fn (@TypeOf(ctx), Info) bool,
+        frame: []const u8,
+    ) usize {
         registry.lock();
         defer registry.unlock();
         var delivered: usize = 0;

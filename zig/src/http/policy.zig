@@ -38,7 +38,7 @@ pub const Actor = struct {
 /// and takes the state lock itself.
 pub const Authenticator = struct {
     ctx: *anyopaque,
-    authenticate: *const fn (ctx: *anyopaque, req: *httpz.Request, res: *httpz.Response) anyerror!?Actor,
+    authenticate: *const fn (ctx: *anyopaque, req: *httpz.Request, res: *httpz.Response, origin: ?[]const u8) anyerror!?Actor,
 };
 
 /// The auth rate limiter (rate-limit.ts), asked once per request after the Origin guard. It answers
@@ -46,6 +46,7 @@ pub const Authenticator = struct {
 pub const Throttle = struct {
     ctx: *anyopaque,
     check: *const fn (ctx: *anyopaque, req: *httpz.Request, res: *httpz.Response) anyerror!bool,
+    check_desktop: ?*const fn (ctx: *anyopaque, req: *httpz.Request, res: *httpz.Response, matched_path: []const u8) anyerror!bool = null,
 };
 
 pub const Verdict = union(enum) {
@@ -58,16 +59,39 @@ pub const Verdict = union(enum) {
 
 /// sessionMiddleware, then requireInstanceAdmin when the route asks for it. With no authenticator
 /// installed nobody has a session, so this fails closed.
-pub fn sessionGate(auth: ?Authenticator, admin_required: bool, req: *httpz.Request, res: *httpz.Response) anyerror!Verdict {
+pub fn sessionGate(auth: ?Authenticator, admin_required: bool, req: *httpz.Request, res: *httpz.Response, origin: []const u8) anyerror!Verdict {
     const installed = auth orelse return .unauthorized;
-    const actor = try installed.authenticate(installed.ctx, req, res) orelse return .unauthorized;
+    const actor = try installed.authenticate(installed.ctx, req, res, origin) orelse return .unauthorized;
     if (admin_required and !actor.instance_admin) return .forbidden;
     return .{ .allow = actor };
 }
 
+pub fn matchesRoutePath(path: []const u8, pattern: []const u8) bool {
+    var actual = std.mem.splitScalar(u8, path, '/');
+    var expected = std.mem.splitScalar(u8, pattern, '/');
+    while (expected.next()) |segment| {
+        const found = actual.next() orelse return false;
+        if (std.mem.startsWith(u8, segment, ":")) {
+            if (found.len == 0) return false;
+        } else if (!std.mem.eql(u8, found, segment)) return false;
+    }
+    return actual.next() == null;
+}
+
+pub fn unmatchedAdminRequired(path: []const u8) bool {
+    inline for (.{
+        "/api/runs",       "/api/halt",         "/api/agents", "/api/search",       "/api/usage",  "/api/quota",
+        "/api/router",     "/api/policies",     "/api/tunnel", "/api/integrations", "/api/deploy", "/api/federation",
+        "/api/selfupdate", "/api/notify/email",
+    }) |base| {
+        if (std.mem.eql(u8, path, base) or std.mem.startsWith(u8, path, base ++ "/")) return true;
+    }
+    return false;
+}
+
 /// Paths an agent or a local probe may reach by Host 127.0.0.1:<port>.
 /// `LOOPBACK_PATHS` in middleware.ts:25.
-pub const loopback_paths = [_][]const u8{ "/mcp", "/api/guard/hook", "/api/health" };
+pub const loopback_paths = [_][]const u8{ "/mcp", "/mcp/local", "/api/guard/hook", "/api/health", "/api/onboarding/status" };
 
 pub fn isLoopbackPath(path: []const u8) bool {
     for (loopback_paths) |allowed| if (std.mem.eql(u8, path, allowed)) return true;
@@ -91,6 +115,32 @@ pub fn isLoopbackHost(host: ?[]const u8, port: u16) bool {
     return std.mem.eql(u8, host orelse return false, loopback_host);
 }
 
+pub fn isLoopbackAddress(address: std.Io.net.IpAddress) bool {
+    return switch (address) {
+        .ip4 => |ip| std.mem.eql(u8, &ip.bytes, &.{ 127, 0, 0, 1 }),
+        .ip6 => |ip| std.mem.eql(u8, &ip.bytes, &.{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }) or
+            std.mem.eql(u8, &ip.bytes, &.{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 127, 0, 0, 1 }),
+    };
+}
+
+fn proxyHeader(name: []const u8) bool {
+    inline for (.{ "forwarded", "via", "x-host", "x-real-ip" }) |exact| {
+        if (std.ascii.eqlIgnoreCase(name, exact)) return true;
+    }
+    inline for (.{ "x-forwarded-", "x-original-", "x-proxy-", "proxy-" }) |prefix| {
+        if (std.ascii.startsWithIgnoreCase(name, prefix)) return true;
+    }
+    return false;
+}
+
+pub fn isDirectLoopback(req: *const httpz.Request) bool {
+    if (req.headers.len == req.headers.keys.len or !isLoopbackAddress(req.address)) return false;
+    for (req.headers.keys[0..req.headers.len]) |key| {
+        if (proxyHeader(key)) return false;
+    }
+    return true;
+}
+
 /// `SAFE_METHODS`, middleware.ts:22. The method comes off the wire as a token, so compare text.
 pub fn isSafeMethod(method: []const u8) bool {
     return std.mem.eql(u8, method, "GET") or std.mem.eql(u8, method, "HEAD") or std.mem.eql(u8, method, "OPTIONS");
@@ -104,7 +154,50 @@ pub fn isApiPath(path: []const u8) bool {
 /// mutationOriginGuard, middleware.ts:45-49, mounted on `/api/*` in http.ts:187: any method that is
 /// not GET, HEAD or OPTIONS must carry exactly the configured Origin.
 pub fn mutationNeedsOrigin(method: []const u8, path: []const u8) bool {
-    return isApiPath(path) and !isSafeMethod(method);
+    return (isApiPath(path) or isOauthSessionPath(path)) and !isSafeMethod(method);
+}
+
+pub fn isOauthSessionPath(path: []const u8) bool {
+    inline for (.{ "/oauth/consent", "/oauth/consent/options", "/oauth/consent/verify", "/oauth/deny" }) |selected| {
+        if (std.mem.eql(u8, path, selected)) return true;
+    }
+    return false;
+}
+
+/// Mobile enrollment may omit Origin only when the explicit mobile header is present and the
+/// request does not carry a browser session cookie (`middleware.ts:isAllowedWithoutOrigin`).
+pub fn mobileEnrollmentMayOmitOrigin(method: []const u8, path: []const u8, mobile_header: ?[]const u8, cookie_header: ?[]const u8) bool {
+    if (!std.mem.eql(u8, method, "POST") or !std.mem.eql(u8, mobile_header orelse return false, "1")) return false;
+    if (cookie_header) |cookie| if (cookie.len > 0) return false;
+    if (std.mem.eql(u8, path, "/api/auth/mobile/pair/options") or
+        std.mem.eql(u8, path, "/api/auth/mobile/pair/verify") or
+        std.mem.eql(u8, path, "/api/auth/mobile/cloudflare/options") or
+        std.mem.eql(u8, path, "/api/auth/mobile/cloudflare/verify")) return true;
+
+    const prefix = "/api/auth/mobile/enroll/";
+    if (!std.mem.startsWith(u8, path, prefix)) return false;
+    const remainder = path[prefix.len..];
+    const slash = std.mem.findScalar(u8, remainder, '/') orelse return false;
+    if (slash == 0) return false;
+    const action = remainder[slash + 1 ..];
+    return std.mem.eql(u8, action, "options") or std.mem.eql(u8, action, "verify");
+}
+
+pub fn mobileBearerMayOmitOrigin(authorization: ?[]const u8) bool {
+    const header = authorization orelse return false;
+    const prefix = "Bearer hmob_";
+    if (!std.mem.startsWith(u8, header, prefix)) return false;
+    const token = header[prefix.len..];
+    if (token.len < 40 or token.len > 50) return false;
+    for (token) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '_' and ch != '-') return false;
+    return true;
+}
+
+pub fn mutationOriginAllowed(method: []const u8, path: []const u8, request_origin: ?[]const u8, expected_origin: []const u8, authorization: ?[]const u8, mobile_header: ?[]const u8, cookie_header: ?[]const u8) bool {
+    if (!mutationNeedsOrigin(method, path)) return true;
+    if (request_origin) |header| return originMatches(header, expected_origin);
+    if (mobileBearerMayOmitOrigin(authorization)) return true;
+    return mobileEnrollmentMayOmitOrigin(method, path, mobile_header, cookie_header);
 }
 
 /// The exact comparison of both origin guards: `c.req.header("origin") !== origin`.
@@ -164,17 +257,38 @@ test "policy: origin must match exactly" {
     try t.expect(!originMatches(null, "http://localhost:4100"));
 }
 
+test "policy: only explicit cookie-free mobile enrollment can omit Origin" {
+    const t = std.testing;
+    try t.expect(mobileEnrollmentMayOmitOrigin("POST", "/api/auth/mobile/enroll/code/options", "1", null));
+    try t.expect(mobileEnrollmentMayOmitOrigin("POST", "/api/auth/mobile/enroll/code/verify", "1", null));
+    try t.expect(mobileEnrollmentMayOmitOrigin("POST", "/api/auth/mobile/enroll/code/options", "1", ""));
+    try t.expect(!mobileEnrollmentMayOmitOrigin("GET", "/api/auth/mobile/enroll/code/options", "1", null));
+    try t.expect(!mobileEnrollmentMayOmitOrigin("POST", "/api/auth/mobile/enroll/code/options", null, null));
+    try t.expect(!mobileEnrollmentMayOmitOrigin("POST", "/api/auth/mobile/enroll/code/options", "1", "harness_session=x"));
+    try t.expect(!mobileEnrollmentMayOmitOrigin("POST", "/api/auth/mobile/enroll//options", "1", null));
+    try t.expect(!mobileEnrollmentMayOmitOrigin("POST", "/api/auth/mobile/enroll/code/extra/options", "1", null));
+    try t.expect(!mobileEnrollmentMayOmitOrigin("POST", "/api/auth/enroll/code/options", "1", null));
+    try t.expect(mobileBearerMayOmitOrigin("Bearer hmob_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJK"));
+    try t.expect(!mobileBearerMayOmitOrigin("Bearer hmob_short"));
+    try t.expect(!mobileBearerMayOmitOrigin("bearer hmob_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJK"));
+    try t.expect(!mobileBearerMayOmitOrigin("Bearer hmob_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ,"));
+    try t.expect(mutationOriginAllowed("POST", "/api/auth/orgs", "https://harness.test", "https://harness.test", null, null, null));
+    try t.expect(!mutationOriginAllowed("POST", "/api/auth/mobile/enroll/code/options", "https://evil.test", "https://harness.test", "Bearer hmob_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJK", "1", null));
+    try t.expect(mutationOriginAllowed("POST", "/api/auth/mobile/enroll/code/options", null, "https://harness.test", null, "1", null));
+    try t.expect(mutationOriginAllowed("POST", "/api/orgs", null, "https://harness.test", "Bearer hmob_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJK", null, null));
+}
+
 test "policy: a session route fails closed when no authenticator is installed" {
     var web = httpz.testing.init(.{});
     defer web.deinit();
-    const verdict = try sessionGate(null, false, web.req, web.res);
+    const verdict = try sessionGate(null, false, web.req, web.res, "http://localhost:4100");
     try std.testing.expectEqual(Verdict.unauthorized, verdict);
 }
 
 const FakeAuth = struct {
     actor: ?Actor,
 
-    fn authenticate(ctx: *anyopaque, _: *httpz.Request, _: *httpz.Response) anyerror!?Actor {
+    fn authenticate(ctx: *anyopaque, _: *httpz.Request, _: *httpz.Response, _: ?[]const u8) anyerror!?Actor {
         const self: *FakeAuth = @ptrCast(@alignCast(ctx));
         return self.actor;
     }
@@ -189,12 +303,12 @@ test "policy: session gate maps the authenticator's answer" {
     defer web.deinit();
 
     var nobody: FakeAuth = .{ .actor = null };
-    try std.testing.expectEqual(Verdict.unauthorized, try sessionGate(nobody.installed(), false, web.req, web.res));
+    try std.testing.expectEqual(Verdict.unauthorized, try sessionGate(nobody.installed(), false, web.req, web.res, "http://localhost:4100"));
 
     var member: FakeAuth = .{ .actor = .{} };
-    try std.testing.expectEqual(Verdict{ .allow = .{} }, try sessionGate(member.installed(), false, web.req, web.res));
-    try std.testing.expectEqual(Verdict.forbidden, try sessionGate(member.installed(), true, web.req, web.res));
+    try std.testing.expectEqual(Verdict{ .allow = .{} }, try sessionGate(member.installed(), false, web.req, web.res, "http://localhost:4100"));
+    try std.testing.expectEqual(Verdict.forbidden, try sessionGate(member.installed(), true, web.req, web.res, "http://localhost:4100"));
 
     var admin: FakeAuth = .{ .actor = .{ .instance_admin = true } };
-    try std.testing.expectEqual(Verdict{ .allow = .{ .instance_admin = true } }, try sessionGate(admin.installed(), true, web.req, web.res));
+    try std.testing.expectEqual(Verdict{ .allow = .{ .instance_admin = true } }, try sessionGate(admin.installed(), true, web.req, web.res, "http://localhost:4100"));
 }

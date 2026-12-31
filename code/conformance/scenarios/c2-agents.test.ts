@@ -169,6 +169,31 @@ test("C2-agents-link: needs a fresh step-up, a known agent and a boolean [phase:
   expect(list.find((agent) => agent.id === "alpha")?.enabled).toBe(true);
 });
 
+test("C2-agents-link: enabling creates a default account and relinking retains it [phase:2] [slice:agents]", async () => {
+  const server = await lazy.get();
+  const client = api(server, fresh);
+  const list = () => client.json<unknown[]>("GET", "/api/agents/beta/accounts");
+  const link = (enabled: boolean) =>
+    client.json("POST", "/api/agents/beta/link", { body: { enabled } });
+  expect(await list()).toEqual([]);
+  expect(await link(true)).toEqual({ ok: true });
+  const linked = await list();
+  expect(linked).toMatchObject([
+    {
+      id: "default:beta",
+      runtime: "beta",
+      kind: "login",
+      label: "default",
+      home: null,
+      state: "unknown",
+      maxConcurrent: 2,
+    },
+  ]);
+  expect(await link(false)).toEqual({ ok: true });
+  expect(await link(true)).toEqual({ ok: true });
+  expect(await list()).toEqual(linked);
+});
+
 test("C2-agents-keys: validation, the secrets file and where a key comes from [phase:2] [slice:agents]", async () => {
   const server = await lazy.get();
   const secret = "sk-test-0123456789abcdefghij";

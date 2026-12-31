@@ -30,6 +30,7 @@ fn call(server: *Server, method: httpz.Method, path: []const u8, pairs: []const 
     web.req.method = method;
     web.url(path);
     for (pairs) |pair| web.header(pair[0], pair[1]);
+    web.req.address = .{ .ip4 = .loopback(0) };
     server.chain(web.req, web.res, routeFor(method, path)) catch |err| server.uncaughtError(web.req, web.res, err);
     return web;
 }
@@ -57,7 +58,7 @@ test "http: health answers with the instance facts on the browser host and on lo
         var web = try call(&server, .GET, "/api/health", &.{.{ "host", host }});
         defer web.deinit();
         try web.expectStatus(200);
-        try web.expectBody("{\"ok\":true,\"instanceId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"0.0.0\"}");
+        try web.expectBody("{\"ok\":true,\"instanceId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"0.1.0\"}");
         try web.expectHeader("content-type", "application/json");
         try web.expectHeader("X-Content-Type-Options", "nosniff");
     }
@@ -164,7 +165,7 @@ test "http: session routes fail closed with no authenticator" {
 const StubAuth = struct {
     actor: ?policy.Actor,
 
-    fn authenticate(ctx: *anyopaque, _: *httpz.Request, _: *httpz.Response) anyerror!?policy.Actor {
+    fn authenticate(ctx: *anyopaque, _: *httpz.Request, _: *httpz.Response, _: ?[]const u8) anyerror!?policy.Actor {
         const self: *StubAuth = @ptrCast(@alignCast(ctx));
         return self.actor;
     }
@@ -323,7 +324,7 @@ test "http: real socket, health, secure headers and the printed port" {
     const response = try fixture.get("GET", "/api/health", try fixture.hostHeader(&host_buf, "localhost"), "Origin: x\r\n");
     defer testing.allocator.free(response);
     try testing.expectEqual(@as(u16, 200), try statusOf(response));
-    try testing.expectEqualStrings("{\"ok\":true,\"instanceId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"0.0.0\"}", bodyOf(response));
+    try testing.expectEqualStrings("{\"ok\":true,\"instanceId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"0.1.0\"}", bodyOf(response));
     try testing.expectEqualStrings("application/json", headerOf(response, "content-type").?);
     for (@import("headers.zig").secure_headers) |pair| try testing.expectEqualStrings(pair[1], headerOf(response, pair[0]).?);
 
@@ -448,11 +449,12 @@ test "http: real socket, ambiguous framing and duplicate hosts are refused" {
     try testing.expectEqual(@as(u16, 400), try statusOf(doubled));
 }
 
-test "http: real socket, dist files bypass the host guard and carry no secure headers" {
+test "desktop HTTP: approval HTML rejects framing and non-HTML dist behavior is preserved" {
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(io, .{ .sub_path = "index.html", .data = "<p>shell</p>" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "approval.html", .data = "<p>shell</p>" });
     try tmp.dir.writeFile(io, .{ .sub_path = "sw.js", .data = "self" });
     try tmp.dir.writeFile(io, .{ .sub_path = "outside-marker", .data = "x" });
     const dist = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
@@ -461,27 +463,60 @@ test "http: real socket, dist files bypass the host guard and carry no secure he
     const fixture = try Fixture.create(.{ .host = "127.0.0.1", .port = 0, .ui_dist = dist });
     defer fixture.destroy();
 
-    const entry = try fixture.get("GET", "/_app", "evil.test", "");
-    defer testing.allocator.free(entry);
-    try testing.expectEqual(@as(u16, 200), try statusOf(entry));
-    try testing.expectEqualStrings("<p>shell</p>", bodyOf(entry));
-    try testing.expect(headerOf(entry, "x-frame-options") == null);
-
-    const root = try fixture.get("GET", "/", "evil.test", "");
-    defer testing.allocator.free(root);
-    try testing.expectEqualStrings("<p>shell</p>", bodyOf(root));
+    for ([_][]const u8{ "/", "/_app", "/approval.html" }) |path| {
+        const document = try fixture.get("GET", path, "evil.test", "");
+        defer testing.allocator.free(document);
+        try testing.expectEqual(@as(u16, 200), try statusOf(document));
+        try testing.expectEqualStrings("<p>shell</p>", bodyOf(document));
+        try testing.expectEqualStrings("frame-ancestors 'none'", headerOf(document, "content-security-policy").?);
+        try testing.expectEqualStrings("DENY", headerOf(document, "x-frame-options").?);
+        try testing.expectEqualStrings("no-referrer", headerOf(document, "referrer-policy").?);
+    }
 
     const worker = try fixture.get("GET", "/sw.js", "evil.test", "");
     defer testing.allocator.free(worker);
     try testing.expectEqualStrings("no-cache", headerOf(worker, "cache-control").?);
     try testing.expectEqualStrings("/", headerOf(worker, "service-worker-allowed").?);
+    try testing.expect(headerOf(worker, "x-frame-options") == null);
 
     const traversal = try fixture.get("GET", "/..%2f..%2fetc%2fpasswd", "evil.test", "");
     defer testing.allocator.free(traversal);
     try testing.expectEqual(@as(u16, 403), try statusOf(traversal));
 }
 
-test "http: real socket, a configured origin replaces localhost in the guards" {
+test "desktop HTTP: canonical create paths share the limiter and unmatched replies disable caching" {
+    var app = App.init(testing.allocator, testing.io);
+    var limiter = @import("../auth/middleware.zig").RateLimiter.init(testing.allocator, &app, false);
+    defer limiter.deinit();
+    const fixture = try Fixture.create(.{ .host = "127.0.0.1", .port = 0, .origin = "https://harness.example.com", .throttle = limiter.throttle() });
+    defer fixture.destroy();
+    const host = "harness.example.com";
+    const origin_line = "Origin: https://harness.example.com\r\n";
+    const alias = try fixture.get("POST", "/api/auth/desktop/requests/", host, origin_line);
+    defer testing.allocator.free(alias);
+    try testing.expectEqual(@as(u16, 401), try statusOf(alias));
+    try testing.expectEqualStrings("no-store", headerOf(alias, "cache-control").?);
+    for (0..10) |_| {
+        const response = try fixture.get("POST", "/api/auth/desktop/requests", host, origin_line);
+        defer testing.allocator.free(response);
+        try testing.expectEqual(@as(u16, 400), try statusOf(response));
+    }
+    const limited = try fixture.get("POST", "/api/auth/desktop/requests", host, origin_line);
+    defer testing.allocator.free(limited);
+    try testing.expectEqual(@as(u16, 429), try statusOf(limited));
+    try testing.expect(headerOf(limited, "retry-after") != null);
+
+    const exhausted_alias = try fixture.get("POST", "/api/auth/desktop/requests/", host, origin_line);
+    defer testing.allocator.free(exhausted_alias);
+    try testing.expectEqual(@as(u16, 401), try statusOf(exhausted_alias));
+
+    const unmatched = try fixture.get("GET", "/api/auth/desktop/not-a-route", host, "");
+    defer testing.allocator.free(unmatched);
+    try testing.expectEqual(@as(u16, 401), try statusOf(unmatched));
+    try testing.expectEqualStrings("no-store", headerOf(unmatched, "cache-control").?);
+}
+
+test "http: real socket, a configured public origin and direct localhost stay separate" {
     const fixture = try Fixture.create(.{ .host = "127.0.0.1", .port = 0, .origin = "https://harness.example.com" });
     defer fixture.destroy();
 
@@ -496,6 +531,16 @@ test "http: real socket, a configured origin replaces localhost in the guards" {
     const right = try fixture.get("POST", "/api/auth/email/request", "harness.example.com", "Origin: https://harness.example.com\r\n");
     defer testing.allocator.free(right);
     try testing.expectEqual(@as(u16, 400), try statusOf(right));
+
+    var host_buffer: [32]u8 = undefined;
+    const local_host = try fixture.hostHeader(&host_buffer, "localhost");
+    const direct = try fixture.get("GET", "/api/health", local_host, "");
+    defer testing.allocator.free(direct);
+    try testing.expectEqual(@as(u16, 200), try statusOf(direct));
+
+    const forwarded = try fixture.get("GET", "/api/health", local_host, "Forwarded: host=harness.example.com\r\n");
+    defer testing.allocator.free(forwarded);
+    try testing.expectEqual(@as(u16, 403), try statusOf(forwarded));
 }
 
 fn stopSoon(io: std.Io) void {
@@ -504,13 +549,37 @@ fn stopSoon(io: std.Io) void {
 }
 
 test "http: run twice in one process on port 0" {
+    const Lifecycle = struct {
+        port: u16 = 0,
+        listener_open_at_stop: bool = false,
+
+        fn start(ctx: *anyopaque, port: u16, _: *std.Io.Writer) !void {
+            const lifecycle: *@This() = @ptrCast(@alignCast(ctx));
+            lifecycle.port = port;
+        }
+
+        fn beforeStop(ctx: *anyopaque) void {
+            const lifecycle: *@This() = @ptrCast(@alignCast(ctx));
+            const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(lifecycle.port) };
+            const stream = address.connect(testing.io, .{ .mode = .stream }) catch return;
+            stream.close(testing.io);
+            lifecycle.listener_open_at_stop = true;
+        }
+    };
     var app = App.init(testing.allocator, testing.io);
     for (0..2) |_| {
         // Not stdout: under `zig build test` it carries the test runner's protocol.
         var discard: std.Io.Writer.Discarding = .init(&.{});
         const stopper = try std.Thread.spawn(.{}, stopSoon, .{testing.io});
         defer stopper.join();
-        try server_mod.run(testing.allocator, testing.io, &app, fake_health, .{ .host = "127.0.0.1", .port = 0, .threads = 2 }, &discard.writer);
+        var lifecycle: Lifecycle = .{};
+        try server_mod.run(testing.allocator, testing.io, &app, fake_health, .{
+            .host = "127.0.0.1",
+            .port = 0,
+            .threads = 2,
+            .on_listening = .{ .ctx = &lifecycle, .call = Lifecycle.start, .before_stop = Lifecycle.beforeStop },
+        }, &discard.writer);
+        try testing.expect(lifecycle.listener_open_at_stop);
     }
 }
 

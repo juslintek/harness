@@ -98,6 +98,152 @@ pub fn task(db: sqlite.Db, arena: Allocator, id: []const u8) Error!?TaskView {
     return oneTask(db, arena, id);
 }
 
+pub const Status = enum { backlog, todo, in_progress, in_review, done, blocked, cancelled };
+pub const Move = struct { to: Status, beforeId: ?[]const u8 = null };
+pub const Transition = union(enum) { checkout, release, move: Move };
+pub const TransitionResult = union(enum) {
+    task: TaskView,
+    not_found,
+    held: []const u8,
+    deps_open: []const i64,
+    children_open: []const i64,
+};
+
+const open_status = "status NOT IN ('done', 'cancelled')";
+const open_deps =
+    "FROM task_deps d JOIN tasks t ON t.id = d.depends_on WHERE d.task_id = ";
+
+fn openNumbers(db: sqlite.Db, arena: Allocator, sql: []const u8, id: []const u8) Error![]const i64 {
+    const stmt = try codes.prepared(db, sql, &.{.{ .text = id }});
+    defer stmt.finalize();
+    var numbers: std.ArrayList(i64) = .empty;
+    while (try stmt.step()) try numbers.append(arena, stmt.int(0));
+    return numbers.items;
+}
+
+fn checkoutLocked(db: sqlite.Db, arena: Allocator, current: TaskView, member_id: []const u8, now: i64) Error!?TransitionResult {
+    const touched = try codes.touched(db, "UPDATE tasks SET checked_out_at = CASE WHEN holder_id = ?1 THEN checked_out_at ELSE ?2 END, " ++
+        "holder_id = ?1, status = 'in_progress', updated_at = ?2 " ++
+        "WHERE id = ?3 AND (holder_id IS NULL OR holder_id = ?1) AND " ++ open_status ++
+        " AND NOT EXISTS (SELECT 1 " ++ open_deps ++ "?3 AND t." ++ open_status ++ ") RETURNING id", &.{ .{ .text = member_id }, .{ .int = now }, .{ .text = current.id } });
+    if (touched == 1) return null;
+    if (std.mem.eql(u8, current.status, "done") or std.mem.eql(u8, current.status, "cancelled")) return .not_found;
+    if (current.holderId) |holder| {
+        if (!std.mem.eql(u8, holder, member_id)) return .{ .held = holder };
+    }
+    return .{ .deps_open = try openNumbers(db, arena, "SELECT t.number " ++ open_deps ++ "? AND t." ++ open_status ++ " ORDER BY t.number", current.id) };
+}
+
+fn nextRank(db: sqlite.Db, project_id: []const u8, status: []const u8) Error!f64 {
+    const stmt = try codes.prepared(db, "SELECT COALESCE(MAX(rank), 0) + 1 FROM tasks WHERE project_id = ? AND status = ?", &.{ .{ .text = project_id }, .{ .text = status } });
+    defer stmt.finalize();
+    if (!try stmt.step()) return error.CorruptRow;
+    return stmt.real(0);
+}
+
+fn predecessorRank(db: sqlite.Db, current: TaskView, before: TaskView) Error!?f64 {
+    const stmt = try codes.prepared(db, "SELECT MAX(rank) FROM tasks WHERE project_id = ? AND status = ? AND id <> ? AND rank < ?", &.{ .{ .text = current.projectId }, .{ .text = before.status }, .{ .text = current.id } });
+    defer stmt.finalize();
+    try stmt.bindReal(4, before.rank);
+    if (!try stmt.step()) return error.CorruptRow;
+    return if (stmt.isNull(0)) null else stmt.real(0);
+}
+
+fn rankFor(db: sqlite.Db, arena: Allocator, current: TaskView, status: []const u8, before_id: ?[]const u8) Error!f64 {
+    const id = before_id orelse return nextRank(db, current.projectId, status);
+    const before = try oneTask(db, arena, id) orelse return nextRank(db, current.projectId, status);
+    if (!std.mem.eql(u8, before.projectId, current.projectId) or !std.mem.eql(u8, before.status, status)) {
+        return nextRank(db, current.projectId, status);
+    }
+
+    const lo = try predecessorRank(db, current, before) orelse return before.rank - 1;
+    const midpoint = (lo + before.rank) / 2;
+    if (midpoint > lo and midpoint < before.rank) return midpoint;
+
+    try codes.execute(db,
+        \\UPDATE tasks SET rank = r.n FROM (
+        \\ SELECT id, ROW_NUMBER() OVER (ORDER BY rank, number) AS n FROM tasks
+        \\ WHERE project_id = ? AND status = ?) r
+        \\WHERE tasks.id = r.id
+    , &.{ .{ .text = current.projectId }, .{ .text = status } });
+    const normalized = (try oneTask(db, arena, id)) orelse return error.CorruptRow;
+    const new_lo = try predecessorRank(db, current, normalized) orelse return normalized.rank - 1;
+    return (new_lo + normalized.rank) / 2;
+}
+
+fn keepsCheckout(to: Status) bool {
+    return to == .in_review or to == .blocked or to == .in_progress;
+}
+
+fn applyMove(db: sqlite.Db, arena: Allocator, current: TaskView, move: Move, now: i64) Error!void {
+    const rank = try rankFor(db, arena, current, @tagName(move.to), move.beforeId);
+    const keep = keepsCheckout(move.to);
+    const stmt = try codes.prepared(db,
+        \\UPDATE tasks SET status = ?1, updated_at = ?2,
+        \\ holder_id = CASE WHEN ?3 THEN holder_id END,
+        \\ checked_out_at = CASE WHEN ?3 THEN checked_out_at END,
+        \\ rank = ?5 WHERE id = ?4
+    , &.{ .{ .text = @tagName(move.to) }, .{ .int = now }, .{ .int = @intFromBool(keep) }, .{ .text = current.id } });
+    defer stmt.finalize();
+    try stmt.bindReal(5, rank);
+    _ = try stmt.step();
+}
+
+fn requireLocalLease(db: sqlite.Db, project_id: []const u8) (Error || error{RemoteLeaseUnavailable})!void {
+    if (try codes.exists(db, "SELECT 1 FROM projects WHERE id = ? AND home_instance <> ''", &.{.{ .text = project_id }})) {
+        return error.RemoteLeaseUnavailable;
+    }
+}
+
+pub fn releaseHeldBy(db: sqlite.Db, arena: Allocator, project_id: []const u8, org_id: []const u8, now: i64) Error![]const []const u8 {
+    const stmt = try codes.prepared(db,
+        \\UPDATE tasks SET holder_id = NULL, checked_out_at = NULL, updated_at = ?
+        \\WHERE project_id = ? AND holder_id IN (SELECT id FROM members WHERE org_id = ?)
+        \\RETURNING id
+    , &.{ .{ .int = now }, .{ .text = project_id }, .{ .text = org_id } });
+    defer stmt.finalize();
+    var changed: std.ArrayList([]const u8) = .empty;
+    while (try stmt.step()) try changed.append(arena, (try stmt.textAlloc(arena, 0)) orelse return error.CorruptRow);
+    return changed.items;
+}
+
+pub fn transitionLocked(
+    db: sqlite.Db,
+    arena: Allocator,
+    current: TaskView,
+    member_id: []const u8,
+    action: Transition,
+    now: i64,
+) (Error || error{RemoteLeaseUnavailable})!TransitionResult {
+    switch (action) {
+        .checkout => {
+            try requireLocalLease(db, current.projectId);
+            if (try checkoutLocked(db, arena, current, member_id, now)) |refusal| return refusal;
+        },
+        .release => {
+            try requireLocalLease(db, current.projectId);
+            const touched = try codes.touched(db, "UPDATE tasks SET holder_id = NULL, checked_out_at = NULL, updated_at = ? WHERE id = ? AND holder_id = ? RETURNING id", &.{ .{ .int = now }, .{ .text = current.id }, .{ .text = member_id } });
+            if (touched == 0) return .{ .held = current.holderId orelse "" };
+        },
+        .move => |move| {
+            if (current.holderId) |holder| {
+                if (!std.mem.eql(u8, holder, member_id)) return .{ .held = holder };
+            }
+            if (move.to == .in_progress or (!keepsCheckout(move.to) and (current.holderId != null or current.checkedOutAt != null))) {
+                try requireLocalLease(db, current.projectId);
+            }
+            if (move.to == .in_progress) {
+                if (try checkoutLocked(db, arena, current, member_id, now)) |refusal| return refusal;
+            } else if (move.to == .done) {
+                const open = try openNumbers(db, arena, "SELECT number FROM tasks WHERE parent_id = ? AND " ++ open_status ++ " ORDER BY number", current.id);
+                if (open.len != 0) return .{ .children_open = open };
+            }
+            try applyMove(db, arena, current, move, now);
+        },
+    }
+    return .{ .task = (try oneTask(db, arena, current.id)) orelse return error.CorruptRow };
+}
+
 pub fn editHash(arena: Allocator, row: TaskView) Error![64]u8 {
     const estimate: ?f64 = if (row.estimateMinutes) |minutes| @floatFromInt(minutes) else null;
     const bytes = try std.json.Stringify.valueAlloc(arena, .{ row.id, row.title, row.description, estimate, row.assigneeId }, .{});
@@ -211,6 +357,27 @@ pub fn tasks(db: sqlite.Db, arena: Allocator, project_id: []const u8, status: ?[
     return rows.items;
 }
 
+pub const DependencyChange = enum { different_project, cycle, ok };
+
+pub fn changeDependency(db: sqlite.Db, source: TaskView, other: TaskView, add: bool) Error!DependencyChange {
+    if (!std.mem.eql(u8, source.projectId, other.projectId)) return .different_project;
+
+    const params: []const codes.Param = &.{ .{ .text = source.id }, .{ .text = other.id } };
+    if (add) {
+        const reach = try codes.prepared(db,
+            \\WITH RECURSIVE reach(id) AS (
+            \\    SELECT ?2 UNION SELECT d.depends_on FROM task_deps d JOIN reach r ON d.task_id = r.id
+            \\) SELECT 1 FROM reach WHERE id = ?1
+        , params);
+        defer reach.finalize();
+        if (try reach.step()) return .cycle;
+        try codes.execute(db, "INSERT OR IGNORE INTO task_deps (task_id, depends_on) VALUES (?, ?)", params);
+    } else {
+        try codes.execute(db, "DELETE FROM task_deps WHERE task_id = ? AND depends_on = ?", params);
+    }
+    return .ok;
+}
+
 pub fn dependencies(db: sqlite.Db, arena: Allocator, project_id: []const u8) Error![]Dependency {
     const stmt = try codes.prepared(db, "SELECT d.task_id, d.depends_on FROM task_deps d JOIN tasks t ON t.id = d.task_id WHERE t.project_id = ?", &.{.{ .text = project_id }});
     defer stmt.finalize();
@@ -261,6 +428,12 @@ fn writerForProject(db: sqlite.Db, arena: Allocator, project: orgs.ProjectRow, m
     if (!try stmt.step()) return false;
     const permission = try str(stmt, arena, 0);
     return writable(member.role) and std.mem.eql(u8, permission, "write");
+}
+
+pub fn canAssign(db: sqlite.Db, arena: Allocator, project_id: []const u8, member_id: []const u8) Error!bool {
+    const project = try orgs.projectById(db, arena, project_id) orelse return false;
+    const member = try orgs.memberById(db, arena, member_id) orelse return false;
+    return writerForProject(db, arena, project, member);
 }
 
 pub fn projectWriters(db: sqlite.Db, arena: Allocator, project_id: []const u8) Error![]ProjectMemberView {

@@ -2,6 +2,10 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
+const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+
+export const hostnameSchema: z.ZodString = z.string().max(253).toLowerCase().regex(HOSTNAME);
+
 export const providerSchema: z.ZodEnum<{
   "tailscale-serve": "tailscale-serve";
   "tailscale-funnel": "tailscale-funnel";

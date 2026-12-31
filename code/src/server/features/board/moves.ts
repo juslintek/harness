@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { Status, TaskView } from "../../../shared/board";
-import { emit, getTask, nextRank } from "./repo";
+import { BoardError, emit, getTask, nextRank, type TaskChange } from "./repo";
 
 export type MoveResult =
   | { ok: true; task: TaskView }
@@ -59,13 +59,18 @@ function tryCheckout(db: Database, taskId: string, memberId: string): MoveResult
   return { ok: true, task: getTask(db, taskId) as TaskView };
 }
 
-export function checkout(db: Database, taskId: string, memberId: string): MoveResult {
+export function checkout(
+  db: Database,
+  taskId: string,
+  memberId: string,
+  notify: (change: TaskChange) => void = emit,
+): MoveResult {
   const r = tryCheckout(db, taskId, memberId);
-  if (r.ok) emit({ kind: "checked_out", task: r.task, by: memberId });
+  if (r.ok) notify({ kind: "checked_out", task: r.task, by: memberId });
   return r;
 }
 
-export function release(db: Database, taskId: string, memberId: string): MoveResult {
+function tryRelease(db: Database, taskId: string, memberId: string): MoveResult {
   const res = db
     .query(
       "UPDATE tasks SET holder_id = NULL, checked_out_at = NULL, updated_at = ? WHERE id = ? AND holder_id = ?",
@@ -76,21 +81,38 @@ export function release(db: Database, taskId: string, memberId: string): MoveRes
     if (!task) return { ok: false, reason: "not_found" };
     return { ok: false, reason: "held", holderId: task.holderId ?? "" };
   }
-  const task = getTask(db, taskId) as TaskView;
-  emit({ kind: "released", task, by: memberId });
-  return { ok: true, task };
+  return { ok: true, task: getTask(db, taskId) as TaskView };
+}
+
+export function release(
+  db: Database,
+  taskId: string,
+  memberId: string,
+  notify: (change: TaskChange) => void = emit,
+): MoveResult {
+  const result = tryRelease(db, taskId, memberId);
+  if (result.ok) notify({ kind: "released", task: result.task, by: memberId });
+  return result;
 }
 
 // A grantee org that lost write access must not keep tasks checked out in the project: nobody
 // there can finish or release them. Status stays, so the work is visible and can be picked up again.
-export function releaseHeldBy(db: Database, projectId: string, orgId: string): void {
+export function releaseHeldBy(
+  db: Database,
+  projectId: string,
+  orgId: string,
+  notify: (change: TaskChange) => void = emit,
+): void {
   const held = db
     .query<{ id: string; holder_id: string }, [string, string]>(
       `SELECT t.id, t.holder_id FROM tasks t JOIN members m ON m.id = t.holder_id
         WHERE t.project_id = ? AND m.org_id = ?`,
     )
     .all(projectId, orgId);
-  for (const { id, holder_id } of held) release(db, id, holder_id);
+  for (const { id, holder_id } of held) {
+    const result = tryRelease(db, id, holder_id);
+    if (result.ok) notify({ kind: "released", task: result.task, by: holder_id });
+  }
 }
 
 // Ranks are midpoints, so repeated inserts into one gap eventually stop yielding a value strictly
@@ -130,13 +152,16 @@ function rankFor(db: Database, task: TaskView, to: Status, beforeId?: string): n
   return gapBefore(db, task, getTask(db, before.id) as TaskView).rank;
 }
 
+function keepsCheckout(to: Status): boolean {
+  return to === "in_review" || to === "blocked" || to === "in_progress";
+}
+
 function applyMove(db: Database, taskId: string, to: Status, rank: number): void {
-  const keep = to === "in_review" || to === "blocked" || to === "in_progress" ? 1 : 0;
   db.query(
     `UPDATE tasks SET status = ?1, rank = ?2, updated_at = ?3,
        holder_id = CASE WHEN ?4 THEN holder_id END,
        checked_out_at = CASE WHEN ?4 THEN checked_out_at END WHERE id = ?5`,
-  ).run(to, rank, Date.now(), keep, taskId);
+  ).run(to, rank, Date.now(), keepsCheckout(to) ? 1 : 0, taskId);
 }
 
 function tryMove(db: Database, taskId: string, to: Status, by: string, beforeId?: string) {
@@ -144,6 +169,15 @@ function tryMove(db: Database, taskId: string, to: Status, by: string, beforeId?
   if (!task) return { ok: false, reason: "not_found" } as const;
   if (task.holderId !== null && task.holderId !== by) {
     return { ok: false, reason: "held", holderId: task.holderId } as const;
+  }
+  const changesCheckout =
+    to === "in_progress" ||
+    (!keepsCheckout(to) && (task.holderId !== null || task.checkedOutAt !== null));
+  if (
+    changesCheckout &&
+    db.query("SELECT 1 FROM projects WHERE id = ? AND home_instance <> ''").get(task.projectId)
+  ) {
+    throw new BoardError("home instance is unavailable, nothing was changed");
   }
   if (to === "in_progress") {
     const r = tryCheckout(db, taskId, by);
@@ -163,16 +197,28 @@ export function moveTask(
   by: string,
   opts: { beforeId?: string } = {},
 ): MoveResult {
-  let from: Status | undefined;
-  const r: MoveResult = db.transaction(() => {
-    from = getTask(db, taskId)?.status;
-    return tryMove(db, taskId, to, by, opts.beforeId);
+  const { result, change } = moveTaskWithChange(db, taskId, to, by, opts);
+  if (change) emit(change);
+  return result;
+}
+
+export function moveTaskWithChange(
+  db: Database,
+  taskId: string,
+  to: Status,
+  by: string,
+  opts: { beforeId?: string } = {},
+): { result: MoveResult; change?: TaskChange } {
+  return db.transaction(() => {
+    const from = getTask(db, taskId)?.status;
+    const result = tryMove(db, taskId, to, by, opts.beforeId);
+    if (!result.ok) return { result };
+    const change: TaskChange = {
+      kind: "moved",
+      task: result.task,
+      by,
+      ...(from === undefined ? {} : { from }),
+    };
+    return { result, change };
   })();
-  if (r.ok)
-    emit(
-      from === undefined
-        ? { kind: "moved", task: r.task, by }
-        : { kind: "moved", task: r.task, by, from },
-    );
-  return r;
 }

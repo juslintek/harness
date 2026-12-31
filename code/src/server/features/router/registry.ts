@@ -29,7 +29,11 @@ const STALE_MS = 24 * 60 * 60 * 1000;
 const modelSchema = z.object({
   id: z.string(),
   name: z.string(),
-  cost: z.object({ input: z.number(), output: z.number(), cache_read: z.number().optional() }),
+  cost: z.object({
+    input: z.number().nonnegative(),
+    output: z.number().nonnegative(),
+    cache_read: z.number().nonnegative().optional(),
+  }),
   limit: z.object({ context: z.number().optional() }).optional(),
   tool_call: z.boolean().optional(),
   reasoning: z.boolean().optional(),

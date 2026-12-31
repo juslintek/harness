@@ -37,8 +37,13 @@ sealed interface WsMessage {
     data class Chat(
         val channelId: String,
         val messageId: String,
-        val threadRootId: String? = null
+        val threadRootId: String? = null,
+        val deleted: Boolean = false
     ) : WsMessage
+
+    @Serializable
+    @SerialName("chatChannels")
+    data object ChatChannels : WsMessage
 
     @Serializable
     @SerialName("dashboard")

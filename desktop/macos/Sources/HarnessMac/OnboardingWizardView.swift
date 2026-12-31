@@ -91,7 +91,7 @@ struct OnboardingWizardView: View {
     private var remoteConnectSection: some View {
         GroupBox("Connect to an Existing Server") {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Enter your Harness server URL (Tailscale Serve, Cloudflare Tunnel, or LAN address).")
+                Text("Enter your Harness HTTPS origin without a path. HTTP works only on localhost.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 TextField("https://harness.example.com", text: $remoteOrigin)
@@ -161,7 +161,10 @@ struct OnboardingWizardView: View {
             let envBin = ProcessInfo.processInfo.environment["HARNESS_BIN"]
             let bundled = Bundle.main.resourceURL?.appendingPathComponent("harness").path
             let fallback = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/harness").path
-            let bin = [envBin, bundled, fallback].compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) } ?? fallback
+            guard let bin = [envBin, bundled, fallback].compactMap({ $0 }).first(where: FileManager.default.isExecutableFile(atPath:)) else {
+                error = "No executable Harness server was found. Install the server before creating a LaunchAgent."
+                return
+            }
             let spec = try ServiceInstaller.makeLaunchdSpec(binaryPath: bin, homeDirectory: model.backend.home, port: port)
             try ServiceInstaller.installLaunchdService(spec: spec)
             notice = "Installed \(spec.plistURL.path) on port \(port)."

@@ -7,6 +7,84 @@ private struct MissingBinary: Error, CustomStringConvertible {
     let description: String
 }
 
+private func checkOrganisationSettings(client: APIClient, home: URL) async throws {
+    func seed(_ sql: String) throws {
+        let sqlite = Process()
+        sqlite.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        sqlite.arguments = ["-bail", "-cmd", ".timeout 5000", home.appendingPathComponent("harness.db").path, sql]
+        try sqlite.run()
+        sqlite.waitUntilExit()
+        XCTAssertEqual(sqlite.terminationStatus, 0)
+    }
+
+    func query(_ sql: String) throws -> String {
+        let sqlite = Process()
+        let output = Pipe()
+        sqlite.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        sqlite.arguments = ["-bail", "-cmd", ".timeout 5000", home.appendingPathComponent("harness.db").path, sql]
+        sqlite.standardOutput = output
+        try sqlite.run()
+        let value = output.fileHandleForReading.readDataToEndOfFile()
+        sqlite.waitUntilExit()
+        XCTAssertEqual(sqlite.terminationStatus, 0)
+        return String(decoding: value, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    let org = try await client.createOrg(name: "Settings Fixture", slug: "settings")
+    let project = try await client.createProject(orgSlug: org.slug, key: "OPS", name: "Operations")
+    let owner = try await client.orgDetail(orgSlug: org.slug)
+    XCTAssertEqual(owner.org.id, org.id)
+    XCTAssertEqual(owner.me.role, .owner)
+    XCTAssertTrue(owner.me.role.canCreateTeam)
+    XCTAssertTrue(owner.members.contains { $0.id == owner.me.id })
+    XCTAssertEqual(owner.projects.map(\.id), [project.id])
+    XCTAssertEqual(owner.teams.map(\.name), ["Core"])
+
+    try seed("""
+    UPDATE members SET role = 'admin' WHERE org_id = (SELECT id FROM orgs WHERE slug = 'settings');
+    INSERT INTO positions (id, org_id, title, member_id, is_manager, created_at)
+    SELECT 'settings-position', org_id, 'Operations Lead', id, 1, 1
+    FROM members WHERE org_id = (SELECT id FROM orgs WHERE slug = 'settings');
+    """)
+    let team = try await client.createTeam(orgSlug: org.slug, name: "Delivery")
+    let admin = try await client.orgDetail(orgSlug: org.slug)
+    XCTAssertEqual(admin.me.role, .admin)
+    XCTAssertTrue(admin.me.role.canCreateTeam)
+    XCTAssertTrue(admin.teams.contains { $0.id == team.id && $0.name == "Delivery" })
+    XCTAssertEqual(admin.positions.first?.title, "Operations Lead")
+    XCTAssertEqual(admin.positions.first?.memberId, owner.me.id)
+    XCTAssertEqual(admin.positions.first?.isManager, true)
+    let coreTeam = try XCTUnwrap(admin.teams.first { $0.name == "Core" })
+    try await client.addTeamMember(orgSlug: org.slug, teamId: coreTeam.id, memberId: owner.me.id)
+    try await client.addTeamMember(orgSlug: org.slug, teamId: coreTeam.id, memberId: owner.me.id)
+    XCTAssertEqual(try query("SELECT COUNT(*) FROM team_members WHERE team_id = '\(coreTeam.id)' AND member_id = '\(owner.me.id)';"), "1")
+
+    try seed("UPDATE members SET role = 'viewer' WHERE org_id = (SELECT id FROM orgs WHERE slug = 'settings');")
+    let viewer = try await client.orgDetail(orgSlug: org.slug)
+    XCTAssertEqual(viewer.me.role, .viewer)
+    XCTAssertFalse(viewer.me.role.canCreateTeam)
+    do {
+        _ = try await client.createTeam(orgSlug: org.slug, name: "Forbidden")
+        XCTFail("Viewer created a team")
+    } catch {
+        XCTAssertEqual(error as? APIError, .forbidden)
+    }
+    do {
+        try await client.addTeamMember(orgSlug: org.slug, teamId: coreTeam.id, memberId: viewer.me.id)
+        XCTFail("Viewer added a team member")
+    } catch {
+        XCTAssertEqual(error as? APIError, .forbidden)
+    }
+
+    try seed("UPDATE positions SET member_id = NULL; DELETE FROM members WHERE org_id = (SELECT id FROM orgs WHERE slug = 'settings');")
+    do {
+        _ = try await client.orgDetail(orgSlug: org.slug)
+        XCTFail("Organisation detail stayed readable after membership removal")
+    } catch {
+        XCTAssertEqual(error as? APIError, .server(status: 404, code: "not_found"))
+    }
+}
+
 @MainActor
 final class HarnessKitTests: XCTestCase {
     private func binary() throws -> URL {
@@ -81,6 +159,85 @@ final class HarnessKitTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         return false
+    }
+
+    func testRunAgentCatalogOnZig() async throws {
+        let fixture = try await startBackend()
+        try await signIn("run-agents@example.test", fixture)
+        do {
+            _ = try await fixture.client.runAgents()
+            XCTFail("Agent catalog exposed to a non-admin")
+        } catch {
+            XCTAssertEqual(error as? APIError, .forbidden)
+        }
+
+        let seed = Process()
+        seed.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        seed.arguments = ["-bail", "-cmd", ".timeout 5000", fixture.backend.home.appendingPathComponent("harness.db").path,
+                          "UPDATE users SET instance_admin = 1 WHERE email = 'run-agents@example.test'"]
+        try seed.run()
+        seed.waitUntilExit()
+        XCTAssertEqual(seed.terminationStatus, 0)
+        let agents = try await fixture.client.runAgents()
+        XCTAssertTrue(agents.contains { $0.id == "codex" })
+        XCTAssertTrue(agents.contains { $0.id == "claude" })
+    }
+
+    func testOrganisationSettingsOnZig() async throws {
+        let fixture = try await startBackend()
+        try await signIn("settings@example.test", fixture)
+        try await checkOrganisationSettings(client: fixture.client, home: fixture.backend.home)
+    }
+
+    func testPolicyProposalStatusesRequireSelectedOrganisationAdmin() async throws {
+        let fixture = try await startBackend()
+        let client = fixture.client
+        try await signIn("proposals@example.test", fixture)
+        _ = try await client.createOrg(name: "Proposal Fixture", slug: "proposals")
+        _ = try await client.createOrg(name: "Viewer Fixture", slug: "viewer")
+        let seeder = Process()
+        seeder.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        seeder.arguments = [
+            "-bail", "-cmd", ".timeout 5000", fixture.backend.home.appendingPathComponent("harness.db").path,
+            """
+            UPDATE members SET role = 'viewer' WHERE org_id = (SELECT id FROM orgs WHERE slug = 'viewer');
+            INSERT INTO orgs (id, slug, name, created_at) VALUES ('outsider', 'outsider', 'Outsider', 1);
+            INSERT INTO policy_proposals
+                (id, org_id, layer, target_id, key, value, reason, proposed_by, status, decision_reason, created_at)
+            SELECT 'proposal-' || statuses.status, orgs.id, 'agent', 'fixture-agent', statuses.key,
+                statuses.value, 'Steady usage', 'agent', statuses.status,
+                CASE WHEN statuses.status = 'approved' THEN 'Accepted' END, 1700000000000
+            FROM orgs CROSS JOIN (
+                SELECT 'open' AS status, 'heartbeat.maxRunsPerHour' AS key, '8' AS value
+                UNION ALL SELECT 'approved', 'router.allowedRuntimes', '["claude","codex"]'
+                UNION ALL SELECT 'rejected', 'router.failover', 'false'
+                UNION ALL SELECT 'withdrawn', 'router.allowedRuntimes', 'null'
+            ) AS statuses WHERE orgs.slug = 'proposals';
+            """,
+        ]
+        try seeder.run()
+        seeder.waitUntilExit()
+        XCTAssertEqual(seeder.terminationStatus, 0)
+        let expectedValues: [PolicyProposal.Status: PolicyProposal.Value] = [
+            .open: .number(8), .approved: .list(["claude", "codex"]), .rejected: .flag(false),
+        ]
+        for status in PolicyProposal.Status.allCases {
+            let proposals = try await client.policyProposals(orgSlug: "proposals", status: status)
+            XCTAssertEqual(proposals.map(\.id), ["proposal-\(status.rawValue)"])
+            XCTAssertEqual(proposals.first?.status, status)
+            XCTAssertEqual(proposals.first?.targetId, "fixture-agent")
+            XCTAssertEqual(proposals.first?.value, expectedValues[status])
+            XCTAssertEqual(proposals.first?.reason, "Steady usage")
+            XCTAssertEqual(proposals.first?.decisionReason, status == .approved ? "Accepted" : nil)
+        }
+        for (org, expected) in [("viewer", APIError.forbidden), ("outsider", .server(status: 404, code: "not_found"))] {
+            do {
+                _ = try await client.policyProposals(orgSlug: org, status: .open)
+                XCTFail("Policy proposals were accessible in \(org)")
+            } catch {
+                XCTAssertEqual(error as? APIError, expected)
+            }
+        }
     }
 
     func testStartHealthStopLeavesNoChild() async throws {
@@ -298,6 +455,15 @@ final class MonitorLoadGateTests: XCTestCase {
         var approvals = MonitorSelectionState(pane: .approvals, runSelection: nil)
         approvals.clearMonitorSelection(.approvals)
         XCTAssertNil(approvals.pane)
+
+        let instancePanes: [(Pane, MonitorPane)] = [(.usage, .usage), (.logs, .logs)]
+        for (pane, monitor) in instancePanes {
+            var selection = MonitorSelectionState(pane: pane, runSelection: nil)
+            selection.clearMonitorSelection(.runs)
+            XCTAssertEqual(selection.pane, pane)
+            selection.clearMonitorSelection(monitor)
+            XCTAssertNil(selection.pane)
+        }
     }
 
     func testDecisionConflictsInvalidateApprovalActionsUntilConfirmedReload() throws {
@@ -388,6 +554,7 @@ final class TSServerTests: XCTestCase {
     private struct Seed: Decodable {
         let userId: String
         let cookie: String
+        let memberCookie: String
         let repo: String
     }
 
@@ -403,7 +570,7 @@ final class TSServerTests: XCTestCase {
         return MissingBinary(description: message)
     }
 
-    private func startServer(developmentConsoleCodes: Bool = true) async throws -> (backend: BackendProcess, client: APIClient, seed: Seed) {
+    private func startServer(developmentConsoleCodes: Bool = true, seedNow: Bool = false) async throws -> (backend: BackendProcess, client: APIClient, seed: Seed) {
         let packageRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let serverDir = packageRoot.appendingPathComponent("../../code").standardized
@@ -446,6 +613,17 @@ final class TSServerTests: XCTestCase {
         guard case .running(let port) = backend.state else {
             throw fail("TS server not running: \(backend.state)\n\(backend.log.suffix(15).joined(separator: "\n"))")
         }
+        if seedNow {
+            let activitySeeder = Process()
+            activitySeeder.executableURL = launch.executable
+            activitySeeder.arguments = [script, home.path, seed.userId]
+            activitySeeder.currentDirectoryURL = serverDir
+            try activitySeeder.run()
+            activitySeeder.waitUntilExit()
+            guard activitySeeder.terminationStatus == 0 else {
+                throw fail("Now activity fixture exited with status \(activitySeeder.terminationStatus)")
+            }
+        }
         let client = APIClient(port: port)
         client.installSessionCookie(seed.cookie)
         return (backend, client, seed)
@@ -485,6 +663,11 @@ final class TSServerTests: XCTestCase {
         request.httpMethod = "POST"
         let (_, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
+    func testOrganisationSettingsOnBun() async throws {
+        let (backend, client, _) = try await startServer()
+        try await checkOrganisationSettings(client: client, home: backend.home)
     }
 
     func testServerStartsAndIsHealthy() async throws {
@@ -843,6 +1026,216 @@ final class TSServerTests: XCTestCase {
         }
     }
 
+    func testNowFetchesWakeupStatusesOnlyForTheSelectedOrganisation() async throws {
+        let (_, client, _) = try await startServer(seedNow: true)
+        let wakeups = try await client.wakeups(orgSlug: "now")
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: wakeups.map { ($0.id, $0.status) }),
+                       ["queued": .pending, "working": .started, "finished": .failed])
+        XCTAssertNotNil(wakeups.first { $0.id == "working" }?.startedAt)
+        XCTAssertNotNil(wakeups.first { $0.id == "finished" }?.endedAt)
+        do {
+            _ = try await client.wakeups(orgSlug: "other")
+            XCTFail("wakeups from an organisation with no membership were visible")
+        } catch {
+            XCTAssertEqual(error as? APIError, .server(status: 404, code: "not_found"))
+        }
+    }
+
+    func testHiringReadsSelectedOrganisationAndCandidateReview() async throws {
+        let (backend, client, _) = try await startServer()
+        let first = try await client.createOrg(name: "Hiring Fixture", slug: "hiring-fixture")
+        let second = try await client.createOrg(name: "Other Hiring Fixture", slug: "other-hiring-fixture")
+        let seeder = Process()
+        seeder.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        seeder.arguments = [
+            "-bail", "-cmd", ".timeout 5000", backend.home.appendingPathComponent("harness.db").path,
+            """
+            INSERT INTO teams (id, org_id, name, created_at)
+            SELECT slug || '-team', id, 'Platform', 1 FROM orgs;
+            INSERT INTO hire_requests (id, org_id, team_id, requested_by, spec, status, phase_started_at, created_at, updated_at)
+            SELECT slug || '-request', id, slug || '-team', 'owner',
+                '{"title":"Platform reviewer","specialty":"backend","summary":"Review release changes.","mustHave":["Swift"],"taskTypes":["review"]}',
+                'deciding', 1, 1, 1 FROM orgs;
+            INSERT INTO profiles (id, org_id, runtime, model, card, created_at, updated_at)
+            SELECT 'review-profile', id, 'fake', 'review-model',
+                '{"summary":"Reviews release checks.","specialties":["backend"],"strengths":["Swift"],"limits":["Read-only"],"preferredTaskTypes":["review"]}', 1, 1
+            FROM orgs WHERE slug = 'hiring-fixture';
+            INSERT INTO hire_candidates (id, request_id, profile_id, status, system_score, total)
+            VALUES ('review-candidate', 'hiring-fixture-request', 'review-profile', 'answered', 4.25, 4.5);
+            INSERT INTO interview_questions (id, request_id, kind, body, created_at)
+            VALUES ('review-question', 'hiring-fixture-request', 'base', 'How do you check a release?', 1);
+            INSERT INTO interview_answers (question_id, candidate_id, body, created_at)
+            VALUES ('review-question', 'review-candidate', 'Verify the packaged build.', 1);
+            INSERT INTO scorecards (candidate_id, scorer_id, fit, depth, honesty, notes, created_at)
+            VALUES ('review-candidate', 'owner', 5, 4, 5, 'Verified against the package.', 1);
+            INSERT INTO hire_reviewers (request_id, member_id, asked) VALUES ('hiring-fixture-request', 'owner', 1);
+            UPDATE members SET role = 'viewer' WHERE org_id = (SELECT id FROM orgs WHERE slug = 'hiring-fixture');
+            """,
+        ]
+        try seeder.run()
+        seeder.waitUntilExit()
+        XCTAssertEqual(seeder.terminationStatus, 0)
+        let requests = try await client.hiringRequests(orgSlug: first.slug)
+        XCTAssertEqual(requests.map(\.id), ["hiring-fixture-request"])
+        let summary = try XCTUnwrap(requests.first)
+        XCTAssertEqual(summary.orgId, first.id)
+        XCTAssertEqual(summary.status, "deciding")
+        XCTAssertEqual(summary.spec.title, "Platform reviewer")
+
+        let request = try await client.hiringRequest(orgSlug: first.slug, id: summary.id)
+        XCTAssertEqual(request.spec.mustHave, ["Swift"])
+        XCTAssertEqual(request.reviewers.filter(\.asked).count, 1)
+        XCTAssertEqual(request.questions.first?.body, "How do you check a release?")
+        let candidate = try XCTUnwrap(request.candidates.first)
+        XCTAssertEqual(candidate.status, "answered")
+        XCTAssertEqual(candidate.total, 4.5)
+        XCTAssertEqual(candidate.profile.card?.summary, "Reviews release checks.")
+        XCTAssertEqual(candidate.answers.first?.body, "Verify the packaged build.")
+        XCTAssertEqual(candidate.scorecards.first?.notes, "Verified against the package.")
+
+        let otherRequests = try await client.hiringRequests(orgSlug: second.slug)
+        XCTAssertEqual(otherRequests.map(\.id), ["other-hiring-fixture-request"])
+        do {
+            _ = try await client.hiringRequest(orgSlug: second.slug, id: request.id)
+            XCTFail("Request detail was visible in another organisation")
+        } catch {
+            XCTAssertEqual(error as? APIError, .server(status: 404, code: "not_found"))
+        }
+        guard case .running(let port) = backend.state else { throw fail("Hiring fixture stopped") }
+        let stranger = APIClient(port: port)
+        do {
+            _ = try await stranger.hiringRequests(orgSlug: first.slug)
+            XCTFail("Request list was visible without a session")
+        } catch {
+            XCTAssertEqual(error as? APIError, .unauthorized)
+        }
+    }
+
+    func testMemoryListsSearchesAndReadsOnlyVisibleNotes() async throws {
+        let (backend, client, seed) = try await startServer()
+        let first = try await client.createOrg(name: "Memory Fixture", slug: "memory-fixture")
+        let second = try await client.createOrg(name: "Other Memory Fixture", slug: "other-memory-fixture")
+        let empty = try await client.memoryNotes(orgSlug: first.slug)
+        XCTAssertTrue(empty.isEmpty)
+
+        let body = "# Release notes\nRun the quartz check first."
+        for org in [first, second] {
+            let url = try XCTUnwrap(URL(string: "\(client.origin)/api/orgs/\(org.slug)/memory/notes"))
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue(client.origin, forHTTPHeaderField: "Origin")
+            request.setValue(seed.cookie, forHTTPHeaderField: "Cookie")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode([
+                "scope": "org", "rel": "release.md", "body": body, "type": "howto",
+            ])
+            let (responseBody, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 201, String(decoding: responseBody, as: UTF8.self))
+        }
+
+        let notes = try await client.memoryNotes(orgSlug: first.slug)
+        XCTAssertEqual(notes.map(\.title), ["Release notes"])
+        let summary = try XCTUnwrap(notes.first)
+        let matches = try await client.memoryNotes(orgSlug: first.slug, query: "release&quartz")
+        XCTAssertEqual(matches.map(\.id), [summary.id])
+        XCTAssertTrue(try XCTUnwrap(matches.first?.snippet).contains("[quartz]"))
+        let noMatches = try await client.memoryNotes(orgSlug: first.slug, query: "unmatched")
+        XCTAssertTrue(noMatches.isEmpty)
+
+        let note = try await client.memoryNote(orgSlug: first.slug, id: summary.id)
+        XCTAssertEqual(note.title, summary.title)
+        XCTAssertEqual(note.path, summary.path)
+        XCTAssertEqual(note.body.trimmingCharacters(in: .newlines), body)
+        do {
+            _ = try await client.memoryNote(orgSlug: second.slug, id: summary.id)
+            XCTFail("Memory note was readable through a different organisation")
+        } catch {
+            XCTAssertEqual(error as? APIError, .server(status: 404, code: "not_found"))
+        }
+
+        guard case .running(let port) = backend.state else { return XCTFail("not running") }
+        let stranger = APIClient(port: port)
+        do {
+            _ = try await stranger.memoryNotes(orgSlug: first.slug)
+            XCTFail("Memory notes were readable without a session")
+        } catch {
+            XCTAssertEqual(error as? APIError, .unauthorized)
+        }
+        stranger.installSessionCookie(seed.memberCookie)
+        do {
+            _ = try await stranger.memoryNotes(orgSlug: first.slug)
+            XCTFail("Memory notes were readable without organisation membership")
+        } catch {
+            XCTAssertEqual(error as? APIError, .server(status: 404, code: "not_found"))
+        }
+    }
+
+    func testUsageOnlyReturnsAuthorizedRowsForTheSelectedGroupingAndRange() async throws {
+        let (backend, client, _) = try await startServer()
+        let recent = try await client.usage(by: .model, since: Date().addingTimeInterval(-7 * 86_400))
+        XCTAssertEqual(recent.map(\.key), ["recent-model"])
+        let row = try XCTUnwrap(recent.first)
+        XCTAssertEqual(row.inputTokens, 100)
+        XCTAssertEqual(row.outputTokens, 25)
+        XCTAssertEqual(row.cacheReadTokens, 10)
+        XCTAssertEqual(row.cacheWriteTokens, 5)
+        XCTAssertEqual(row.events, 1)
+        XCTAssertNil(row.reportedCostUsd)
+
+        let allModels = try await client.usage(by: .model)
+        XCTAssertEqual(allModels.map(\.key), ["older-model", "recent-model"])
+        XCTAssertEqual(allModels.first?.reportedCostUsd, 0.00125)
+        let allAgents = try await client.usage(by: .agent)
+        XCTAssertEqual(allAgents.map(\.key), ["fixture-agent"])
+        XCTAssertEqual(allAgents.first?.inputTokens, 220)
+        XCTAssertEqual(allAgents.first?.events, 2)
+        XCTAssertNil(allAgents.first?.reportedCostUsd)
+
+        guard case .running(let port) = backend.state else { return XCTFail("not running") }
+        do {
+            _ = try await APIClient(port: port).usage(by: .agent)
+            XCTFail("usage listed without a session")
+        } catch {
+            XCTAssertEqual(error as? APIError, .unauthorized)
+        }
+    }
+
+    func testLogSearchReturnsBoundedSnippetsAndRequiresAnInstanceAdmin() async throws {
+        let (backend, client, seed) = try await startServer()
+        let hits = try await client.searchLogs("  native build  ")
+        XCTAssertEqual(hits.count, 1)
+        let message = try XCTUnwrap(hits.first)
+        XCTAssertEqual(message.runId, "run-seeded")
+        XCTAssertEqual(message.kind, "message")
+        XCTAssertGreaterThan(message.rowid, 0)
+        XCTAssertGreaterThan(message.ts, 0)
+        XCTAssertTrue(message.snippet.contains("native build completed"))
+        XCTAssertLessThanOrEqual(message.snippet.utf16.count, 132)
+
+        let command = try await client.searchLogs("build+status")
+        XCTAssertEqual(command.map(\.kind), ["tool_call"])
+        XCTAssertNil(command.first?.runId)
+        XCTAssertEqual(command.first?.snippet, "printf build+status")
+        let empty = try await client.searchLogs("nothing-matches-native-logs")
+        XCTAssertTrue(empty.isEmpty)
+
+        guard case .running(let port) = backend.state else { return XCTFail("not running") }
+        let otherClient = APIClient(port: port)
+        do {
+            _ = try await otherClient.searchLogs("native build")
+            XCTFail("anonymous search succeeded")
+        } catch {
+            XCTAssertEqual(error as? APIError, .unauthorized)
+        }
+        otherClient.installSessionCookie(seed.memberCookie)
+        do {
+            _ = try await otherClient.searchLogs("native build")
+            XCTFail("non-admin search succeeded")
+        } catch {
+            XCTAssertEqual(error as? APIError, .forbidden)
+        }
+    }
+
     func testUnauthenticatedRunsAndApprovalsAreRejected() async throws {
         let (backend, _, _) = try await startServer()
         guard case .running(let port) = backend.state else { return XCTFail("not running") }
@@ -990,6 +1383,93 @@ final class TSServerTests: XCTestCase {
         try await client.markRead(channelId: channel.id)
         let after = try await client.channels(orgSlug: org.slug)
         XCTAssertEqual(after.first { $0.id == channel.id }?.unread, 0)
+    }
+
+    func testDirectMessageUsesOrgMemberIDsAndScopedNames() async throws {
+        let (_, client, seed) = try await startServer()
+        let org = try await client.createOrg(name: "Direct Chat", slug: "direct-chat")
+        var request = URLRequest(url: URL(string: "\(client.origin)/api/orgs/\(org.slug)/members/agents")!)
+        request.httpMethod = "POST"
+        request.setValue(client.origin, forHTTPHeaderField: "Origin")
+        request.setValue(seed.cookie, forHTTPHeaderField: "Cookie")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(#"{"agentId":"fake","handle":"chat-peer","displayName":"Chat Peer"}"#.utf8)
+        let (body, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 201, String(decoding: body, as: UTF8.self))
+
+        let directory = try await client.orgChatMembers(orgSlug: org.slug)
+        let peer = try XCTUnwrap(directory.members.first { $0.id != directory.me.id })
+        XCTAssertEqual(peer.displayName, "Chat Peer")
+        let dm = try await client.openDirectMessage(orgSlug: org.slug, memberId: peer.id)
+        let reopened = try await client.openDirectMessage(orgSlug: org.slug, memberId: peer.id)
+        XCTAssertEqual(dm.kind, "dm")
+        XCTAssertEqual(dm.id, reopened.id)
+        let members = try await client.channelMembers(channelId: dm.id)
+        XCTAssertEqual(Set(members.map(\.id)), Set([directory.me.id, peer.id]))
+        XCTAssertEqual(members.first { $0.id != directory.me.id }?.displayName, "Chat Peer")
+    }
+
+    func testMentionInsertsPlainTextAndResolvesInChannelAndThread() async throws {
+        let (_, client, seed) = try await startServer()
+        let org = try await client.createOrg(name: "Mentions", slug: "mentions")
+        var request = URLRequest(url: URL(string: "\(client.origin)/api/orgs/\(org.slug)/members/agents")!)
+        request.httpMethod = "POST"
+        request.setValue(client.origin, forHTTPHeaderField: "Origin")
+        request.setValue(seed.cookie, forHTTPHeaderField: "Cookie")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(#"{"agentId":"fake","handle":"chat-peer","displayName":"Chat Peer"}"#.utf8)
+        let (responseBody, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 201, String(decoding: responseBody, as: UTF8.self))
+
+        let directory = try await client.orgChatMembers(orgSlug: org.slug)
+        let peer = try XCTUnwrap(directory.members.first { $0.id != directory.me.id })
+        XCTAssertEqual(peer.displayName, "Chat Peer")
+        let channel = try await client.createGroup(orgSlug: org.slug, name: "Team Chat", memberIds: [peer.id])
+        let privateChannel = try await client.createGroup(orgSlug: org.slug, name: "Private Chat")
+        let privateMembers = try await client.channelMembers(channelId: privateChannel.id)
+        XCTAssertEqual(privateMembers.map(\.id), [directory.me.id])
+        let candidates = try await client.channelMembers(channelId: channel.id)
+        XCTAssertEqual(Set(candidates.map(\.id)), Set([directory.me.id, peer.id]))
+        let candidate = try XCTUnwrap(candidates.first { $0.id == peer.id })
+        XCTAssertNil(MentionQuery("name@cha", selection: NSRange(location: 8, length: 0)))
+
+        let draft = "👩🏽‍💻 @cha-peer after"
+        let caret = NSRange(location: "👩🏽‍💻 @cha".utf16.count, length: 0)
+        let mention = try XCTUnwrap(MentionQuery(draft, selection: caret))
+        XCTAssertEqual(mention.suggestions(from: candidates).map(\.id), [peer.id])
+        let collision = try JSONDecoder().decode(ChatMember.self, from: Data(
+            #"{"id":"other-org-peer","handle":"chat-peer","displayName":"Other peer"}"#.utf8
+        ))
+        XCTAssertTrue(mention.suggestions(from: candidates + [collision]).isEmpty)
+        let (body, selection) = mention.inserting(candidate.handle, into: draft)
+        XCTAssertEqual(body, "👩🏽‍💻 @chat-peer after")
+        XCTAssertEqual(selection, NSRange(location: "👩🏽‍💻 @chat-peer".utf16.count, length: 0))
+        let first = try await client.postMessage(channelId: channel.id, body: body)
+        let reply = try await client.postMessage(channelId: channel.id, body: body, threadRootId: first.id)
+        XCTAssertEqual(first.body, body)
+        XCTAssertEqual(first.mentions, [peer.id])
+        XCTAssertEqual(reply.mentions, [peer.id])
+        let revised = "  edited reply  "
+        let edited = try await client.editMessage(channelId: channel.id, messageId: reply.id, body: revised)
+        XCTAssertEqual(edited.id, reply.id)
+        XCTAssertEqual(edited.authorId, reply.authorId)
+        XCTAssertEqual(edited.threadRootId, first.id)
+        XCTAssertEqual(edited.createdAt, reply.createdAt)
+        XCTAssertNotNil(edited.editedAt)
+        XCTAssertTrue(edited.mentions.isEmpty)
+        let updatedRoot = try await client.editMessage(channelId: channel.id, messageId: first.id, body: "edited @chat-peer")
+        XCTAssertEqual(updatedRoot.id, first.id)
+        XCTAssertEqual(updatedRoot.replyCount, 1)
+        XCTAssertEqual(updatedRoot.mentions, [peer.id])
+        let replies = try await client.messages(channelId: channel.id, thread: first.id)
+        XCTAssertEqual(replies.map(\.body), [revised])
+        do {
+            _ = try await client.editMessage(channelId: privateChannel.id, messageId: reply.id, body: "wrong scope")
+            XCTFail("Editing a message through a different channel succeeded")
+        } catch {
+            guard case .server(let status, _) = error as? APIError else { return XCTFail("unexpected error \(error)") }
+            XCTAssertEqual(status, 404)
+        }
     }
 
     func testWebSocketFrameAfterMessagePost() async throws {

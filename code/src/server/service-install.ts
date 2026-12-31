@@ -1,4 +1,17 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { launchdPlist, systemdUnit, windowsServiceScript } from "./features/deploy/api";
@@ -118,12 +131,7 @@ export function serviceArtifacts(opts: ServiceOptions): { path: string; content:
 function macCommands(action: ServiceAction, unitPath: string): string[][] {
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
   const domain = `gui/${uid}`;
-  if (action === "install") {
-    return [
-      ["launchctl", "bootout", `${domain}/${MAC_LABEL}`],
-      ["launchctl", "bootstrap", domain, unitPath],
-    ];
-  }
+  if (action === "install") return [["launchctl", "bootstrap", domain, unitPath]];
   if (action === "uninstall") return [["launchctl", "bootout", `${domain}/${MAC_LABEL}`]];
   return [["launchctl", "print", `${domain}/${MAC_LABEL}`]];
 }
@@ -168,19 +176,51 @@ function runInstall(
   artifact: { path: string; content: string },
   commands: string[][],
 ): { code: number; message: string } {
-  mkdirSync(opts.harnessHome, { recursive: true });
-  if (opts.platform === "darwin") mkdirSync(join(opts.harnessHome, "logs"), { recursive: true });
+  if (opts.platform !== "darwin") {
+    mkdirSync(opts.harnessHome, { recursive: true });
+    mkdirSync(resolve(artifact.path, ".."), { recursive: true });
+    writeFileSync(artifact.path, artifact.content, "utf8");
+    return runInstallCommands(runner, artifact.path, commands);
+  }
+
+  if (!statSync(opts.binary).isFile()) throw new Error(`Not a regular file: ${opts.binary}`);
+  accessSync(opts.binary, constants.X_OK);
   mkdirSync(resolve(artifact.path, ".."), { recursive: true });
-  writeFileSync(artifact.path, artifact.content, "utf8");
-  for (let i = 0; i < commands.length; i++) {
-    const argv = commands[i] as string[];
+  const fd = openSync(artifact.path, "wx", 0o600);
+  let installed = false;
+  let written = false;
+  try {
+    mkdirSync(join(opts.harnessHome, "logs"), { recursive: true });
+    writeFileSync(fd, artifact.content);
+    written = true;
+    const outcome = runInstallCommands(runner, artifact.path, commands);
+    installed = outcome.code === 0;
+    return outcome;
+  } finally {
+    try {
+      if (!installed) removeOwnedPlist(fd, artifact.path, written ? artifact.content : undefined);
+    } finally {
+      closeSync(fd);
+    }
+  }
+}
+
+function removeOwnedPlist(fd: number, path: string, expected?: string) {
+  const created = fstatSync(fd, { bigint: true });
+  const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (current?.dev !== created.dev || current.ino !== created.ino) return;
+  if (expected !== undefined && readFileSync(path, "utf8") !== expected) return;
+  rmSync(path, { force: true });
+}
+
+function runInstallCommands(runner: CommandRunner, path: string, commands: string[][]) {
+  for (const argv of commands) {
     const res = runner.run(argv);
-    const ignorePreBootout = opts.platform === "darwin" && i === 0 && argv[1] === "bootout";
-    if (res.code !== 0 && !ignorePreBootout) {
+    if (res.code !== 0) {
       return { code: 1, message: `${argv.join(" ")} failed: ${res.stderr || res.stdout}` };
     }
   }
-  return { code: 0, message: `installed ${artifact.path}` };
+  return { code: 0, message: `installed ${path}` };
 }
 
 function executeAction(

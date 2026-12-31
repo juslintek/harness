@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -83,4 +83,65 @@ test("runServiceCli returns exit code 2 on invalid action or port", async () => 
   const runner = { run: () => ({ code: 0, stdout: "", stderr: "" }) };
   expect(await runServiceCli(["bogus"], runner, "linux", "/tmp")).toBe(2);
   expect(await runServiceCli(["install", "--port", "99999"], runner, "linux", "/tmp")).toBe(2);
+});
+
+test("macOS install bootstraps once and refuses to replace an existing LaunchAgent", async () => {
+  const home = scratch();
+  const plist = serviceArtifacts(parseServiceArgs(["install"], "darwin", home)).path;
+  const seen: string[][] = [];
+  const runner = {
+    run(argv: string[]) {
+      seen.push(argv);
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  };
+  expect(await runServiceCli(["install"], runner, "darwin", home)).toBe(0);
+  expect(readFileSync(plist, "utf8")).toContain(process.execPath);
+  writeFileSync(plist, "existing service");
+  expect(await runServiceCli(["install"], runner, "darwin", home)).not.toBe(0);
+  expect(readFileSync(plist, "utf8")).toBe("existing service");
+  expect(seen).toEqual([["launchctl", "bootstrap", expect.stringMatching(/^gui\/\d+$/), plist]]);
+});
+
+test("macOS install rejects invalid binaries before writing files", async () => {
+  const home = scratch();
+  const binary = join(home, "harness");
+  let calls = 0;
+  const runner = { run: () => ({ code: ++calls, stdout: "", stderr: "" }) };
+  const invalid = [home, join(home, "missing")];
+  if (process.platform !== "win32") {
+    writeFileSync(binary, "not executable", { mode: 0o600 });
+    invalid.push(binary);
+  }
+  for (const path of invalid) {
+    expect(await runServiceCli(["install", "--bin", path], runner, "darwin", home)).not.toBe(0);
+  }
+  expect(calls).toBe(0);
+  expect(existsSync(join(home, "Library"))).toBe(false);
+  expect(existsSync(join(home, ".harness"))).toBe(false);
+});
+
+test("failed bootstrap removes only the LaunchAgent created by this install", async () => {
+  const home = scratch();
+  const { path: plist, content } = serviceArtifacts(parseServiceArgs(["install"], "darwin", home));
+  for (const failure of ["exit", "throw", "replace", "edit"]) {
+    const runner = {
+      run() {
+        if (failure === "throw") throw new Error("launchctl unavailable");
+        if (failure === "replace") {
+          rmSync(plist);
+          writeFileSync(plist, content);
+        }
+        if (failure === "edit") writeFileSync(plist, "other service");
+        return { code: 1, stdout: "", stderr: "bootstrap failed" };
+      },
+    };
+    expect(await runServiceCli(["install"], runner, "darwin", home)).not.toBe(0);
+    if (failure === "replace" || failure === "edit") {
+      expect(readFileSync(plist, "utf8")).toBe(failure === "replace" ? content : "other service");
+      rmSync(plist);
+    } else {
+      expect(existsSync(plist)).toBe(false);
+    }
+  }
 });

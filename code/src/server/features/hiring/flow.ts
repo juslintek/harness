@@ -196,10 +196,10 @@ export function recordAnswer(
 // A candidate who submits the card never calls interview_answer for that question, so the submit counts as its answer.
 export function recordCardAnswer(db: Database, candidateId: string, runId: string | null): void {
   const cand = getCandidate(db, candidateId);
-  const head = cand ? getHead(db, cand.requestId) : null;
-  if (!cand || !head || (head.status !== "interviewing" && head.status !== "answering")) return;
-  const questionId = baseQuestionIdByBody(db, head.id, CARD_QUESTION);
-  if (questionId) recordAnswer(db, candidateId, questionId, "card submitted", runId);
+  if (!cand) throw new DomainError("unknown question");
+  const questionId = baseQuestionIdByBody(db, cand.requestId, candidateId, CARD_QUESTION);
+  if (!questionId) throw new DomainError("unknown question");
+  recordAnswer(db, candidateId, questionId, "card submitted", runId);
 }
 
 // While answering follow-ups a clean exit with some answers still counts; otherwise unanswered questions mean the candidate failed.

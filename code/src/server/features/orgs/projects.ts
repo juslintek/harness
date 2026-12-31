@@ -88,11 +88,76 @@ interface GrantChange {
   // The access the grantee org has left; null once the grant is gone.
   permission: GrantRow["permission"] | null;
 }
-const grantChanged = new Set<(db: Database, change: GrantChange) => void>();
+type AfterCommit = (effect: () => void) => void;
+type GrantListener = (db: Database, change: GrantChange, afterCommit: AfterCommit) => void;
+const grantChanged = new Set<GrantListener>();
 
-export function onGrantChanged(fn: (db: Database, change: GrantChange) => void): () => void {
+export function onGrantChanged(fn: GrantListener): () => void {
   grantChanged.add(fn);
   return () => grantChanged.delete(fn);
+}
+
+function saveGrant(
+  db: Database,
+  projectId: string,
+  granteeOrgId: string,
+  permission: GrantRow["permission"],
+  grantedBy: string,
+): void {
+  const updated = db.run(
+    "UPDATE grants SET permission = ?, granted_by = ? WHERE project_id = ? AND org_id = ?",
+    [permission, grantedBy, projectId, granteeOrgId],
+  );
+  if (updated.changes) return;
+  db.run(
+    "INSERT INTO grants (id, project_id, org_id, permission, granted_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    [Bun.randomUUIDv7(), projectId, granteeOrgId, permission, grantedBy, Date.now()],
+  );
+}
+
+interface GrantMutations {
+  grant(
+    projectId: string,
+    orgId: string,
+    permission: GrantRow["permission"],
+    grantedBy: string,
+  ): void;
+  revoke(projectId: string, orgId: string): boolean;
+}
+
+export function mutateProjectGrants<T>(db: Database, mutate: (grants: GrantMutations) => T): T {
+  if (db.inTransaction) throw new Error("project grant mutation must own its transaction");
+  const effects: Array<() => void> = [];
+  const changed = (change: GrantChange) => {
+    for (const listener of grantChanged) listener(db, change, (effect) => effects.push(effect));
+  };
+  const result = db
+    .transaction(() =>
+      mutate({
+        grant(projectId, orgId, permission, grantedBy) {
+          saveGrant(db, projectId, orgId, permission, grantedBy);
+          changed({ projectId, orgId, permission });
+        },
+        revoke(projectId, orgId) {
+          const deleted = db.run("DELETE FROM grants WHERE project_id = ? AND org_id = ?", [
+            projectId,
+            orgId,
+          ]).changes;
+          if (deleted === 0) return false;
+          changed({ projectId, orgId, permission: null });
+          return true;
+        },
+      }),
+    )
+    .immediate();
+  for (const effect of effects) {
+    try {
+      effect();
+    } catch (error) {
+      console.warn("project grant effect failed after commit", error);
+    }
+  }
+  return result;
 }
 
 export function grantProject(
@@ -102,15 +167,10 @@ export function grantProject(
   permission: GrantRow["permission"],
   grantedBy: string,
 ): void {
-  db.query(
-    `INSERT INTO grants (id, project_id, org_id, permission, granted_by, created_at) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT (project_id, org_id) DO UPDATE SET permission = excluded.permission, granted_by = excluded.granted_by`,
-  ).run(Bun.randomUUIDv7(), projectId, granteeOrgId, permission, grantedBy, Date.now());
-  for (const fn of grantChanged) fn(db, { projectId, orgId: granteeOrgId, permission });
+  mutateProjectGrants(db, (grants) => grants.grant(projectId, granteeOrgId, permission, grantedBy));
 }
 export function revokeGrant(db: Database, projectId: string, granteeOrgId: string): void {
-  db.query("DELETE FROM grants WHERE project_id = ? AND org_id = ?").run(projectId, granteeOrgId);
-  for (const fn of grantChanged) fn(db, { projectId, orgId: granteeOrgId, permission: null });
+  mutateProjectGrants(db, (grants) => grants.revoke(projectId, granteeOrgId));
 }
 
 export function listGrantOrgIds(db: Database, projectId: string): string[] {

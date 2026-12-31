@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { NoteScope, NoteType, NoteView } from "../../../shared/memory";
 import { redact } from "../logs/api";
 import { hashText, type NoteMeta, parseNote, serializeNote } from "./frontmatter";
+import { pendingWrite } from "./note-reservations";
 import { syncOutside } from "./outside";
 import type { Located, Viewer } from "./paths";
 import { canWrite } from "./paths";
@@ -12,6 +13,7 @@ import {
   locate,
   MemoryError,
   moved,
+  needUnreserved,
   needWrite,
   persist,
   scrub,
@@ -61,8 +63,6 @@ export async function createNote(
   if (!validConfidence(meta.confidence)) throw new MemoryError("invalid", "confidence is 0..1");
   const type = await pickType(first, loc, body, meta);
   const ctx = stillAllowed(first, loc);
-  // Everything below is synchronous: the await above is the only gap, so "exists" is checked after it.
-  if (readNoteFile(home, loc.disk) !== null) throw new MemoryError("exists", "note already exists");
   const now = new Date().toISOString();
   const clean = scrub(
     {
@@ -103,6 +103,7 @@ export function updateNote(
 ): WriteResult {
   const { note, loc } = locate(db, ctx.viewer, id);
   needWrite(ctx.viewer, loc);
+  needUnreserved(db, loc.disk);
   if (!validConfidence(meta.confidence)) throw new MemoryError("invalid", "confidence is 0..1");
   const before = diskText(home, loc.disk);
   checkBase(before, baseHash);
@@ -125,6 +126,7 @@ export function deleteNote(
 ): void {
   const { note, loc } = locate(db, ctx.viewer, id);
   needWrite(ctx.viewer, loc);
+  needUnreserved(db, loc.disk);
   const before = diskText(home, loc.disk);
   checkBase(before, baseHash);
   drop(db, home, ctx, "delete", note.id, loc, before);
@@ -156,7 +158,12 @@ export function renameNote(
 
 export function readNote(db: Database, home: string, viewer: Viewer, id: string): NoteView {
   const { note, loc } = locate(db, viewer, id);
+  const pending = pendingWrite(db, loc.disk);
+  if (pending === "creation") throw new MemoryError("not_found", "note creation is pending");
   const text = readNoteFile(home, loc.disk);
+  if (pending !== null && (text === null || note.hash !== hashText(text))) {
+    throw new MemoryError("conflict", `note ${pending} is pending`);
+  }
   if (text === null) {
     syncOutside(db, home, loc.disk);
     throw new MemoryError("not_found", "note file is missing");

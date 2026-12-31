@@ -6,7 +6,7 @@ import { type Row, specOf } from "./schema";
 // What a grantee may write into a project it was granted. Orgs, projects and grants stay with the
 // home; the grantee's own stub-org members are the one exception (see membersOk), because a
 // comment or message needs its author to exist here.
-const WRITABLE = new Set(["tasks", "task_deps", "comments", "messages", "notes"]);
+const WRITABLE = new Set(["tasks", "comments", "messages", "notes"]);
 
 type Mode = "none" | "read" | "write" | "copy";
 
@@ -113,7 +113,7 @@ function memberOfPeer(ctx: Ctx, memberId: Row[string] | undefined): boolean {
 // Deleting a task or root message cascades into home rows, and a peer could re-point one under its
 // own first, so a peer deletes neither and cannot change parent_id/thread_root_id, nor move a stored
 // row to another project or channel.
-function messageAuthorOk(ctx: Ctx, rowId: string, row: Row | null): boolean {
+function messageAuthorOk(ctx: Ctx, rowId: string, row: Row | null, waitForAuthor = false): boolean {
   const stored = ctx.db
     .query<
       { author_id: string | null; thread_root_id: string | null; channel_id: string },
@@ -124,7 +124,12 @@ function messageAuthorOk(ctx: Ctx, rowId: string, row: Row | null): boolean {
   if (row === null) return !stored || stored.thread_root_id !== null;
   if (stored && (row.thread_root_id ?? null) !== stored.thread_root_id) return false;
   if (stored && row.channel_id !== stored.channel_id) return false;
-  return memberOfPeer(ctx, row.author_id);
+  if (memberOfPeer(ctx, row.author_id)) return true;
+  return (
+    waitForAuthor &&
+    typeof row.author_id === "string" &&
+    ctx.db.query("SELECT 1 FROM members WHERE id = ?").get(row.author_id) === null
+  );
 }
 
 function commentAuthorOk(ctx: Ctx, rowId: string, row: Row | null): boolean {
@@ -199,19 +204,47 @@ function permitted(ctx: Ctx, change: Change, row: Row | null): boolean {
   return rowAllowed(ctx, mode, spec.name, change, row);
 }
 
-// Leases belong to the home: a write peer's copy of a task is stale about who holds it, so holder
-// and checkout time are replaced by what is stored here. Only /federation/lease changes them.
+export function chatMayWait(db: Database, peerId: string, change: Change, row: Row): boolean {
+  if (change.origin_instance !== peerId) return false;
+  const ctx = pageCtx(db, peerId, [], []);
+  const name = change.table_name;
+  if (!labelHolds(ctx, name, change, row)) return false;
+  switch (modeOf(ctx, change.project_id)) {
+    case "write":
+      return name === "messages" && messageAuthorOk(ctx, change.row_id, row, true);
+    case "copy":
+      return rowFits(ctx, name, row, change.project_id);
+    case "none":
+      return (
+        ctx.db.query("SELECT 1 FROM projects WHERE id = ?").get(change.project_id) === null &&
+        ctx.db
+          .query(
+            "SELECT 1 FROM fed_tombstones WHERE table_name = 'projects' AND row_id = ? AND hlc >= ?",
+          )
+          .get(change.project_id, change.hlc) === null
+      );
+    default:
+      return false;
+  }
+}
+
+// The home owns status, rank and leases on existing tasks. A new task has no lease.
 function keepHome(ctx: Ctx, change: Change): Change {
   if (change.table_name !== "tasks" || change.op !== "put" || change.data === null) return change;
   if (modeOf(ctx, change.project_id) !== "write") return change;
   const stored = ctx.db
-    .query<{ holder_id: string | null; checked_out_at: number | null }, [string]>(
-      "SELECT holder_id, checked_out_at FROM tasks WHERE id = ?",
-    )
+    .query<
+      { holder_id: string | null; checked_out_at: number | null; status: string; rank: number },
+      [string]
+    >("SELECT holder_id, checked_out_at, status, rank FROM tasks WHERE id = ?")
     .get(change.row_id);
   const data = JSON.parse(change.data) as Row;
   data.holder_id = stored?.holder_id ?? null;
   data.checked_out_at = stored?.checked_out_at ?? null;
+  if (stored) {
+    data.status = stored.status;
+    data.rank = stored.rank;
+  }
   return { ...change, data: JSON.stringify(data) };
 }
 

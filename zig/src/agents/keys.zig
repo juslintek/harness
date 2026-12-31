@@ -25,6 +25,7 @@ pub fn envName(provider: Provider) []const u8 {
 /// Service name of the old Keychain items.
 const legacy_service = "harness";
 const store_name = "secrets.json";
+pub const desktop_token_name = "desktop.token";
 
 /// A refusal that TS throws as a plain `Error`, which `routeError` answers as 400 with the message.
 /// The text never contains anything read from the file: parse errors there can quote a hand-typed key.
@@ -50,8 +51,10 @@ pub const Store = struct {
     env: *const std.process.Environ.Map,
     runner: Runner,
     probe_timeout_ms: i64 = 5000,
+    test_fail_after_rename: bool = false,
     /// Read-modify-write, so writes are serialized to keep two stores from dropping each other's key.
     write_mutex: Io.Mutex = .init,
+    store_sync: enum { unknown, pending, synced } = .unknown,
     /// Held across the whole migration, which also makes concurrent callers wait for one attempt.
     migrate_mutex: Io.Mutex = .init,
     migrated: bool = false,
@@ -65,32 +68,35 @@ pub const Store = struct {
         return std.fs.path.join(arena, &.{ self.home, store_name });
     }
 
-    fn refuse(self: *const Store, arena: std.mem.Allocator, diag: *Diag, comptime what: []const u8) (Failure || std.mem.Allocator.Error) {
-        diag.message = try std.fmt.allocPrint(arena, "{s} " ++ what, .{try self.storePath(arena)});
+    fn refuse(path: []const u8, arena: std.mem.Allocator, diag: *Diag, comptime what: []const u8) (Failure || std.mem.Allocator.Error) {
+        diag.message = try std.fmt.allocPrint(arena, "{s} " ++ what, .{path});
         return error.StoreRefused;
     }
 
     /// `readStore`: a missing file is an empty store; anything else that is not a flat object of
     /// strings is refused.
     fn readStore(self: *Store, arena: std.mem.Allocator, diag: *Diag) !Entries {
+        return readStoreAt(self.io, try self.storePath(arena), arena, diag);
+    }
+
+    fn readStoreAt(io: Io, path: []const u8, arena: std.mem.Allocator, diag: *Diag) !Entries {
         var entries: Entries = .empty;
-        const path = try self.storePath(arena);
-        const text = Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(16 * 1024 * 1024)) catch |err| switch (err) {
+        const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 * 1024 * 1024)) catch |err| switch (err) {
             error.FileNotFound => return entries,
             else => return err,
         };
         const options: std.json.ParseOptions = .{ .duplicate_field_behavior = .use_last };
         const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, text, options) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return self.refuse(arena, diag, "is not valid JSON"),
+            else => return refuse(path, arena, diag, "is not valid JSON"),
         };
         const object = switch (parsed) {
             .object => |object| object,
-            else => return self.refuse(arena, diag, "has an unexpected shape"),
+            else => return refuse(path, arena, diag, "has an unexpected shape"),
         };
         for (object.keys(), object.values()) |key, value| switch (value) {
             .string => |string| try entries.put(arena, key, string),
-            else => return self.refuse(arena, diag, "has an unexpected shape"),
+            else => return refuse(path, arena, diag, "has an unexpected shape"),
         };
         return entries;
     }
@@ -100,8 +106,7 @@ pub const Store = struct {
         try as_file.sync(self.io);
     }
 
-    /// Temp file in the same directory (same filesystem, also covered by the secrets.* deny), fsynced
-    /// before the rename so a crash leaves either the old file or the new one.
+    /// Temp file in the same directory, fsynced before rename so a process crash cannot expose partial JSON.
     fn writeStore(self: *Store, arena: std.mem.Allocator, next: *const Entries) !void {
         const io = self.io;
         const cwd = Io.Dir.cwd();
@@ -123,6 +128,7 @@ pub const Store = struct {
         var random: [16]u8 = undefined;
         try io.randomSecure(&random);
         const tmp = try std.fmt.allocPrint(arena, "{s}.{d}.{x}.tmp", .{ store_name, std.c.getpid(), &random });
+        const path = try self.storePath(arena);
         const file = try dir.createFile(io, tmp, .{ .exclusive = true, .permissions = .fromMode(0o600) });
         {
             errdefer {
@@ -137,11 +143,25 @@ pub const Store = struct {
             dir.deleteFile(io, tmp) catch {};
             return err;
         };
-        try self.syncDir(dir);
+        self.store_sync = .pending;
+        try self.finishStoreSync(arena, dir, path);
+    }
+
+    fn finishStoreSync(self: *Store, arena: std.mem.Allocator, dir: Io.Dir, path: []const u8) !void {
+        if (builtin.is_test and self.test_fail_after_rename) {
+            self.test_fail_after_rename = false;
+            return error.PostRenameSyncFailure;
+        }
+        self.syncDir(dir) catch |err| {
+            std.log.warn("could not sync secrets.json directory entry: {t}", .{err});
+            return error.PostRenameSyncFailure;
+        };
+        const exclude = self.store_sync == .pending;
+        self.store_sync = .synced;
+        if (!exclude) return;
 
         // Time Machine would copy the plaintext file to a backup disk. The exclusion is a per-file
         // xattr that needs no admin rights; a failure is logged and never blocks the write.
-        const path = try self.storePath(arena);
         const excluded = self.runner.run(arena, &.{ "tmutil", "addexclusion", path }, self.probe_timeout_ms, &.{}) catch |err| {
             if (!builtin.is_test) std.log.warn("could not exclude secrets.json from backups: {t}", .{err});
             return;
@@ -151,12 +171,12 @@ pub const Store = struct {
 
     /// `updateStore`: with `only_if_missing` the check and the write share one lock hold, so a key
     /// saved meanwhile is not overwritten. True when the key was written.
-    fn updateStore(self: *Store, arena: std.mem.Allocator, diag: *Diag, provider: Provider, key: []const u8, only_if_missing: bool) !bool {
+    fn updateStore(self: *Store, arena: std.mem.Allocator, diag: *Diag, name: []const u8, key: []const u8, only_if_missing: bool) !bool {
         self.write_mutex.lockUncancelable(self.io);
         defer self.write_mutex.unlock(self.io);
         var current = try self.readStore(arena, diag);
-        if (only_if_missing) if (current.get(@tagName(provider))) |existing| if (existing.len > 0) return false;
-        try current.put(arena, @tagName(provider), key);
+        if (only_if_missing) if (current.get(name)) |existing| if (existing.len > 0) return false;
+        try current.put(arena, name, key);
         try self.writeStore(arena, &current);
         return true;
     }
@@ -190,7 +210,7 @@ pub const Store = struct {
         var left: [providers.len]bool = @splat(false);
         for (providers, 0..) |provider, index| {
             const legacy = try self.readLegacy(arena, provider) orelse continue;
-            const written = try self.updateStore(arena, diag, provider, legacy, true);
+            const written = try self.updateStore(arena, diag, @tagName(provider), legacy, true);
             const stored = (try self.readStore(arena, diag)).get(@tagName(provider));
             const same = if (stored) |value| std.mem.eql(u8, value, legacy) else false;
             if (written and !same) {
@@ -268,9 +288,202 @@ pub const Store = struct {
             diag.message = "key must be printable text on a single line";
             return error.StoreRefused;
         };
-        _ = try self.updateStore(arena, diag, provider, key, false);
+        _ = try self.updateStore(arena, diag, @tagName(provider), key, false);
+    }
+
+    /// Stores non-provider secrets without replacing names owned by other features.
+    pub fn putNamed(self: *Store, arena: std.mem.Allocator, diag: *Diag, name: []const u8, value: []const u8) !void {
+        try checkSecretName(name, diag);
+        _ = try self.updateStore(arena, diag, name, value, false);
+    }
+
+    pub fn hasNamed(self: *Store, name: []const u8) !bool {
+        var diag: Diag = .{};
+        try checkSecretName(name, &diag);
+        var scratch = std.heap.ArenaAllocator.init(self.gpa);
+        defer scratch.deinit();
+        const entries = try self.readStore(scratch.allocator(), &diag);
+        return if (entries.get(name)) |value| value.len > 0 else false;
+    }
+
+    pub fn getNamed(self: *Store, arena: std.mem.Allocator, name: []const u8) !?[]const u8 {
+        var diag: Diag = .{};
+        try checkSecretName(name, &diag);
+        var scratch: std.heap.ArenaAllocator = .init(self.gpa);
+        defer scratch.deinit();
+        const entries = try self.readStore(scratch.allocator(), &diag);
+        const value = entries.get(name) orelse return null;
+        if (value.len == 0) return null;
+        return try arena.dupe(u8, value);
+    }
+
+    pub fn readOrCreateNamed(
+        self: *Store,
+        arena: std.mem.Allocator,
+        diag: *Diag,
+        name: []const u8,
+        comptime create: fn (std.mem.Allocator, Io) anyerror![]const u8,
+    ) ![]const u8 {
+        try checkSecretName(name, diag);
+        self.write_mutex.lockUncancelable(self.io);
+        defer self.write_mutex.unlock(self.io);
+        var current = try self.readStore(arena, diag);
+        if (current.get(name)) |existing| return existing;
+        const value = try create(arena, self.io);
+        try current.put(arena, name, value);
+        try self.writeStore(arena, &current);
+        return value;
+    }
+
+    pub fn readOrCreateNamedPair(
+        self: *Store,
+        arena: std.mem.Allocator,
+        diag: *Diag,
+        comptime names: [2][]const u8,
+        comptime create: fn (std.mem.Allocator, Io) anyerror![2][]const u8,
+    ) ![2][]const u8 {
+        comptime std.debug.assert(!std.mem.eql(u8, names[0], names[1]));
+        for (names) |name| try checkSecretName(name, diag);
+        self.write_mutex.lockUncancelable(self.io);
+        defer self.write_mutex.unlock(self.io);
+        var current = try self.readStore(arena, diag);
+        const first = current.get(names[0]) orelse "";
+        const second = current.get(names[1]) orelse "";
+        if (first.len > 0 and second.len > 0) {
+            if (self.store_sync != .synced) {
+                var dir = try Io.Dir.cwd().openDir(self.io, self.home, .{ .iterate = true });
+                defer dir.close(self.io);
+                try self.finishStoreSync(arena, dir, try self.storePath(arena));
+            }
+            return .{ first, second };
+        }
+        const pair = try create(arena, self.io);
+        for (names, pair) |name, value| try current.put(arena, name, value);
+        try self.writeStore(arena, &current);
+        return pair;
+    }
+
+    pub fn stagePushSecret(self: *Store, arena: std.mem.Allocator, name: []const u8, value: []const u8) !void {
+        if (!validTargetUuidAlias(name, "push.")) return error.InvalidSecretName;
+        return self.stageTargetSecret(arena, name, value);
+    }
+
+    pub fn stageWebhookSecret(self: *Store, arena: std.mem.Allocator, name: []const u8, value: []const u8) !void {
+        if (!validTargetUuidAlias(name, "webhook.")) return error.InvalidSecretName;
+        return self.stageTargetSecret(arena, name, value);
+    }
+
+    fn stageTargetSecret(self: *Store, arena: std.mem.Allocator, name: []const u8, value: []const u8) !void {
+        self.write_mutex.lockUncancelable(self.io);
+        defer self.write_mutex.unlock(self.io);
+        var diag: Diag = .{};
+        var current = try self.readStore(arena, &diag);
+        if (current.contains(name)) return error.SecretNameExists;
+        try current.put(arena, name, value);
+        self.writeStore(arena, &current) catch |err| {
+            if (err == error.PostRenameSyncFailure) self.rollbackStagedTargetSecret(arena, &diag, name, value);
+            return err;
+        };
+    }
+
+    fn rollbackStagedTargetSecret(self: *Store, arena: std.mem.Allocator, diag: *Diag, name: []const u8, value: []const u8) void {
+        var current = self.readStore(arena, diag) catch |err| {
+            std.log.warn("could not read secrets.json to roll back a staged notification secret: {t}", .{err});
+            return;
+        };
+        const stored = current.get(name) orelse return;
+        if (!std.mem.eql(u8, stored, value)) return;
+        _ = current.orderedRemove(name);
+        self.writeStore(arena, &current) catch |err|
+            std.log.warn("could not roll back a staged notification secret: {t}", .{err});
+    }
+
+    pub fn removePushSecret(self: *Store, arena: std.mem.Allocator, name: []const u8) !void {
+        if (!validTargetUuidAlias(name, "push.")) return error.InvalidSecretName;
+        return self.removeTargetSecret(arena, name);
+    }
+
+    pub fn removeTargetSecret(self: *Store, arena: std.mem.Allocator, name: []const u8) !void {
+        var diag: Diag = .{};
+        if (!std.mem.startsWith(u8, name, "push.") and !std.mem.startsWith(u8, name, "webhook."))
+            return error.InvalidSecretName;
+        try checkSecretName(name, &diag);
+        self.write_mutex.lockUncancelable(self.io);
+        defer self.write_mutex.unlock(self.io);
+        var current = try self.readStore(arena, &diag);
+        if (current.orderedRemove(name)) try self.writeStore(arena, &current);
+    }
+
+    pub fn removeDesktopToken(self: *Store, arena: std.mem.Allocator) !void {
+        var diag: Diag = .{};
+        self.write_mutex.lockUncancelable(self.io);
+        defer self.write_mutex.unlock(self.io);
+        var current = try self.readStore(arena, &diag);
+        if (current.orderedRemove(desktop_token_name)) try self.writeStore(arena, &current);
+    }
+
+    pub fn removeOidcSecret(self: *Store, arena: std.mem.Allocator, name: []const u8) !void {
+        if (!std.mem.startsWith(u8, name, "oidc.")) return error.InvalidSecretName;
+        var diag: Diag = .{};
+        try checkSecretName(name, &diag);
+        self.write_mutex.lockUncancelable(self.io);
+        defer self.write_mutex.unlock(self.io);
+        var current = try self.readStore(arena, &diag);
+        if (current.orderedRemove(name)) try self.writeStore(arena, &current);
+    }
+
+    pub fn sweepTargetSecrets(self: *Store, arena: std.mem.Allocator, referenced: std.StringHashMapUnmanaged(void)) !void {
+        self.write_mutex.lockUncancelable(self.io);
+        defer self.write_mutex.unlock(self.io);
+        var diag: Diag = .{};
+        var current = try self.readStore(arena, &diag);
+        var orphaned: std.ArrayList(usize) = .empty;
+        for (current.keys(), 0..) |name, index| {
+            if (generatedTargetAlias(name) and !referenced.contains(name)) try orphaned.append(arena, index);
+        }
+        if (orphaned.items.len == 0) return;
+        try current.orderedRemoveAtMany(arena, orphaned.items);
+        try self.writeStore(arena, &current);
     }
 };
+
+fn generatedTargetAlias(name: []const u8) bool {
+    for ([_][]const u8{ "push.", "webhook." }) |prefix| {
+        if (!validTargetUuidAlias(name, prefix)) continue;
+        const id = name[prefix.len..];
+        if (id[14] != '7' or std.mem.findScalar(u8, "89ab", id[19]) == null) return false;
+        for (id) |byte| if (byte != '-' and !std.ascii.isHex(byte)) return false;
+        return true;
+    }
+    return false;
+}
+
+pub fn readDesktopToken(io: Io, arena: std.mem.Allocator, home: []const u8) !?[]const u8 {
+    var diag: Diag = .{};
+    const path = try std.fs.path.join(arena, &.{ home, store_name });
+    const entries = try Store.readStoreAt(io, path, arena, &diag);
+    return entries.get(desktop_token_name);
+}
+
+fn validTargetUuidAlias(name: []const u8, prefix: []const u8) bool {
+    if (name.len != prefix.len + 36 or !std.mem.startsWith(u8, name, prefix)) return false;
+    for (name[prefix.len..], 0..) |byte, index| {
+        if (index == 8 or index == 13 or index == 18 or index == 23) {
+            if (byte != '-') return false;
+        } else if (!std.ascii.isLower(byte) and !std.ascii.isDigit(byte)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn checkSecretName(name: []const u8, diag: *Diag) Failure!void {
+    errdefer diag.message = "secret name must match [a-z0-9._-]{1,64}";
+    if (name.len == 0 or name.len > 64) return error.StoreRefused;
+    for (name) |byte| if (!std.ascii.isLower(byte) and !std.ascii.isDigit(byte) and byte != '.' and byte != '_' and byte != '-') {
+        return error.StoreRefused;
+    };
+}
 
 const testing = std.testing;
 
@@ -618,4 +831,72 @@ test "agents: concurrent stores of different providers drop none" {
     var diag: Diag = .{};
     const status = try fx.store.status(arena.allocator(), &diag);
     for (status) |entry| try testing.expectEqual(Source.file, entry.source.?);
+}
+
+test "agents: named secrets preserve other keys and validate their name" {
+    const fx = try Fx.create(&.{});
+    defer fx.destroy();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diag = .{};
+    try fx.store.put(arena.allocator(), &diag, .openai, "provider-key-0123456789");
+    try fx.store.putNamed(arena.allocator(), &diag, "push.01a1-device", "relay-secret-value");
+    try testing.expectEqualStrings(
+        "{\"openai\":\"provider-key-0123456789\",\"push.01a1-device\":\"relay-secret-value\"}",
+        try fx.secrets(arena.allocator()),
+    );
+    try testing.expectError(error.StoreRefused, fx.store.putNamed(arena.allocator(), &diag, "Push.Bad", "secret"));
+    try testing.expectEqualStrings("secret name must match [a-z0-9._-]{1,64}", diag.message);
+}
+
+test "agents: read or create writes only a missing named secret" {
+    const fx = try Fx.create(&.{});
+    defer fx.destroy();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var diag: Diag = .{};
+    try fx.write("{\"openai\":\"synthetic\",\"present.blank\":\"\"}");
+    const Generator = struct {
+        fn create(_: std.mem.Allocator, _: Io) ![]const u8 {
+            return "first";
+        }
+
+        fn fail(_: std.mem.Allocator, _: Io) ![]const u8 {
+            return error.UnexpectedGeneration;
+        }
+    };
+    try testing.expectEqualStrings("first", try fx.store.readOrCreateNamed(alloc, &diag, "sample", Generator.create));
+    try testing.expectEqualStrings("first", try fx.store.readOrCreateNamed(alloc, &diag, "sample", Generator.fail));
+    try testing.expectEqualStrings("", try fx.store.readOrCreateNamed(alloc, &diag, "present.blank", Generator.fail));
+    try testing.expectEqualStrings(
+        "{\"openai\":\"synthetic\",\"present.blank\":\"\",\"sample\":\"first\"}",
+        try fx.secrets(alloc),
+    );
+}
+
+test "agents: push secret cleanup cannot remove provider keys" {
+    const fx = try Fx.create(&.{});
+    defer fx.destroy();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diag = .{};
+    try fx.store.put(arena.allocator(), &diag, .openai, "provider-key-0123456789");
+    try testing.expectError(error.InvalidSecretName, fx.store.removePushSecret(arena.allocator(), "openai"));
+    try testing.expectError(error.InvalidSecretName, fx.store.stagePushSecret(arena.allocator(), "provider-key", "relay-secret-value"));
+    try testing.expectEqualStrings("provider-key-0123456789", (try fx.store.get(arena.allocator(), &diag, .openai)).?);
+}
+
+test "agents: staged push alias rolls back after a directory sync failure" {
+    const fx = try Fx.create(&.{});
+    defer fx.destroy();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diag = .{};
+    try fx.store.put(arena.allocator(), &diag, .openai, "provider-key-0123456789");
+    fx.store.test_fail_after_rename = true;
+    try testing.expectError(error.PostRenameSyncFailure, fx.store.stagePushSecret(arena.allocator(), "push.01234567-89ab-cdef-0123-456789abcdef", "relay-secret-value"));
+    try testing.expectEqualStrings("provider-key-0123456789", (try fx.store.get(arena.allocator(), &diag, .openai)).?);
+    const contents = try fx.secrets(arena.allocator());
+    try testing.expectEqualStrings("{\"openai\":\"provider-key-0123456789\"}", contents);
 }

@@ -13,6 +13,10 @@ const fail = @import("../orgs/fail.zig");
 const headers = @import("../http/headers.zig");
 const routes = @import("../http/routes.zig");
 const ids = @import("../ids.zig");
+const topics = @import("../realtime/topics.zig");
+const app_mod = @import("../app.zig");
+const heartbeat = @import("../heartbeat/triggers.zig");
+const Hub = @import("../realtime/hub.zig").Hub;
 const Allocator = std.mem.Allocator;
 
 const Scope = union(enum) { missing, found: []const u8 };
@@ -235,15 +239,192 @@ pub fn openDm(call: *routes.Call) anyerror!void {
     return sendWriteResult(call, result, 200);
 }
 
-fn scope(db: anytype, arena: Allocator, user_id: []const u8, channel_id: []const u8) anyerror!Scope {
-    const channel = try repo.getChannel(db, arena, channel_id) orelse return .missing;
-    const member = if (channel.kind == .project) blk: {
+const ChannelScope = struct { channel: repo.ChannelView, member_id: []const u8, permission: repo.Permission };
+
+fn channelScope(db: sqlite.Db, arena: Allocator, user_id: []const u8, channel_id: []const u8) anyerror!?ChannelScope {
+    const channel = try repo.getChannel(db, arena, channel_id) orelse return null;
+    if (channel.kind == .project) {
         const project_id = channel.projectId orelse return error.CorruptRow;
-        const found = try access.projectMember(db, arena, user_id, project_id) orelse return .missing;
-        break :blk found.member;
-    } else try orgs.memberForUser(db, arena, channel.orgId, user_id) orelse return .missing;
-    if (try repo.channelAccess(db, arena, member.id, channel_id) == .none) return .missing;
-    return .{ .found = member.id };
+        const found = try access.projectReplicaMember(db, arena, user_id, project_id) orelse return null;
+        return .{
+            .channel = channel,
+            .member_id = found.member.id,
+            .permission = if (found.access == .read) .read else .write,
+        };
+    }
+    const member = try orgs.memberForUser(db, arena, channel.orgId, user_id) orelse return null;
+    const permission = try repo.channelAccess(db, arena, member.id, channel_id);
+    if (permission == .none) return null;
+    return .{ .channel = channel, .member_id = member.id, .permission = permission };
+}
+
+fn scope(db: sqlite.Db, arena: Allocator, user_id: []const u8, channel_id: []const u8) anyerror!Scope {
+    const found = try channelScope(db, arena, user_id, channel_id) orelse return .missing;
+    return .{ .found = found.member_id };
+}
+
+fn scopeForPost(db: sqlite.Db, request: Args) anyerror!ChannelScope {
+    const found = try channelScope(db, request.arena, request.user_id, request.id) orelse return error.HiddenChannel;
+    if (found.permission != .write) return error.ReadOnlyChannel;
+    return found;
+}
+
+const PostBody = struct { body: []const u8, thread_root_id: ?[]const u8 };
+fn parsePost(req: *httpz.Request) error{ InvalidBody, OutOfMemory }!PostBody {
+    const object = try objectBody(req, &.{ "body", "threadRootId" });
+    const body = stringValue(object.get("body") orelse return error.InvalidBody) orelse return error.InvalidBody;
+    repo.validateMessageBody(body) catch return error.InvalidBody;
+    const thread = if (object.get("threadRootId")) |value| stringValue(value) orelse return error.InvalidBody else null;
+    if (thread) |id| if (!validId(id)) return error.InvalidBody;
+    return .{ .body = body, .thread_root_id = thread };
+}
+
+const PostWrite = struct { request: Args, body: PostBody, io: std.Io };
+fn writePost(db: sqlite.Db, write: PostWrite) anyerror!repo.MessagePosted {
+    const found = try scopeForPost(db, write.request);
+    const message = try repo.postMessageInTx(db, write.io, write.request.arena, .{
+        .channel_id = found.channel.id,
+        .author_id = found.member_id,
+        .body = write.body.body,
+        .thread_root_id = write.body.thread_root_id,
+    });
+    return .{ .channel = found.channel, .message = message };
+}
+
+fn writePostTransaction(write: PostWrite, db: sqlite.Db) anyerror!repo.MessagePosted {
+    return writePost(db, write) catch |err| return fail.classify(db, err);
+}
+
+fn writePostLocked(write: *const PostWrite, state: *app_mod.State) anyerror!repo.MessagePosted {
+    const db: sqlite.Db = .{ .handle = state.db orelse return error.NoDatabase };
+    const event = try db.transaction(write.*, writePostTransaction);
+    heartbeat.recordChatPostedLocked(db, write.request.arena, state, event) catch |err| {
+        std.log.err("chat heartbeat effect recording failed: {t}", .{err});
+    };
+    return event;
+}
+
+fn sendPostError(call: *routes.Call, err: anyerror) !void {
+    const detail: struct { status: u16, code: []const u8, message: []const u8 } = switch (err) {
+        error.HiddenChannel => return headers.sendNotFoundJson(call.res),
+        error.ReadOnlyChannel => return headers.sendError(call.res, 403, "forbidden"),
+        error.InvalidBody => return headers.sendError(call.res, 400, "invalid body"),
+        error.BadThreadRoot => .{ .status = 400, .code = "invalid", .message = "bad thread root" },
+        error.ReplyToReply => .{ .status = 400, .code = "invalid", .message = "cannot reply to a reply" },
+        error.BadMessageBody => .{ .status = 400, .code = "invalid", .message = "body must be 1 to 8000 characters" },
+        error.ChannelNotFound => .{ .status = 404, .code = "not_found", .message = "channel not found" },
+        error.NoWriteAccess => .{ .status = 403, .code = "forbidden", .message = "no write access" },
+        else => return sendChatError(call, err),
+    };
+    call.res.status = detail.status;
+    try headers.sendJson(call.res, .{ .@"error" = detail.code, .message = detail.message });
+}
+
+const Audience = union(enum) { org_topics: []const []const u8, user_ids: []const []const u8 };
+const AudienceArgs = struct { arena: Allocator, channel: repo.ChannelView };
+fn nudgeAudience(db: sqlite.Db, audience: AudienceArgs) anyerror!Audience {
+    const channel = audience.channel;
+    const arena = audience.arena;
+    var recipient_ids: std.ArrayList([]const u8) = .empty;
+    if (channel.kind == .dm or channel.kind == .group) {
+        const stmt = try codes.prepared(db, "SELECT m.user_id FROM channel_members cm JOIN members m ON m.id = cm.member_id WHERE cm.channel_id = ? AND m.org_id = ? AND m.user_id IS NOT NULL", &.{ .{ .text = channel.id }, .{ .text = channel.orgId } });
+        defer stmt.finalize();
+        while (try stmt.step()) try recipient_ids.append(arena, try stmt.textAlloc(arena, 0) orelse return error.CorruptRow);
+        return .{ .user_ids = recipient_ids.items };
+    }
+    if (channel.projectId) |project_id| {
+        const project = try orgs.projectById(db, arena, project_id) orelse return .{ .org_topics = &.{} };
+        try recipient_ids.append(arena, try std.fmt.allocPrint(arena, "org:{s}", .{project.orgId}));
+        const stmt = try codes.prepared(db, "SELECT org_id FROM grants WHERE project_id = ?", &.{.{ .text = project_id }});
+        defer stmt.finalize();
+        while (try stmt.step()) {
+            const org_id = try stmt.textAlloc(arena, 0) orelse return error.CorruptRow;
+            try recipient_ids.append(arena, try std.fmt.allocPrint(arena, "org:{s}", .{org_id}));
+        }
+    } else {
+        try recipient_ids.append(arena, try std.fmt.allocPrint(arena, "org:{s}", .{channel.orgId}));
+    }
+    return .{ .org_topics = recipient_ids.items };
+}
+
+fn matchesPrivateAudience(user_ids: []const []const u8, connection: topics.Info) bool {
+    if (!std.mem.startsWith(u8, connection.topic, "org:")) return false;
+    for (user_ids) |id| if (std.mem.eql(u8, id, connection.user_id)) return true;
+    return false;
+}
+
+pub fn dispatchPosted(app: *app_mod.App, arena: Allocator, maybe_hub: ?*Hub, event: repo.MessagePosted) void {
+    const hub = maybe_hub orelse return;
+    // Snapshot recipients under the app lock before acquiring the socket registry lock.
+    const audience = codes.run(app, AudienceArgs{ .arena = arena, .channel = event.channel }, nudgeAudience) catch |err| {
+        std.log.warn("chat nudge audience failed: {t}", .{err});
+        return;
+    };
+    const nudge: topics.Nudge = .{ .chat = .{
+        .channel_id = event.channel.id,
+        .message_id = event.message.id,
+        .thread_root_id = event.message.threadRootId,
+    } };
+    switch (audience) {
+        .user_ids => |user_ids| _ = hub.registry.publishWhere(user_ids, matchesPrivateAudience, nudge) catch |err| {
+            std.log.warn("chat nudge publish failed: {t}", .{err});
+            return;
+        },
+        .org_topics => |org_topics| for (org_topics) |topic| {
+            _ = hub.registry.publish(topic, nudge) catch |err| {
+                std.log.warn("chat nudge publish failed: {t}", .{err});
+                continue;
+            };
+        },
+    }
+}
+
+pub fn postMessage(call: *routes.Call) anyerror!void {
+    const request = args(call) catch |err| return sendPostError(call, err);
+    _ = codes.run(call.services.app, request, scopeForPost) catch |err| return sendPostError(call, err);
+    const body = parsePost(call.req) catch |err| return sendPostError(call, err);
+    const write = PostWrite{ .request = request, .body = body, .io = call.services.app.io };
+    const event = call.services.app.withLock(&write, writePostLocked) catch |err| return sendPostError(call, err);
+    if (call.services.chat_email) |dispatcher| dispatcher.post(call.res.arena, call.origin, event);
+    dispatchPosted(call.services.app, call.res.arena, call.services.hub, event);
+    call.res.status = 201;
+    try headers.sendJson(call.res, event.message);
+}
+
+const EditWrite = struct { request: Args, message_id: []const u8, body: []const u8, io: std.Io };
+
+fn readChannelScope(db: sqlite.Db, request: Args) anyerror!?ChannelScope {
+    return channelScope(db, request.arena, request.user_id, request.id);
+}
+
+fn writeEdit(db: sqlite.Db, write: EditWrite) anyerror!repo.MessagePosted {
+    const found = try readChannelScope(db, write.request) orelse return error.HiddenChannel;
+    switch (try repo.messageEditAccess(db, found.channel.id, write.message_id, found.member_id)) {
+        .missing => return error.HiddenChannel,
+        .forbidden => return error.ReadOnlyChannel,
+        .allowed => if (found.permission != .write) return error.ReadOnlyChannel,
+    }
+    const message = try repo.updateMessageInTx(db, write.request.arena, found.channel, write.message_id, found.member_id, write.body, ids.nowMs(write.io));
+    return .{ .channel = found.channel, .message = message };
+}
+
+fn parseEdit(req: *httpz.Request) error{ InvalidBody, OutOfMemory }![]const u8 {
+    const object = try objectBody(req, &.{"body"});
+    const body = stringValue(object.get("body") orelse return error.InvalidBody) orelse return error.InvalidBody;
+    repo.validateMessageBody(body) catch return error.InvalidBody;
+    return body;
+}
+
+pub fn editMessage(call: *routes.Call) anyerror!void {
+    const request = args(call) catch |err| return sendPostError(call, err);
+    const found = codes.run(call.services.app, request, readChannelScope) catch |err| return sendPostError(call, err);
+    if (found == null) return headers.sendNotFoundJson(call.res);
+    const body = parseEdit(call.req) catch |err| return sendPostError(call, err);
+    const message_id = try middleware.percentDecode(call.res.arena, call.req.param("messageId") orelse "");
+    const write = EditWrite{ .request = request, .message_id = message_id, .body = body, .io = call.services.app.io };
+    const event = fail.inTx(call.services.app, write, writeEdit) catch |err| return sendPostError(call, err);
+    dispatchPosted(call.services.app, call.res.arena, call.services.hub, event);
+    try headers.sendJson(call.res, event.message);
 }
 
 fn decodeQuery(arena: Allocator, raw: []const u8) anyerror![]const u8 {

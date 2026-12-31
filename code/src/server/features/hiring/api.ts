@@ -13,7 +13,6 @@ import {
 import { approverOf, decide, fileRequest, type HiringDeps } from "./hire";
 import {
   candidateOfRun,
-  getCandidate,
   getHire,
   interviewOpen,
   listHeads,
@@ -31,7 +30,6 @@ export {
   candidateRunEnded,
   decide,
   fileRequest,
-  getCandidate,
   getHire,
   hireDigest,
   interviewOpen,

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { ensureInstance, migrate, openDb } from "../../db/db";
 import { migrations } from "../../db/migrations";
 import { createApp } from "../../http";
+import { wireRealtime } from "../../realtime";
 import { listenDeferred, sessionHeaders } from "../../test-support/app-kit";
 import { ensureProjectChannel } from "../chat/api";
 import { createOrg, createProject, memberForUser } from "../orgs/api";
@@ -26,7 +27,7 @@ export interface Node {
   stop: () => void;
 }
 
-export async function bootNode(): Promise<Node> {
+export async function bootNode(opts: { realtime?: boolean } = {}): Promise<Node> {
   const home = mkdtempSync(join(tmpdir(), "harness-sync-"));
   const db = openDb(join(home, "harness.db"));
   migrate(db, migrations);
@@ -36,7 +37,12 @@ export async function bootNode(): Promise<Node> {
   const rp = { id: "localhost", name: "Harness", origin };
   listener.attach(createApp({ db, home, port: listener.port, rp, instanceId, version: "t" }));
   const admin = await sessionHeaders(db, { admin: true, stepUp: true, origin });
-  return { db, home, origin, instanceId, admin, stop: () => void listener.server.stop(true) };
+  const off = opts.realtime ? wireRealtime(db, listener.server) : undefined;
+  const stop = (): void => {
+    off?.();
+    void listener.server.stop(true);
+  };
+  return { db, home, origin, instanceId, admin, stop };
 }
 
 export async function api(

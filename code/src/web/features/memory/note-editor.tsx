@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { type NoteView, noteViewSchema } from "../../../shared/memory";
+import { copyNoteSaveMessage, type NoteView, noteViewSchema } from "../../../shared/memory";
 import type { OrgDetail } from "../../../shared/orgs";
 import { ApiError, api } from "../../api";
 import { ErrorLine } from "../auth/error-line";
@@ -80,8 +80,13 @@ export function EditNote({
           });
           onSaved();
         } catch (err) {
-          if (err instanceof ApiError && err.status === 409) setConflict(true);
-          else throw err;
+          if (err instanceof ApiError && err.status === 409) {
+            setConflict(true);
+            return;
+          }
+          const message = err instanceof ApiError && copyNoteSaveMessage(err.message);
+          if (message) throw new Error(message);
+          throw err;
         }
       })
       .catch((err: unknown) => console.error(err));

@@ -59,16 +59,19 @@ function boundPort(child: ChildProcess): Promise<number> {
 // The TS server serves the built ui/dist itself (HARNESS_UI_DIST), the same path the Zig binary
 // will use. Port 0 lets the OS pick; the WebAuthn origin derives from the bound port.
 export async function startStack(): Promise<Stack> {
+  const zig = process.env.HARNESS_E2E_ZIG_BIN;
+  const uiMode = process.env.HARNESS_E2E_UI === "embedded" ? "embedded" : "solid";
+  if (zig && uiMode === "embedded") throw new Error("The embedded browser fixture requires Bun");
   const home = mkdtempSync(join(tmpdir(), "harness-ui-e2e-"));
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HARNESS_HOME: home,
     HARNESS_PORT: "0",
   };
-  const uiMode = process.env.HARNESS_E2E_UI === "embedded" ? "embedded" : "solid";
+  if (zig) env.HARNESS_TEST = "1";
   if (uiMode === "embedded") delete env.HARNESS_UI_DIST;
   else env.HARNESS_UI_DIST = join(UI_DIR, "dist");
-  const server = spawn("bun", ["src/main.ts"], {
+  const server = spawn(zig || "bun", [zig ? "serve" : "src/main.ts"], {
     cwd: CODE_DIR,
     env,
     stdio: ["ignore", "pipe", "ignore"],

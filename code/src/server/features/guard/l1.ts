@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { HARNESS_TOOL_NAMES } from "../../../shared/harness-tools";
+import { HARNESS_DISCOVERY_TOOL_NAMES, HARNESS_TOOL_NAMES } from "../../../shared/harness-tools";
 import { isReadOnlyGit, plainEnv } from "./git-readonly";
 import { ShellParseError } from "./lexer";
 import { RULES } from "./rules";
@@ -204,7 +204,10 @@ export function splitCommands(cmd: string): string[][] {
 // that can carry model-chosen text, so the whole name must be a registered tool, and the action
 // must name no path and no command.
 const HARNESS_TOOLS = new Set(
-  HARNESS_TOOL_NAMES.flatMap((n) => [`mcp__harness__${n}`, `mcp.harness.${n}`]),
+  [...HARNESS_TOOL_NAMES, ...HARNESS_DISCOVERY_TOOL_NAMES].flatMap((n) => [
+    `mcp__harness__${n}`,
+    `mcp.harness.${n}`,
+  ]),
 );
 
 function isHarnessTool(action: ActionRequest): boolean {

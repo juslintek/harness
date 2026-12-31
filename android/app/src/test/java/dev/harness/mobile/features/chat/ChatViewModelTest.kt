@@ -5,6 +5,7 @@ import dev.harness.mobile.core.model.ChatMember
 import dev.harness.mobile.core.model.ChatMessagesFixture
 import dev.harness.mobile.core.model.MessageView
 import dev.harness.mobile.core.model.WsMessage
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -196,6 +197,121 @@ class ChatViewModelTest {
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertTrue(viewModel.state.value.messages.any { it.id == "msg_live" })
+    }
+
+    @Test
+    fun deletesMessagesFromOlderPagesAndOpenThreads() = runTest(testDispatcher) {
+        val channelId = "chn_chat"
+        val roots = (1..65).map {
+            MessageView(id = "msg_$it", channelId = channelId, body = "Message $it", createdAt = it.toLong())
+        }
+        val root = roots.first()
+        val reply = MessageView(id = "reply", channelId = channelId, body = "Reply", createdAt = 66, threadRootId = root.id)
+        val repo = FakeChatRepository(listOf(ChannelView(channelId, "org_1", "org", "general")), initialMessages = roots + reply)
+        val viewModel = ChatViewModel(repository = repo)
+        viewModel.load("acme")
+        advanceUntilIdle()
+        viewModel.loadOlderMessages()
+        advanceUntilIdle()
+        viewModel.openThread(root)
+        advanceUntilIdle()
+
+        repo.messages.remove(reply)
+        viewModel.handleWsMessage(WsMessage.Chat(channelId, reply.id, root.id, deleted = true))
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.threadMessages.isEmpty())
+        assertEquals(root.id, viewModel.state.value.activeThreadRoot?.id)
+
+        repo.messages.remove(root)
+        viewModel.handleWsMessage(WsMessage.Chat(channelId, root.id, deleted = true))
+        advanceUntilIdle()
+        assertEquals(roots.drop(1), viewModel.state.value.messages)
+        assertFalse(viewModel.state.value.hasMoreOlder)
+        assertNull(viewModel.state.value.activeThreadRoot)
+        assertFalse(viewModel.state.value.isThreadLoading)
+    }
+
+    @Test
+    fun stalePageCannotRestoreADeletedMessage() = runTest(testDispatcher) {
+        val channelId = "chn_chat"
+        val roots = (1..65).map {
+            MessageView(id = "msg_$it", channelId = channelId, body = "Message $it", createdAt = it.toLong())
+        }
+        val deleted = roots.first()
+        val repo = FakeChatRepository(listOf(ChannelView(channelId, "org_1", "org", "general")), initialMessages = roots)
+        val blocked = CompletableDeferred<Unit>()
+        val delayedRepo = object : ChatRepository by repo {
+            override suspend fun getMessages(channelId: String, limit: Int, before: String?, threadRootId: String?): List<MessageView> {
+                val page = repo.getMessages(channelId, limit, before, threadRootId)
+                if (before != null) blocked.await()
+                return page
+            }
+        }
+        val viewModel = ChatViewModel(repository = delayedRepo)
+        viewModel.load("acme")
+        advanceUntilIdle()
+        viewModel.loadOlderMessages()
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.isLoadingOlder)
+
+        repo.messages.remove(deleted)
+        viewModel.handleWsMessage(WsMessage.Chat(channelId, deleted.id, deleted = true))
+        advanceUntilIdle()
+        blocked.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(roots.drop(1), viewModel.state.value.messages)
+        assertFalse(viewModel.state.value.isLoadingOlder)
+    }
+
+    @Test
+    fun channelNudgeKeepsValidSelectionAndClearsDisappearingChannelAndThread() = runTest(testDispatcher) {
+        val general = ChannelView("chn_general", "org_1", "org", "general")
+        val project = ChannelView("chn_project", "org_1", "project", "app")
+        val root = MessageView(id = "root", channelId = project.id, body = "Root", createdAt = 1)
+        val reply = MessageView(id = "reply", channelId = project.id, body = "Reply", createdAt = 2, threadRootId = root.id)
+        val repo = FakeChatRepository(listOf(general, project), initialMessages = listOf(root, reply))
+        val blocked = CompletableDeferred<Unit>()
+        val delayedRepo = object : ChatRepository by repo {
+            override suspend fun getMessages(channelId: String, limit: Int, before: String?, threadRootId: String?): List<MessageView> {
+                val page = repo.getMessages(channelId, limit, before, threadRootId)
+                if (threadRootId == root.id) blocked.await()
+                return page
+            }
+        }
+        val viewModel = ChatViewModel(repository = delayedRepo)
+        viewModel.load("acme", initialChannelId = project.id)
+        advanceUntilIdle()
+        viewModel.openThread(root)
+        advanceUntilIdle()
+
+        repo.channels[1] = project.copy(name = "renamed")
+        viewModel.handleWsMessage(WsMessage.ChatChannels)
+        advanceUntilIdle()
+        assertEquals("renamed", viewModel.state.value.activeChannel?.name)
+        assertEquals(root, viewModel.state.value.activeThreadRoot)
+
+        repo.channels.removeAt(1)
+        viewModel.handleWsMessage(WsMessage.ChatChannels)
+        advanceUntilIdle()
+        blocked.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(general, viewModel.state.value.activeChannel)
+        assertNull(viewModel.state.value.activeThreadRoot)
+        assertFalse(viewModel.state.value.isThreadLoading)
+        assertTrue(viewModel.state.value.threadMessages.isEmpty())
+        assertTrue(viewModel.state.value.messages.isEmpty())
+
+        val reopened = ChatViewModel(repository = repo)
+        reopened.load("acme", initialChannelId = project.id)
+        advanceUntilIdle()
+        assertEquals(general, reopened.state.value.activeChannel)
+
+        repo.channels.clear()
+        viewModel.handleWsMessage(WsMessage.ChatChannels)
+        advanceUntilIdle()
+        assertNull(viewModel.state.value.selectedChannelId)
+        assertTrue(viewModel.state.value.channels.isEmpty())
     }
 
     @Test

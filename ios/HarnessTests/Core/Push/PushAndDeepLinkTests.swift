@@ -20,13 +20,16 @@ private final class PushMockURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        Self.lock.lock()
-        Self.lastRequestPath = request.url?.path
-        Self.lastRequestMethod = request.httpMethod
-        Self.lastRequestBody = readBody(from: request)
-        Self.lock.unlock()
+        let readsTargets = request.url?.path == "/api/notify/targets"
+        if !readsTargets {
+            Self.lock.lock()
+            Self.lastRequestPath = request.url?.path
+            Self.lastRequestMethod = request.httpMethod
+            Self.lastRequestBody = readBody(from: request)
+            Self.lock.unlock()
+        }
 
-        let json = "{\"id\":\"pt_1\",\"orgId\":\"org_1\",\"userId\":\"usr_1\",\"channel\":\"mobile_push\",\"label\":\"iOS\",\"enabled\":true,\"createdAt\":1700000000000}"
+        let json = readsTargets ? "[]" : "{\"id\":\"pt_1\",\"orgId\":\"org_1\",\"userId\":\"usr_1\",\"channel\":\"mobile_push\",\"label\":\"iOS\",\"enabled\":true,\"createdAt\":1700000000000}"
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: 200,
@@ -59,6 +62,30 @@ final class PushAndDeepLinkTests: XCTestCase {
     override func setUp() {
         super.setUp()
         PushMockURLProtocol.reset()
+    }
+
+    @MainActor
+    func testAccountSettingsSendsRelaySigningKey() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PushMockURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let client = HarnessAPIClient(
+            origin: "http://127.0.0.1:4100",
+            tokenProvider: { "hmob_test" },
+            signer: DeviceKeySigner(softwareKey: .init()),
+            session: session
+        )
+        let store = AccountStore(apiClient: client, orgSlug: "fixture")
+        try await store.registerPushTarget(
+            relayUrl: "https://relay.harness.test",
+            appId: "dev.harness.mobile",
+            pushToken: "fixture-push-token",
+            relaySecret: "fixture-signing-key"
+        )
+        let body = try XCTUnwrap(PushMockURLProtocol.lastRequestBody)
+        let request = try JSONDecoder().decode(MobilePushSubscribeRequest.self, from: body)
+        XCTAssertEqual(request.relaySecret, "fixture-signing-key")
+        XCTAssertNil(store.errorMessage)
     }
 
     func testDeepLinkRouterParsesAllRoutes() throws {

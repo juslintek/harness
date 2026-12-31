@@ -205,3 +205,63 @@ test("a viewer in a dm or group reads it but cannot post", async () => {
     expect((await k.call(owner, "POST", path, { body: "x" })).status).toBe(201);
   }
 });
+
+test("edits a local message as its current author and replaces its references", async () => {
+  const { k, owner, a, channels } = await setup();
+  const writer = await k.user();
+  const writerMember = k.join(a.id, writer, "member", "writer");
+  const project = createProject(k.db, { orgId: a.id, key: "web", name: "Web" });
+  const task = createTask(k.db, { projectId: project.id, title: "t", createdBy: a.owner.id });
+  const general = (await channels(writer)).find((c) => c.kind === "org");
+  const group = createGroup(k.db, a.id, "Ops", [writerMember.id], a.owner.id);
+  const path = `/api/channels/${general?.id}/messages`;
+  const root = await (await k.call(writer, "POST", path, { body: "root" })).json();
+  const original = await (
+    await k.call(writer, "POST", path, { body: "@own-acme", threadRootId: root.id })
+  ).json();
+  expect(original.mentions).toEqual([a.owner.id]);
+  const editPath = `${path}/${original.id}`;
+  const body = `  #${task.number}  `;
+  expect((await k.call(owner, "PATCH", editPath, { body })).status).toBe(403);
+  const wrongChannel = await k.call(
+    writer,
+    "PATCH",
+    `/api/channels/${group.id}/messages/${original.id}`,
+    { body },
+  );
+  expect([wrongChannel.status, await wrongChannel.json()]).toEqual([404, { error: "not_found" }]);
+  expect((await k.call(writer, "PATCH", editPath, { body, threadRootId: root.id })).status).toBe(
+    400,
+  );
+  const response = await k.call(writer, "PATCH", editPath, { body });
+  expect(response.status).toBe(200);
+  const edited = await response.json();
+  expect(edited).toEqual({
+    ...original,
+    body,
+    editedAt: expect.any(Number),
+    mentions: [],
+    taskIds: [task.id],
+    tasks: [{ number: task.number, projectId: project.id }],
+  });
+  k.db.run("UPDATE messages SET origin_instance = 'remote' WHERE id = ?", [original.id]);
+  expect((await k.call(writer, "PATCH", editPath, { body })).status).toBe(403);
+  k.db.run("UPDATE messages SET origin_instance = NULL WHERE id = ?", [original.id]);
+  const delayed = new Request(`http://localhost:4100${editPath}`, {
+    method: "PATCH",
+    headers: writer.headers,
+    body: new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          k.db.run("UPDATE members SET role = 'viewer' WHERE id = ?", [writerMember.id]);
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ body: "after demotion" })));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    ),
+  });
+  expect((await k.app.request(delayed)).status).toBe(403);
+  const unchanged = await (await k.call(writer, "GET", `${path}?thread=${root.id}`)).json();
+  expect(unchanged).toEqual([edited]);
+});

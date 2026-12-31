@@ -1,6 +1,8 @@
 package dev.harness.mobile.core.crypto
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -10,14 +12,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
-import java.security.SecureRandom
-import java.security.Security
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
+
+private const val GCM_IV_BYTES = 12
 
 interface TokenStore {
     suspend fun saveToken(key: String, token: String)
@@ -38,50 +39,33 @@ class EncryptedTokenStore(
         keyAlias
     )
 
-    private val secureRandom = SecureRandom()
     private val secretKey: SecretKey by lazy { getOrCreateSecretKey() }
 
     private fun getOrCreateSecretKey(): SecretKey {
-        val hasAndroidKeyStore = Security.getProviders().any { it.name == "AndroidKeyStore" }
-        return if (hasAndroidKeyStore) {
-            val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            if (!keyStore.containsAlias(keyAlias)) {
-                val kgClass = Class.forName("android.security.keystore.KeyGenParameterSpec\$Builder")
-                val kpClass = Class.forName("android.security.keystore.KeyProperties")
-                val purposeEncrypt = kpClass.getField("PURPOSE_ENCRYPT").getInt(null)
-                val purposeDecrypt = kpClass.getField("PURPOSE_DECRYPT").getInt(null)
-                val blockModeGcm = kpClass.getField("BLOCK_MODE_GCM").get(null) as String
-                val paddingNone = kpClass.getField("ENCRYPTION_PADDING_NONE").get(null) as String
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (keyStore.containsAlias(keyAlias)) {
+            return keyStore.getKey(keyAlias, null) as SecretKey
+        }
 
-                val builderConstructor = kgClass.getConstructor(String::class.java, Int::class.javaPrimitiveType)
-                val builder = builderConstructor.newInstance(keyAlias, purposeEncrypt or purposeDecrypt)
-
-                kgClass.getMethod("setBlockModes", Array<String>::class.java)
-                    .invoke(builder, arrayOf(blockModeGcm))
-                kgClass.getMethod("setEncryptionPaddings", Array<String>::class.java)
-                    .invoke(builder, arrayOf(paddingNone))
-                kgClass.getMethod("setKeySize", Int::class.javaPrimitiveType)
-                    .invoke(builder, 256)
-
-                val spec = kgClass.getMethod("build").invoke(builder)
-                val keyGen = KeyGenerator.getInstance("AES", "AndroidKeyStore")
-                keyGen.init(spec as java.security.spec.AlgorithmParameterSpec)
-                keyGen.generateKey()
-            } else {
-                keyStore.getKey(keyAlias, null) as SecretKey
-            }
-        } else {
-            // JVM fallback for unit tests
-            val rawKey = ByteArray(32) { (it * 31).toByte() }
-            SecretKeySpec(rawKey, "AES")
+        val spec = KeyGenParameterSpec.Builder(
+            keyAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(spec)
+            generateKey()
         }
     }
 
     private fun encrypt(plainText: String): String {
-        val iv = ByteArray(12)
-        secureRandom.nextBytes(iv)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        val iv = cipher.iv
+        check(iv != null && iv.size == GCM_IV_BYTES) { "AES-GCM provider returned an unsupported IV" }
         val cipherText = cipher.doFinal(plainText.toByteArray(StandardCharsets.UTF_8))
         val combined = ByteArray(iv.size + cipherText.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
@@ -92,11 +76,11 @@ class EncryptedTokenStore(
     private fun decrypt(encryptedBase64: String): String? {
         return try {
             val combined = Base64.getUrlDecoder().decode(encryptedBase64)
-            if (combined.size < 12 + 16) return null
-            val iv = ByteArray(12)
-            val cipherText = ByteArray(combined.size - 12)
-            System.arraycopy(combined, 0, iv, 0, 12)
-            System.arraycopy(combined, 12, cipherText, 0, cipherText.size)
+            if (combined.size < GCM_IV_BYTES + 16) return null
+            val iv = ByteArray(GCM_IV_BYTES)
+            val cipherText = ByteArray(combined.size - GCM_IV_BYTES)
+            System.arraycopy(combined, 0, iv, 0, GCM_IV_BYTES)
+            System.arraycopy(combined, GCM_IV_BYTES, cipherText, 0, cipherText.size)
 
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))

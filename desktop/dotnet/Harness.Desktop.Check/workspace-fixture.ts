@@ -1,3 +1,4 @@
+import { missingRunAgent, runAgent } from "./workspace-run-agents";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,7 +13,8 @@ import { enrollLink } from "../../../code/scripts/enroll";
 import { createApp } from "../../../code/src/server/http";
 import { listenDeferred } from "../../../code/src/server/test-support/app-kit";
 import { closeRealtimeSockets, wireRealtime } from "../../../code/src/server/realtime";
-import { wireRuntimes } from "../../../code/src/server/features/runtimes/api";
+import { getRun, startRun, waitForRun, wireRuntimes } from "../../../code/src/server/features/runtimes/api";
+import { saveModels, setLinked } from "../../../code/src/server/features/agents/api";
 
 const home = process.env.HARNESS_DESKTOP_FIXTURE_HOME;
 if (!home) throw new Error("fixture home was not provided");
@@ -22,6 +24,9 @@ migrate(db, migrations);
 wireBoard(db);
 wireChat(db);
 wireRuntimes();
+setLinked(db, runAgent, true);
+setLinked(db, missingRunAgent, true);
+saveModels(db, runAgent, [{ id: "fixture-model", name: "Fixture model" }]);
 const { server, port, attach } = listenDeferred();
 let redirectCookieSeen = false;
 let redirectTargetHits = 0;
@@ -39,6 +44,7 @@ const rp = { id: "localhost", name: "Harness", origin };
 const ownerAuthn = createSoftAuthenticator(rp);
 const granteeAuthn = createSoftAuthenticator(rp);
 let ownerCookie = "";
+let granteeCookie = "";
 let ownerOrgId = "";
 let ownerProjectId = "";
 let ownerTaskId = "";
@@ -105,6 +111,19 @@ let failWorkspaceReadAfterId: number | null = null;
 let malformNextOrgList = false;
 let rejectNextWebSocket = false;
 let redirectNextWebSocket = false;
+let staleNextDesktopConfirmation = false;
+let unauthorizedNextMe = false;
+let holdNextRuns = false;
+let releaseRuns: (() => void) | null = null;
+let holdNextRunDetail = false;
+let releaseRunDetail: (() => void) | null = null;
+let desktopRunId: string | null = null;
+let desktopRunKillCount = 0;
+let desktopRunCreateCount = 0;
+let failNextRuns = false;
+let failNextRunDetail = false;
+let holdNextRunCreation = false;
+let releaseRunCreation: (() => void) | null = null;
 let revalidationOrgSlug = "";
 let revalidationOrgId = "";
 let revalidationMemberId = "";
@@ -120,15 +139,77 @@ const app = createApp({
   instanceId: "desktop-check",
   version: "fixture",
   deliverEmailCode,
+  runDeps: {
+    home,
+    port,
+    lane: async (context) => {
+      context.emit({ kind: "run", body: "Disposable fixture run executed." });
+      return { stopReason: "end_turn", text: "", usage: [], error: null, sessionId: null };
+    },
+  },
 });
 const fetchApp = app.fetch.bind(app);
 const wrappedApp = new Proxy(app, {
   get(target, property) {
     if (property === "fetch") return async (request: Request, environment: unknown) => {
       const url = new URL(request.url);
+      const peerEdit = ownerCookie.length > 0 && request.headers.get("cookie") === ownerCookie;
+      if (request.method === "GET" && (failNextRuns && url.pathname === "/api/runs" ||
+          failNextRunDetail && /^\/api\/runs\/[^/]+$/.test(url.pathname))) {
+        if (url.pathname === "/api/runs") failNextRuns = false;
+        else failNextRunDetail = false;
+        const response = await fetchApp(request, environment);
+        return response.ok ? Response.json({ error: "fixture temporarily unavailable" }, { status: 503 }) : response;
+      }
+      if (request.method === "POST" && url.pathname === "/api/runs") {
+        const hold = holdNextRunCreation;
+        holdNextRunCreation = false;
+        const response = await fetchApp(request, environment);
+        const body = await response.clone().json() as { id?: string };
+        const held = hold ? new Promise<void>((resolve) => { releaseRunCreation = resolve; }) : null;
+        process.stdout.write(`${JSON.stringify({ type: "desktop-run-created", id: body.id, status: response.status,
+          requests: ++desktopRunCreateCount })}\n`);
+        if (held) await held;
+        return response;
+      }
+      if (holdNextRuns && request.method === "GET" && url.pathname === "/api/runs") {
+        holdNextRuns = false;
+        const response = await fetchApp(request, environment);
+        const held = new Promise<void>((resolve) => { releaseRuns = resolve; });
+        process.stdout.write(`${JSON.stringify({ type: "runs-held", status: response.status })}\n`);
+        await held;
+        return response;
+      }
+      if (holdNextRunDetail && request.method === "GET" && /^\/api\/runs\/[^/]+$/.test(url.pathname)) {
+        holdNextRunDetail = false;
+        const response = await fetchApp(request, environment);
+        const held = new Promise<void>((resolve) => { releaseRunDetail = resolve; });
+        process.stdout.write(`${JSON.stringify({ type: "run-detail-held", status: response.status })}\n`);
+        await held;
+        return response;
+      }
+      if (desktopRunId && request.method === "POST" && url.pathname === `/api/runs/${desktopRunId}/kill`) {
+        const response = await fetchApp(request, environment);
+        desktopRunKillCount++;
+        process.stdout.write(`${JSON.stringify({ type: "desktop-run-kill", id: desktopRunId, status: response.status })}\n`);
+        return response;
+      }
       const workspaceReadId = request.method === "GET" && /^\/api\/orgs\/[^/]+$/.test(url.pathname)
         ? ++workspaceReadSequence
         : null;
+      if (unauthorizedNextMe && request.method === "GET" && url.pathname === "/api/auth/me") {
+        unauthorizedNextMe = false;
+        process.stdout.write(`${JSON.stringify({ type: "unauthorized-me-served", status: 401 })}\n`);
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+      }
+      if (staleNextDesktopConfirmation && request.method === "GET" && url.pathname === "/api/auth/me") {
+        staleNextDesktopConfirmation = false;
+        const response = await fetchApp(request, environment as never);
+        if (!response.ok) return response;
+        const account = await response.json() as { session: { stepUpFresh: boolean } };
+        account.session.stepUpFresh = false;
+        return Response.json(account);
+      }
       if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
         if (rejectNextWebSocket) {
           rejectNextWebSocket = false;
@@ -233,6 +314,7 @@ const wrappedApp = new Proxy(app, {
       }
       if (request.method === "GET" && /^\/api\/tasks\/[^/]+$/.test(url.pathname)) {
         const readId = ++taskDetailReadCount;
+        if (peerEdit) return fetchApp(request, environment as never);
         if (failNextTaskDetailRead) {
           failNextTaskDetailRead = false;
           if (holdTaskDetailReadsAfterFailure) {
@@ -282,7 +364,7 @@ const wrappedApp = new Proxy(app, {
         const requestBody = await request.clone().json() as Record<string, unknown>;
         process.stdout.write(`${JSON.stringify({ type: "task-patch-received", path: url.pathname,
           keys: Object.keys(requestBody).sort() })}\n`);
-        if (holdNextTaskPatch) {
+        if (!peerEdit && holdNextTaskPatch) {
           holdNextTaskPatch = false;
           process.stdout.write(`${JSON.stringify({ type: "held-task-patch", path: url.pathname })}\n`);
           await new Promise<void>((resolve) => { releaseHeldTaskPatch = resolve; });
@@ -291,11 +373,11 @@ const wrappedApp = new Proxy(app, {
         const response = await fetchApp(request, environment as never);
         process.stdout.write(`${JSON.stringify({ type: "task-patch-responded", path: url.pathname,
           title: requestBody.title, status: response.status })}\n`);
-        if (omitNextTaskEditHashAfterPatch) {
+        if (!peerEdit && omitNextTaskEditHashAfterPatch) {
           omitNextTaskEditHashAfterPatch = false;
           omitTaskEditHashesUntilRestored = true;
         }
-        if (corruptNextTaskPatchResponse && response.ok) {
+        if (!peerEdit && corruptNextTaskPatchResponse && response.ok) {
           corruptNextTaskPatchResponse = false;
           process.stdout.write(`${JSON.stringify({ type: "task-patch-response-corrupted", path: url.pathname })}\n`);
           return new Response("{", { status: response.status, headers: { "content-type": "application/json" } });
@@ -452,10 +534,16 @@ async function checkedJson<T>(response: Response, expected: number): Promise<T> 
 }
 
 async function enroll(authn: ReturnType<typeof createSoftAuthenticator>, code: string, email: string, name: string): Promise<string> {
-  const options = await checkedJson<EnrollmentOptions>(
-    await request(`/api/auth/enroll/${encodeURIComponent(code)}/options`, "POST", { email, name }), 200);
+  // Keep the bootstrap enrollment in its own rate-limit bucket so it does not count against the desktop's socket.
+  const enrollRequest = (operation: "options" | "verify", body: object) =>
+    app.request(`${origin}/api/auth/enroll/${encodeURIComponent(code)}/${operation}`, {
+      method: "POST",
+      headers: { host, origin, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const options = await checkedJson<EnrollmentOptions>(await enrollRequest("options", { email, name }), 200);
   const response = await authn.create(options);
-  const verified = await request(`/api/auth/enroll/${encodeURIComponent(code)}/verify`, "POST", {
+  const verified = await enrollRequest("verify", {
     challengeId: options.challengeId,
     userId: options.userId,
     response,
@@ -491,6 +579,7 @@ try {
   ownerCookie = await enroll(ownerAuthn, firstRun, "owner@desktop-check.example", "Owner");
   const otherCookie = await enroll(granteeAuthn, enrollLink(db, origin, { email: "grantee@desktop-check.example", name: "Grantee" }).split("/").at(-1) ?? "",
     "grantee@desktop-check.example", "Grantee");
+  granteeCookie = otherCookie;
   const ownerMe = await checkedJson<{ user: { id: string; email: string }; session: { method: string } }>(
     await request("/api/auth/me", "GET", undefined, ownerCookie), 200);
   const granteeMe = await checkedJson<{ user: { id: string; email: string }; session: { method: string } }>(
@@ -542,6 +631,7 @@ try {
   process.stdout.write(`${JSON.stringify({
     type: "ready",
     port,
+    runRepo: home.startsWith("/") ? home : "/fixture/desktop-repo",
     redirectPort: redirectTarget.port,
     ownerEmail: "owner@desktop-check.example",
     granteeEmail: "grantee@desktop-check.example",
@@ -568,13 +658,113 @@ try {
 }
 
 for await (const line of createInterface({ input: process.stdin })) {
-  let command: { action?: string; taskId?: string; requestId?: number; title?: string; channelId?: string; memberId?: string; displayName?: string; body?: string; threadRootId?: string; rootCount?: number; replyCount?: number };
-  try { command = JSON.parse(line) as { action?: string; taskId?: string; requestId?: number }; }
+  let command: { action?: string; taskId?: string; requestId?: number; desktopRequestId?: string; staleConfirmation?: boolean; title?: string; channelId?: string; memberId?: string; displayName?: string; body?: string; threadRootId?: string; rootCount?: number; replyCount?: number };
+  try { command = JSON.parse(line) as typeof command; }
   catch {
     process.stderr.write("fixture received malformed control data\n");
     break;
   }
-  if (command.action === "revoke-owner-project") {
+  if (command.action === "seed-runs") {
+    db.query("INSERT INTO runs (id, agent_id, repo, prompt, state, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+      "desktop-check-run", "local-fixture", "/fixture/desktop-repo", "Fixture run", "completed", Date.now());
+    process.stdout.write(`${JSON.stringify({ type: "runs-seeded" })}\n`);
+  } else if (command.action === "start-desktop-run") {
+    desktopRunId = await startRun(db, {
+      home,
+      port,
+      lane: async (context) => {
+        context.emit({ kind: "run", body: "Disposable fixture run is waiting." });
+        if (!context.signal.aborted) {
+          await new Promise<void>((resolve) => context.signal.addEventListener("abort", () => resolve(), { once: true }));
+        }
+        return { stopReason: "cancelled", text: "", usage: [], error: null, sessionId: null };
+      },
+    }, { agentId: runAgent, repo: home, prompt: "Disposable cancellation check" });
+    desktopRunKillCount = 0;
+    process.stdout.write(`${JSON.stringify({ type: "desktop-run-started", id: desktopRunId, state: getRun(db, desktopRunId)?.state })}\n`);
+  } else if ((command.action === "desktop-run-status" || command.action === "wait-desktop-run-end") && desktopRunId) {
+    const run = command.action === "wait-desktop-run-end"
+      ? await waitForRun(desktopRunId)
+      : getRun(db, desktopRunId);
+    process.stdout.write(`${JSON.stringify({ type: "desktop-run-status", id: desktopRunId, state: run?.state,
+      reason: run?.reason, killRequests: desktopRunKillCount })}\n`);
+  } else if (command.action === "hold-run-detail") {
+    holdNextRunDetail = true;
+    process.stdout.write(`${JSON.stringify({ type: "run-detail-armed" })}\n`);
+  } else if (command.action === "release-run-detail" && releaseRunDetail) {
+    releaseRunDetail();
+    releaseRunDetail = null;
+    process.stdout.write(`${JSON.stringify({ type: "run-detail-released" })}\n`);
+  } else if (command.action === "desktop-run-create-count") {
+    process.stdout.write(`${JSON.stringify({ type: "desktop-run-create-count", requests: desktopRunCreateCount })}\n`);
+  } else if (command.action === "fail-next-runs" || command.action === "fail-next-run-detail") {
+    if (command.action === "fail-next-runs") failNextRuns = true;
+    else failNextRunDetail = true;
+    process.stdout.write(`${JSON.stringify({ type: "run-read-failure-armed" })}\n`);
+  } else if (command.action === "halt-desktop-starts" || command.action === "resume-desktop-starts") {
+    await stepUp(ownerAuthn, ownerCookie);
+    await checkedJson(await request("/api/halt", "POST", { halted: command.action === "halt-desktop-starts" }, ownerCookie), 200);
+    process.stdout.write(`${JSON.stringify({ type: "desktop-starts-updated" })}\n`);
+  } else if (command.action === "hold-run-creation") {
+    holdNextRunCreation = true;
+    process.stdout.write(`${JSON.stringify({ type: "run-creation-armed" })}\n`);
+  } else if (command.action === "release-run-creation" && releaseRunCreation) {
+    releaseRunCreation();
+    releaseRunCreation = null;
+    process.stdout.write(`${JSON.stringify({ type: "run-creation-released" })}\n`);
+  } else if (command.action === "seed-approvals") {
+    const now = Date.now();
+    const granteeMember = db.query<{ id: string }, [string]>("SELECT id FROM members WHERE org_id = ? AND role = 'owner'").get(granteeOrgId);
+    if (!granteeMember) throw new Error("seeded approval org has no owner membership");
+    const seedRun = db.query("INSERT INTO runs (id, agent_id, repo, prompt, state, created_at, member_id, project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+    seedRun.run("native-approval-run", "local-fixture", "/fixture/desktop-repo", "Synthetic approval", "completed", now, granteeMember.id, null);
+    seedRun.run("native-granted-approval-run", "local-fixture", "/fixture/desktop-repo", "Synthetic granted approval", "completed", now, granteeMember.id, ownerProjectId);
+    const seedApproval = db.query("INSERT INTO approvals (id, run_id, action, l1, status, created_at, expires_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)");
+    for (const [label, run, category] of [
+      ["approve", "native-approval-run", "shell"],
+      ["deny", "native-approval-run", "shell"],
+      ["race", "native-approval-run", "shell"],
+      ["admin", "native-approval-run", "network"],
+      ["unavailable", "native-granted-approval-run", "shell"],
+    ]) {
+      seedApproval.run(`fixture-${label}`, run, JSON.stringify({ kind: "execute", command: `printf fixture-${label}`, paths: [] }),
+        JSON.stringify({ verdict: "ask", rule: "fixture.guard", reason: "Synthetic command awaiting a decision.", category }),
+        now, now + 15 * 60 * 1000);
+    }
+    process.stdout.write(`${JSON.stringify({ type: "approvals-seeded" })}\n`);
+  } else if (command.action === "decide-competing-approval") {
+    await stepUp(ownerAuthn, ownerCookie);
+    await checkedJson(await request("/api/approvals/fixture-race", "POST", { decision: "deny" }, ownerCookie), 200);
+    process.stdout.write(`${JSON.stringify({ type: "competing-approval-decided" })}\n`);
+  } else if (command.action === "revoke-runs" || command.action === "restore-runs") {
+    db.query("UPDATE users SET instance_admin = ? WHERE email = ?").run(
+      command.action === "restore-runs" ? 1 : 0, "owner@desktop-check.example");
+    process.stdout.write(`${JSON.stringify({ type: "runs-permission-updated" })}\n`);
+  } else if (command.action === "hold-runs") {
+    holdNextRuns = true;
+    process.stdout.write(`${JSON.stringify({ type: "runs-armed" })}\n`);
+  } else if (command.action === "release-runs" && releaseRuns) {
+    releaseRuns();
+    releaseRuns = null;
+    process.stdout.write(`${JSON.stringify({ type: "runs-released" })}\n`);
+  } else if ((command.action === "approve-desktop-step-up" || command.action === "approve-grantee-desktop-step-up") && command.desktopRequestId) {
+    const forGrantee = command.action === "approve-grantee-desktop-step-up";
+    const browserCookie = forGrantee ? granteeCookie : ownerCookie;
+    const authenticator = forGrantee ? granteeAuthn : ownerAuthn;
+    const path = `/api/auth/desktop/requests/${encodeURIComponent(command.desktopRequestId)}`;
+    const options = await checkedJson<StepUpOptions>(await request(`${path}/passkey-options`, "POST", {}, browserCookie), 200);
+    const response = await authenticator.get(options, { userVerified: true });
+    const approval = await fetch(`${origin}${path}/approve`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { origin, cookie: browserCookie, "content-type": "application/json" },
+      body: JSON.stringify({ challengeId: options.challengeId, response }),
+    });
+    const redirect = approval.headers.get("location");
+    if (approval.status !== 302 || !redirect) throw new Error(`desktop step-up approval returned ${approval.status}`);
+    staleNextDesktopConfirmation = command.staleConfirmation === true;
+    process.stdout.write(`${JSON.stringify({ type: "desktop-step-up-approved", redirect })}\n`);
+  } else if (command.action === "revoke-owner-project") {
     for (const orgId of [granteeOrgId, secondaryOrgId, revalidationOrgId].filter(Boolean)) {
       const response = await request(`/api/projects/${ownerProjectId}/grants`, "DELETE", { orgId }, ownerCookie);
       if (response.status !== 200) throw new Error("fixture grant revocation failed");
@@ -672,15 +862,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     process.stdout.write(`${JSON.stringify({ type: "grantee-project-restored" })}\n`);
   } else if (command.action === "chat-post-count") {
     process.stdout.write(`${JSON.stringify({ type: "chat-post-count", count: chatPostCount })}\n`);
-  } else if (command.action === "chat-channel-read-count") {
-    process.stdout.write(`${JSON.stringify({ type: "chat-channel-read-count", count: chatChannelReadCount })}\n`);
   } else if (command.action === "remove-chat-group-member" && command.channelId && command.memberId) {
     const membership = db.query("SELECT 1 FROM channel_members WHERE channel_id = ? AND member_id = ?")
       .get(command.channelId, command.memberId);
     if (!membership) throw new Error("fixture chat group membership was missing");
     db.query("DELETE FROM channel_members WHERE channel_id = ? AND member_id = ?")
       .run(command.channelId, command.memberId);
-    process.stdout.write(`${JSON.stringify({ type: "chat-group-member-removed", channelId: command.channelId, memberId: command.memberId })}\n`);
+    process.stdout.write(`${JSON.stringify({ type: "chat-group-member-removed", channelId: command.channelId, memberId: command.memberId, channelReadCount: chatChannelReadCount })}\n`);
   } else if (command.action === "reject-next-websocket") {
     rejectNextWebSocket = true;
     process.stdout.write(`${JSON.stringify({ type: "websocket-fault-armed", fault: "reject" })}\n`);
@@ -824,6 +1012,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (command.action === "corrupt-next-task-response") {
     corruptNextTaskResponse = true;
     process.stdout.write(`${JSON.stringify({ type: "task-response-corruption-armed" })}\n`);
+  } else if (command.action === "unauthorized-next-me") {
+    unauthorizedNextMe = true;
+    process.stdout.write(`${JSON.stringify({ type: "unauthorized-me-armed" })}\n`);
   } else if (command.action === "refuse-next-comment-for-step-up") {
     refuseNextCommentForStepUp = true;
     process.stdout.write(`${JSON.stringify({ type: "step-up-write-refusal-armed" })}\n`);

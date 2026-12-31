@@ -5,6 +5,8 @@ import { type WsMessage, wsTopicSchema } from "../shared/realtime";
 import { type AuthEnv, onSessionRevoked, sessionExpiresAt } from "./features/auth/api";
 import { onTaskChange } from "./features/board/api";
 import { channelMembers, onMessage } from "./features/chat/api";
+import { onMessageEdit } from "./features/chat/edit";
+import { onReplicatedChat } from "./features/federation/chat-changes";
 import { onApprovalChange } from "./features/guard/api";
 import { onLessonDecided, onLessonProposed, onMemoryChange } from "./features/memory/api";
 import { getProject, listGrantOrgIds, onMemberRemoved, orgAccess } from "./features/orgs/api";
@@ -13,6 +15,7 @@ import { viewRun } from "./features/runtimes/routes";
 import { wireDashboardNudges } from "./realtime-dashboard";
 
 export interface WsData {
+  db: Database;
   topic: string;
   sessionId: string;
   userId: string;
@@ -71,7 +74,7 @@ export function wsUpgrade(db: Database): (c: Context<AuthEnv>) => Response {
     const env = c.env as { server?: Server<WsData> } | undefined;
     const expiresAt = sessionExpiresAt(db, actor.id);
     if (expiresAt === null) return c.json({ error: "session expired" }, 401);
-    const data = { topic: topic.data, sessionId: actor.id, userId: actor.userId, expiresAt };
+    const data = { db, topic: topic.data, sessionId: actor.id, userId: actor.userId, expiresAt };
     if (!env?.server?.upgrade(c.req.raw, { data })) {
       return c.json({ error: "upgrade failed" }, 426);
     }
@@ -91,7 +94,8 @@ type Send = (topic: string, message: WsMessage) => void;
 function nudgeChat(
   db: Database,
   send: Send,
-  { message, channel }: Parameters<Parameters<typeof onMessage>[0]>[0],
+  { message, channel }: Parameters<Parameters<typeof onMessageEdit>[1]>[0],
+  scopeToDb = false,
 ): void {
   const nudge: WsMessage = {
     type: "chat",
@@ -104,6 +108,7 @@ function nudgeChat(
     const userIds = new Set(channelMembers(db, channel).map((m) => m.userId));
     const text = JSON.stringify(nudge);
     for (const ws of sockets) {
+      if (scopeToDb && ws.data.db !== db) continue;
       if (ws.data.topic.startsWith("org:") && userIds.has(ws.data.userId)) ws.send(text);
     }
     return;
@@ -128,6 +133,21 @@ function wireMemoryNudges(send: Send, liveOrgTopics: () => string[]): () => void
   return () => {
     for (const off of offs) off();
   };
+}
+
+function wireReplicatedChat(db: Database): () => void {
+  return onReplicatedChat(db, (projects) => {
+    for (const [projectId, nudges] of projects) {
+      const topics = new Set(projectTopics(db, projectId));
+      const frames = nudges.map((nudge) => JSON.stringify(nudge));
+      for (const ws of sockets) {
+        const { db: socketDb, topic, userId } = ws.data;
+        if (socketDb !== db || !topics.has(topic) || !orgAccess(db, userId, topic.slice(4)))
+          continue;
+        for (const frame of frames) ws.send(frame);
+      }
+    }
+  });
 }
 
 export function wireRealtime(
@@ -161,6 +181,8 @@ export function wireRealtime(
     for (const topic of projectTopics(db, change.task.projectId)) send(topic, message);
   });
   const offChat = onMessage((e) => nudgeChat(db, send, e));
+  const offChatEdit = onMessageEdit(db, (e) => nudgeChat(db, send, e, true));
+  const offReplicatedChat = wireReplicatedChat(db);
   const offSession = onSessionRevoked((sessionId) => closeWhere((d) => d.sessionId === sessionId));
   const offMember = onMemberRemoved((_db, member) =>
     closeWhere((d) => d.userId === member.userId && d.topic === `org:${member.orgId}`),
@@ -180,6 +202,8 @@ export function wireRealtime(
     offApproval();
     offTask();
     offChat();
+    offChatEdit();
+    offReplicatedChat();
     offDashboard();
     offMemory();
   };

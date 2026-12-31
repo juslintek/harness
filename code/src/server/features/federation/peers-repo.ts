@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { parsePublicKey } from "./keys";
 
 export interface PeerRow {
   id: string;
@@ -40,18 +41,42 @@ export function listPeers(db: Database): PeerRow[] {
 // revoked (a revoked peer is not re-admitted by pairing again), or the key already belongs to
 // another active peer.
 export function insertPeer(db: Database, peer: Omit<PeerRow, "lastSeenAt" | "revokedAt">): boolean {
+  const key = canonicalKey(peer.publicKey);
+  const matchesKey = (stored: string): boolean =>
+    stored === peer.publicKey || (key !== undefined && canonicalKey(stored) === key);
+  return db
+    .transaction(() => {
+      const current = getPeer(db, peer.id);
+      if (
+        current &&
+        (current.revokedAt !== null || current.url !== peer.url || !matchesKey(current.publicKey))
+      ) {
+        return false;
+      }
+      const stored = current?.publicKey ?? key;
+      if (stored === undefined) return false;
+      const active = db
+        .query<{ public_key: string }, [string]>(
+          "SELECT public_key FROM peers WHERE revoked_at IS NULL AND id != ?",
+        )
+        .all(peer.id);
+      if (active.some((row) => matchesKey(row.public_key))) return false;
+      return (
+        db.run(
+          `INSERT INTO peers (id, name, url, public_key, paired_at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET name = excluded.name, paired_at = excluded.paired_at`,
+          [peer.id, peer.name, peer.url, stored, peer.pairedAt],
+        ).changes === 1
+      );
+    })
+    .immediate();
+}
+
+function canonicalKey(key: string): string | undefined {
   try {
-    return (
-      db.run(
-        `INSERT INTO peers (id, name, url, public_key, paired_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, paired_at = excluded.paired_at
-         WHERE public_key = excluded.public_key AND url = excluded.url AND revoked_at IS NULL`,
-        [peer.id, peer.name, peer.url, peer.publicKey, peer.pairedAt],
-      ).changes === 1
-    );
-  } catch (err) {
-    if (err instanceof Error && err.message.includes("UNIQUE")) return false;
-    throw err;
+    return parsePublicKey(key).export({ format: "der", type: "spki" }).toString("base64");
+  } catch {
+    return undefined;
   }
 }
 

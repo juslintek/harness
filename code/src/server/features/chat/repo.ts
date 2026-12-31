@@ -153,17 +153,25 @@ export function insertMessage(db: Database, input: NewMessage): MessageView {
     db.query(
       "INSERT INTO messages (id, channel_id, thread_root_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     ).run(id, input.channelId, input.threadRootId, input.authorId, input.body, Date.now());
-    for (const memberId of input.mentions) {
-      db.query("INSERT INTO message_mentions (message_id, member_id) VALUES (?, ?)").run(
-        id,
-        memberId,
-      );
-    }
-    for (const taskId of input.taskIds) {
-      db.query("INSERT INTO message_tasks (message_id, task_id) VALUES (?, ?)").run(id, taskId);
-    }
+    insertReferences(db, id, input);
   })();
   return getMessage(db, id, input.authorId ?? "") as MessageView;
+}
+
+export function insertReferences(
+  db: Database,
+  id: string,
+  input: Pick<NewMessage, "mentions" | "taskIds">,
+): void {
+  for (const memberId of input.mentions) {
+    db.query("INSERT INTO message_mentions (message_id, member_id) VALUES (?, ?)").run(
+      id,
+      memberId,
+    );
+  }
+  for (const taskId of input.taskIds) {
+    db.query("INSERT INTO message_tasks (message_id, task_id) VALUES (?, ?)").run(id, taskId);
+  }
 }
 
 const SELECT_MESSAGE = `SELECT m.*, (SELECT COUNT(*) FROM messages r WHERE r.thread_root_id = m.id) AS reply_count

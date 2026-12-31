@@ -41,8 +41,15 @@ test "orgs: a NUL byte hides nothing from the git check" {
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
     try env.put("PATH", "/usr/bin:/bin");
-    // The tests run inside the checkout, so the working directory is a git repository.
-    const here = try std.process.currentPathAlloc(std.testing.io, arena.allocator());
+    var fixture = std.testing.tmpDir(.{});
+    defer fixture.cleanup();
+    const here = try fixture.dir.realPathFileAlloc(std.testing.io, ".", arena.allocator());
+    const init = try std.process.run(arena.allocator(), std.testing.io, .{
+        .argv = &.{ "git", "init", "-q" },
+        .cwd = .{ .path = here },
+        .environ_map = &env,
+    });
+    try std.testing.expectEqual(@as(i32, 0), init.term.exited);
     try std.testing.expect(try refusal(std.testing.allocator, std.testing.io, arena.allocator(), &env, here) == null);
     // execve would stop at the NUL and accept `here`, while the row would keep the whole string.
     const smuggled = try std.fmt.allocPrint(arena.allocator(), "{s}\x00/not-a-repo", .{here});

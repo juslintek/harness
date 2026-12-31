@@ -25,6 +25,7 @@ interface TunnelInfo {
   };
   config: { provider: Provider; origin?: string | undefined } | null;
   running: Provider | null;
+  cleanupPending?: Provider | undefined;
   commands: Record<Provider, { start: string; stop: string | null }>;
 }
 
@@ -36,6 +37,7 @@ const infoSchema: z.ZodType<TunnelInfo> = z.object({
   }),
   config: z.object({ provider: providerSchema, origin: z.string().optional() }).nullable(),
   running: providerSchema.nullable(),
+  cleanupPending: providerSchema.optional(),
   commands: z.object({
     "tailscale-serve": command,
     "tailscale-funnel": command,
@@ -135,7 +137,7 @@ function Start({
 }: {
   info: TunnelInfo;
   provider: Provider;
-  onChanged: (warning: string) => void;
+  onChanged: (warning?: string) => void;
 }): preact.JSX.Element {
   const [ticked, setTicked] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -144,18 +146,28 @@ function Start({
     action
       .run(async () => {
         const body = startBody(provider, ticked);
-        onChanged(
-          (await api("/api/tunnel/start", warningSchema, { method: "POST", body })).warning,
-        );
-        setAsking(false);
+        try {
+          onChanged(
+            (await api("/api/tunnel/start", warningSchema, { method: "POST", body })).warning,
+          );
+          setAsking(false);
+        } catch (error) {
+          onChanged();
+          throw error;
+        }
       })
       .catch((err: unknown) => console.error(err));
   };
   const stop = (): void => {
     action
       .run(async () => {
-        await api("/api/tunnel", ignored, { method: "DELETE" });
-        onChanged("Tunnel stopped.");
+        try {
+          await api("/api/tunnel", ignored, { method: "DELETE" });
+          onChanged("Tunnel stopped.");
+        } catch (error) {
+          onChanged();
+          throw error;
+        }
       })
       .catch((err: unknown) => console.error(err));
   };
@@ -175,7 +187,7 @@ function Start({
       {!asking ? (
         <button
           type="button"
-          disabled={action.busy || !canConfirmStart(provider, ticked)}
+          disabled={action.busy || !!info.cleanupPending || !canConfirmStart(provider, ticked)}
           onClick={() => setAsking(true)}
         >
           Start tunnel
@@ -206,8 +218,8 @@ function Start({
 export function TunnelCard(): preact.JSX.Element {
   const info = useLoad(() => api("/api/tunnel", infoSchema), []);
   const [notice, setNotice] = useState<string | null>(null);
-  const changed = (text: string): void => {
-    setNotice(text);
+  const changed = (text?: string): void => {
+    if (text !== undefined) setNotice(text);
     info.reload();
   };
   return (
@@ -227,7 +239,11 @@ export function TunnelCard(): preact.JSX.Element {
               : "nothing"}
             . Running: {info.data.running ?? "no"}.
           </p>
-          <Choice info={info.data} onSaved={changed} key={info.data.config?.provider ?? "none"} />
+          {info.data.cleanupPending ? (
+            <p role="status">Stop the tunnel before starting it again.</p>
+          ) : (
+            <Choice info={info.data} onSaved={changed} key={info.data.config?.provider ?? "none"} />
+          )}
           {info.data.config && (
             <Start info={info.data} provider={info.data.config.provider} onChanged={changed} />
           )}

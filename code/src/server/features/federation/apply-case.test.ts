@@ -195,3 +195,58 @@ test("a copy org and project with lowercase UUID ids apply and the note file is 
   expect(applyBatch(db, page, noteBodies(db, home))).toEqual({ applied: 3, stale: 0, rejected: 0 });
   expect(readFileSync(join(home, "memory", disk), "utf8")).toContain("hello");
 });
+
+test("federation metadata cannot occupy a reserved note path or ID", () => {
+  const db = freshDb();
+  try {
+    seedProject(db, { shared: true });
+    const disk = "orgs/o1/projects/p1/n1.md";
+    const hash = "b".repeat(64);
+    db.run("INSERT INTO pending_note_creates VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+      disk,
+      "reserved",
+      "audit",
+      "a".repeat(32),
+      hash,
+      0,
+      "{}",
+      hash,
+    ]);
+
+    const sameDisk = noteRow({}, "different-id");
+    const sameId = noteRow({ disk: "orgs/o1/projects/p1/other.md" }, "reserved");
+    expect(applyBatch(db, [sameDisk, sameId])).toEqual({ applied: 0, stale: 0, rejected: 2 });
+    expect(count(db, "notes")).toBe(0);
+    expect(count(db, "notes_fts")).toBe(0);
+    expect(count(db, "pending_note_creates")).toBe(1);
+
+    const unrelated = noteRow({ disk: "orgs/o1/projects/p1/unrelated.md" }, "unrelated");
+    expect(applyBatch(db, [unrelated])).toEqual({ applied: 1, stale: 0, rejected: 0 });
+  } finally {
+    db.close();
+  }
+});
+
+test("federation deletion preserves a note with a pending edit", () => {
+  using db = freshDb();
+  seedProject(db, { shared: true });
+  const disk = "orgs/o1/projects/p1/n1.md";
+  const note = noteRow({ disk });
+  const deletion: Change = { ...note, op: "del", data: null, hlc: hlcAt(200) };
+  expect(applyBatch(db, [note]).applied).toBe(1);
+  db.run("INSERT INTO pending_note_updates VALUES (?, ?, ?, ?, ?, ?, ?)", [
+    disk,
+    note.row_id,
+    "a".repeat(32),
+    3,
+    "{}",
+    "b".repeat(64),
+    0,
+  ]);
+  expect(applyBatch(db, [deletion])).toEqual({ applied: 0, stale: 0, rejected: 1 });
+  expect(count(db, "notes")).toBe(1);
+  expect(count(db, "fed_tombstones")).toBe(0);
+  db.run("DELETE FROM pending_note_updates");
+  expect(applyBatch(db, [deletion]).applied).toBe(1);
+  expect(count(db, "notes")).toBe(0);
+});

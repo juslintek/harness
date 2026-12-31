@@ -176,6 +176,43 @@ test("managerDecide resolves a waiting approval and the guard event carries sour
   expect(row?.decided_by).toBe(`agent:${boss}`);
 });
 
+test("managerDecide leaves the waiter pending when its audit insert fails, then resolves on retry", async () => {
+  const { db, boss, dev } = setup();
+  const approval = ask(db, dev, "bun test");
+  let settled = false;
+  void approval.waiting.then(() => {
+    settled = true;
+  });
+  db.exec(`
+    CREATE TRIGGER reject_manager_audit
+    BEFORE INSERT ON events
+    WHEN NEW.guard_rule = 'rollback probe'
+    BEGIN
+      SELECT RAISE(ABORT, 'audit insert rejected');
+    END;
+  `);
+  const input = {
+    approvalId: approval.id,
+    harnessHome: HOME,
+    managerMemberId: boss,
+    decision: "approve" as const,
+    reason: "rollback probe",
+  };
+
+  expect(() => managerDecide(db, input)).toThrow("audit insert rejected");
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  expect(
+    db
+      .query<{ status: string }, [string]>("SELECT status FROM approvals WHERE id = ?")
+      .get(approval.id),
+  ).toEqual({ status: "pending" });
+
+  db.exec("DROP TRIGGER reject_manager_audit");
+  expect(managerDecide(db, { ...input, reason: "approved after retry" })).toEqual({ ok: true });
+  expect(await approval.waiting).toBe("approved");
+});
+
 test("managerDecide refuses a run without a member, an unknown approval, and accounts paths", () => {
   const { db, boss, dev } = setup();
   const a = ask(db, null, "bun test");

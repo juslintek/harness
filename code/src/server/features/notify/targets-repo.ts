@@ -16,6 +16,54 @@ const toTarget = (r: Raw): Target => ({
   value: JSON.parse(r.value) as Record<string, string>,
 });
 
+function sameTarget(row: Raw, target: Target): boolean {
+  return (
+    row.channel === target.channel &&
+    JSON.stringify(toTarget(row).value) === JSON.stringify(target.value)
+  );
+}
+
+const relaySeat = `FROM members m JOIN users u ON u.id = m.user_id
+  JOIN sessions s ON s.user_id = u.id`;
+const activeRelaySeat = `m.kind = 'human' AND m.id = ? AND s.id = ?
+  AND s.revoked_at IS NULL AND s.expires_at > ?
+  AND (s.method != 'mobile' OR EXISTS (
+    SELECT 1 FROM mobile_devices d WHERE d.session_id = s.id AND d.user_id = s.user_id
+  ))`;
+
+export function relaySessionActive(db: Database, memberId: string, sessionId: string): boolean {
+  return (
+    db
+      .query<{ active: number }, [string, string, number]>(
+        `SELECT 1 AS active ${relaySeat} WHERE ${activeRelaySeat}`,
+      )
+      .get(memberId, sessionId, Date.now()) !== null
+  );
+}
+
+export function mobileTargetCurrent(db: Database, target: Target): boolean {
+  const sessionId = target.value.sessionId;
+  if (typeof sessionId !== "string" || !sessionId) return false;
+  const row = db
+    .query<Raw, [string, string, number, string]>(
+      `SELECT t.* ${relaySeat} JOIN notify_targets t ON t.member_id = m.id
+        WHERE ${activeRelaySeat} AND t.id = ? AND t.channel = 'push'`,
+    )
+    .get(target.memberId, sessionId, Date.now(), target.id);
+  return row !== null && sameTarget(row, target);
+}
+
+export function deleteUnusedPushSecret(db: Database, name: string, home?: string): void {
+  if (!name.startsWith("push.")) return;
+  const used = db
+    .query<{ found: number }, [string]>(
+      `SELECT 1 AS found FROM notify_targets WHERE channel = 'push'
+        AND json_extract(value, '$.secretName') = ? LIMIT 1`,
+    )
+    .get(name);
+  if (!used) deleteSecret(name, home);
+}
+
 // Re-adding the same value (a push resubscribe, a retried form) returns the existing row.
 export function insertTarget(
   db: Database,
@@ -82,17 +130,23 @@ export function deleteTarget(
   memberId: string,
   targetId: string,
   home?: string,
+  expected?: Target,
 ): boolean {
   const row = db
     .query<Raw, [string, string]>("SELECT * FROM notify_targets WHERE id = ? AND member_id = ?")
     .get(targetId, memberId);
-  if (!row) return false;
-  db.query("DELETE FROM notify_targets WHERE id = ?").run(targetId);
+  if (!row || (expected && !sameTarget(row, expected))) return false;
+  const removed = db
+    .query(
+      "DELETE FROM notify_targets WHERE id = ? AND member_id = ? AND channel = ? AND value = ?",
+    )
+    .run(targetId, memberId, row.channel, row.value);
+  if (!removed.changes) return false;
   const target = toTarget(row);
   if (row.channel === "webhook") {
     deleteSecret(target.value.secretName ?? `webhook.${targetId}`, home);
   } else if (row.channel === "push" && target.value.secretName) {
-    deleteSecret(target.value.secretName, home);
+    deleteUnusedPushSecret(db, target.value.secretName, home);
   }
   return true;
 }

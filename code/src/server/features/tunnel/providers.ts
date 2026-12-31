@@ -29,7 +29,7 @@ export interface Tunnel {
   running: () => Provider | null;
   origin: () => string | null;
   busy: () => boolean;
-  start: (provider: Provider) => Promise<StartResult>;
+  start: (provider: Provider, requestedOrigin?: string) => Promise<StartResult>;
   stop: () => Promise<StartResult>;
   beginShutdown: () => void;
 }
@@ -176,7 +176,7 @@ export function createTunnel(deps: TunnelDeps): Tunnel {
     running: () => state.current?.provider ?? null,
     origin: () => state.current?.origin ?? null,
     busy: () => Boolean(state.current || state.starting || state.stopping || state.shuttingDown),
-    start: (provider) => startTunnel(deps, state, provider),
+    start: (provider, requestedOrigin) => startTunnel(deps, state, provider, requestedOrigin),
     stop: () => stopTunnel(deps, state),
     beginShutdown: () => {
       state.shuttingDown = true;
@@ -188,10 +188,11 @@ function startTunnel(
   deps: TunnelDeps,
   state: TunnelState,
   provider: Provider,
+  requestedOrigin?: string,
 ): Promise<StartResult> {
   if (state.shuttingDown || state.current || state.starting || state.stopping)
     return Promise.resolve({ ok: false, status: 409, error: "a tunnel is already running" });
-  const starting = runStart(deps, state, provider);
+  const starting = runStart(deps, state, provider, requestedOrigin);
   state.starting = starting;
   return starting.finally(() => {
     if (state.starting === starting) state.starting = null;
@@ -202,9 +203,12 @@ async function runStart(
   deps: TunnelDeps,
   state: TunnelState,
   provider: Provider,
+  requestedOrigin?: string,
 ): Promise<StartResult> {
   if (provider === "cloudflare") return startCloudflare(deps, state);
-  const config = readTunnelConfig(deps.home);
+  const config = requestedOrigin
+    ? { provider, origin: requestedOrigin }
+    : readTunnelConfig(deps.home);
   const origin = config?.provider === provider ? (config.origin ?? null) : null;
   const result = await runToEnd(deps, startCommand(provider, deps.port));
   if (result.ok) {
