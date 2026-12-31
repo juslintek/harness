@@ -37,8 +37,11 @@
 #endif
 
 #if defined(__APPLE__)
+#if __has_include(<mach/mach_vm.h>)
+#define FY_HAVE_MACH_VM 1
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#endif
 #endif
 
 #if defined(__FreeBSD__) || defined(__OpenBSD__)
@@ -1738,7 +1741,7 @@ bool fy_fd_fs_is_local(int fd)
 
 #ifndef _WIN32
 
-#if defined(__APPLE__)
+#if defined(FY_HAVE_MACH_VM)
 /*
  * Darwin has no MAP_FIXED_NOREPLACE. Emulate it with mach_vm_map(): a
  * VM_FLAGS_FIXED map (without VM_FLAGS_OVERWRITE) places the mapping at exactly
@@ -1797,13 +1800,16 @@ void *fy_mmap(void *addr, size_t len, int prot, unsigned int flags,
 #if defined(MAP_FIXED_NOREPLACE)
 		return mmap(addr, len, prot, mflags | MAP_FIXED_NOREPLACE,
 			    fd, offset);
-#elif defined(__APPLE__)
+#elif defined(FY_HAVE_MACH_VM)
 		/* only anonymous no-replace reservations are supported */
 		if (!(flags & FY_MMAP_ANON) || fd >= 0) {
 			errno = EINVAL;
 			return MAP_FAILED;
 		}
 		return fy_mach_map_fixed_noreplace(addr, len, prot);
+#elif defined(__APPLE__)
+		errno = ENOTSUP;
+		return MAP_FAILED;
 #elif defined(MAP_EXCL)
 		/* FreeBSD, DragonFly: with MAP_FIXED, fail if the range is in use */
 		return mmap(addr, len, prot, mflags | MAP_FIXED | MAP_EXCL,
