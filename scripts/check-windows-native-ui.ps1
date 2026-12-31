@@ -520,7 +520,13 @@ public static class NativeUiProof {
   $stage = 'project selection'
   Select-ComboItem $mainWindow 'Project' 'Owner project (OWN)'
   $stage = 'board rows'
-  $taskElement = Get-Element $mainWindow ("Task $($ready.ownerTaskNumber): $($ready.ownerTaskTitle)") 20
+  $taskElement = Wait-Until {
+    $label = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty, "Task $($ready.ownerTaskNumber): $($ready.ownerTaskTitle)")
+    $text = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty, "#$($ready.ownerTaskNumber)  $($ready.ownerTaskTitle)")
+    return $mainWindow.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.OrCondition]::new($label, $text))
+  } 'The seeded task number and title did not appear on the board.' 20
   Add-Action 'workspace-selection' 'verified' @{ organisation = 'Owner'; project = 'Owner project (OWN)'; taskRow = $taskElement.Current.Name }
 
   $stage = 'chat message and thread reply'
@@ -536,9 +542,12 @@ public static class NativeUiProof {
   if ($rootPost.status -ne 201 -or [string]::IsNullOrWhiteSpace($rootPost.id) -or -not [string]::IsNullOrWhiteSpace($rootPost.threadRootId)) {
     throw 'The chat root message did not receive a valid HTTP 201 response.'
   }
+  $stage = 'open posted chat thread'
   $replyButton = Get-Element $mainWindow 'Reply (0)' 15
   Ensure-Visible $replyButton
   Invoke-Control $replyButton
+  $stage = 'post thread reply'
+  $null = Get-Element $mainWindow ("Thread: $messageBody") 15
   $composer = Get-Element $mainWindow 'Message composer' -Editable
   Ensure-Visible $composer
   Set-ControlValue $composer $replyBody
