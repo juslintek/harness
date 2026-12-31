@@ -191,10 +191,14 @@ function Take-FixtureEvent([string]$Type, [string]$Body = $null, [int]$Seconds =
   throw "Timed out waiting for fixture state '$Type'."
 }
 
-function Get-Element([System.Windows.Automation.AutomationElement]$Root, [string]$Name, [int]$Seconds = 15) {
+function Get-Element([System.Windows.Automation.AutomationElement]$Root, [string]$Name, [int]$Seconds = 15, [switch]$Editable) {
   return Wait-Until {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
       [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+    if ($Editable) {
+      $condition = [System.Windows.Automation.AndCondition]::new($condition,
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsValuePatternAvailableProperty, $true))
+    }
     return $Root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
   } "UI Automation control '$Name' did not appear." $Seconds
 }
@@ -462,7 +466,7 @@ public static class NativeUiProof {
   Add-Action 'native-window' 'verified' @{ processId = $appProcess.Id; title = $mainWindow.Current.Name; sessionId = $appProcess.SessionId }
 
   $stage = 'unreachable local-origin error'
-  $serverAddress = Get-Element $mainWindow 'Server address'
+  $serverAddress = Get-Element $mainWindow 'Server address' -Editable
   Set-ControlValue $serverAddress 'http://localhost:1'
   Invoke-Control (Get-Element $mainWindow 'Connect')
   $errorControl = Get-Element $mainWindow 'Error' 15
@@ -474,14 +478,14 @@ public static class NativeUiProof {
   Add-Action 'unreachable-origin' 'verified' @{ origin = 'http://localhost:1'; errorControlVisible = $true }
 
   $stage = 'fixture connection and sign-in'
-  Set-ControlValue (Get-Element $mainWindow 'Server address') $fixtureOrigin
+  Set-ControlValue (Get-Element $mainWindow 'Server address' -Editable) $fixtureOrigin
   Invoke-Control (Get-Element $mainWindow 'Connect')
-  $emailField = Get-Element $mainWindow 'Email address' 20
+  $emailField = Get-Element $mainWindow 'Email address' -Editable -Seconds 20
   Set-ControlValue $emailField 'owner@desktop-check.example'
   Invoke-Control (Get-Element $mainWindow 'Request email code')
   $null = Take-FixtureEvent 'email-code-ready' $null 15
   if ([string]::IsNullOrWhiteSpace($fixtureOtp)) { throw 'Fixture email code was not delivered to the private control pipe.' }
-  Set-ControlValue (Get-Element $mainWindow 'Verification code') $fixtureOtp
+  Set-ControlValue (Get-Element $mainWindow 'Verification code' -Editable) $fixtureOtp
   $fixtureOtp = $null
   Invoke-Control (Get-Element $mainWindow 'Verify and sign in')
   Wait-Until { $null -ne $mainWindow.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Organisation'))) } 'The authenticated workspace did not appear.' 20
@@ -499,7 +503,7 @@ public static class NativeUiProof {
   Ensure-Visible $channel
   $messageBody = 'native-ui-proof-' + [guid]::NewGuid().ToString('N')
   $replyBody = $messageBody + '-reply'
-  $composer = Get-Element $mainWindow 'Message composer'
+  $composer = Get-Element $mainWindow 'Message composer' -Editable
   Ensure-Visible $composer
   Set-ControlValue $composer $messageBody
   Invoke-Control (Get-Element $mainWindow 'Send')
@@ -510,7 +514,7 @@ public static class NativeUiProof {
   $replyButton = Get-Element $mainWindow 'Reply (0)' 15
   Ensure-Visible $replyButton
   Invoke-Control $replyButton
-  $composer = Get-Element $mainWindow 'Message composer'
+  $composer = Get-Element $mainWindow 'Message composer' -Editable
   Ensure-Visible $composer
   Set-ControlValue $composer $replyBody
   Invoke-Control (Get-Element $mainWindow 'Send')
@@ -534,7 +538,7 @@ public static class NativeUiProof {
 
   $stage = 'native window capture'
   Ensure-Visible (Get-Element $mainWindow 'Chat channel')
-  $visibleComposer = Get-Element $mainWindow 'Message composer'
+  $visibleComposer = Get-Element $mainWindow 'Message composer' -Editable
   Ensure-Visible $visibleComposer
   if ($visibleComposer.Current.IsOffscreen) { throw 'The final native screenshot would not show the Chat controls.' }
   $windowHandle = [IntPtr]$mainWindow.Current.NativeWindowHandle
