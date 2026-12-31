@@ -200,6 +200,87 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun refreshesOlderEditsInHistoryAndOpenThreadWithTiedTimestamps() = runTest(testDispatcher) {
+        val channelId = "chn_chat"
+        val roots = (100..204).map {
+            MessageView(id = "msg_$it", channelId = channelId, body = "Message $it", createdAt = 42)
+        }
+        val root = roots[5]
+        val replies = (100..199).map {
+            MessageView(id = "reply_$it", channelId = channelId, body = "Reply $it", createdAt = 43, threadRootId = root.id)
+        }
+        val repo = FakeChatRepository(initialMessages = roots + replies)
+        val viewModel = ChatViewModel(repo)
+        viewModel.selectChannel(channelId)
+        advanceUntilIdle()
+        viewModel.loadOlderMessages()
+        advanceUntilIdle()
+        viewModel.openThread(root)
+        advanceUntilIdle()
+
+        val edited = root.copy(body = "Edited root", editedAt = 44)
+        repo.messages[5] = edited
+        viewModel.handleWsMessage(WsMessage.Chat(channelId, root.id))
+        advanceUntilIdle()
+        assertEquals(edited, viewModel.state.value.messages.first())
+        assertEquals(edited, viewModel.state.value.activeThreadRoot)
+
+        val editedReply = replies.first().copy(body = "Edited reply", editedAt = 45)
+        repo.messages[roots.size] = editedReply
+        repo.messages.add(replies.last().copy(id = "reply_200"))
+        viewModel.handleWsMessage(WsMessage.Chat(channelId, editedReply.id, root.id))
+        advanceUntilIdle()
+        assertEquals(editedReply, viewModel.state.value.threadMessages.first())
+        assertEquals(101, viewModel.state.value.threadMessages.size)
+
+        viewModel.loadOlderMessages()
+        advanceUntilIdle()
+        assertEquals(roots.take(5) + edited + roots.drop(6), viewModel.state.value.messages)
+        assertFalse(viewModel.state.value.hasMoreOlder)
+    }
+
+    @Test
+    fun ignoresOlderEditAfterReselectingTheSameChannel() = runTest(testDispatcher) {
+        val channelId = "chn_chat"
+        val roots = (1..51).map {
+            MessageView(id = "msg_$it", channelId = channelId, body = "Message $it", createdAt = it.toLong())
+        }
+        val repo = FakeChatRepository(initialMessages = roots)
+        val blocked = CompletableDeferred<Unit>()
+        val delayedRepo = object : ChatRepository by repo {
+            override suspend fun getMessages(channelId: String, limit: Int, before: String?, threadRootId: String?): List<MessageView> {
+                val page = repo.getMessages(channelId, limit, before, threadRootId)
+                if (limit == 1) blocked.await()
+                return page
+            }
+        }
+        val viewModel = ChatViewModel(delayedRepo)
+        viewModel.selectChannel(channelId)
+        advanceUntilIdle()
+        viewModel.loadOlderMessages()
+        advanceUntilIdle()
+        val edited = roots.first().copy(body = "First edit", editedAt = 52)
+        repo.messages[0] = edited
+        viewModel.handleWsMessage(WsMessage.Chat(channelId, edited.id))
+        advanceUntilIdle()
+
+        viewModel.selectChannel("other")
+        val latest = edited.copy(body = "Second edit")
+        repo.messages[0] = latest
+        viewModel.selectChannel(channelId)
+        advanceUntilIdle()
+        viewModel.loadOlderMessages()
+        advanceUntilIdle()
+        viewModel.openThread(latest)
+        advanceUntilIdle()
+        blocked.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(latest, viewModel.state.value.messages.first())
+        assertEquals(latest, viewModel.state.value.activeThreadRoot)
+    }
+
+    @Test
     fun deletesMessagesFromOlderPagesAndOpenThreads() = runTest(testDispatcher) {
         val channelId = "chn_chat"
         val roots = (1..65).map {

@@ -300,7 +300,8 @@ class ChatViewModel(
                     messages = mergeVisibleMessages(_state.value.messages, raw),
                     activeThreadRoot = raw.firstOrNull { it.id == currentRoot?.id } ?: currentRoot
                 )
-                repository.markRead(msg.channelId)
+                if (msg.threadRootId == null) refreshOlderEdit(msg, raw, generation)
+                if (generation == channelGeneration) repository.markRead(msg.channelId)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (generation == channelGeneration) {
@@ -316,12 +317,41 @@ class ChatViewModel(
                 val replies = repository.getMessages(msg.channelId, limit = 100, threadRootId = threadId)
                 if (generation != channelGeneration || _state.value.activeThreadRoot?.id != threadId) return@launch
                 _state.value = _state.value.copy(threadMessages = mergeVisibleMessages(_state.value.threadMessages, replies))
+                refreshOlderEdit(msg, replies, generation)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (generation == channelGeneration && _state.value.activeThreadRoot?.id == threadId) {
                     _state.value = _state.value.copy(errorMessage = e.message ?: "Failed to refresh thread")
                 }
             }
+        }
+    }
+
+    private suspend fun refreshOlderEdit(msg: WsMessage.Chat, latest: List<MessageView>, generation: Int) {
+        if (msg.deleted || latest.any { it.id == msg.messageId }) return
+        val threadId = msg.threadRootId
+        val cached = if (threadId == null) _state.value.messages else _state.value.threadMessages
+        val index = cached.indexOfFirst { it.id == msg.messageId }
+        if (index < 0) return
+        val next = cached.getOrNull(index + 1) ?: return
+        val edited = repository.getMessages(
+            msg.channelId, limit = 1, before = "${next.createdAt}:${next.id}", threadRootId = threadId
+        ).singleOrNull() ?: return
+        if (generation != channelGeneration || edited.id != msg.messageId || edited.id in deletedMessages) return
+
+        val current = _state.value
+        if (threadId != null && current.activeThreadRoot?.id != threadId) return
+        val messages = if (threadId == null) current.messages else current.threadMessages
+        val previous = messages.firstOrNull { it.id == edited.id } ?: return
+        if ((previous.editedAt ?: 0) > (edited.editedAt ?: 0)) return
+        val updated = messages.map { if (it.id == edited.id) edited else it }
+        _state.value = if (threadId == null) {
+            current.copy(
+                messages = updated,
+                activeThreadRoot = if (current.activeThreadRoot?.id == edited.id) edited else current.activeThreadRoot
+            )
+        } else {
+            current.copy(threadMessages = updated)
         }
     }
 
