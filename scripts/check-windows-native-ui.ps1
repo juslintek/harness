@@ -196,8 +196,11 @@ function Get-Element([System.Windows.Automation.AutomationElement]$Root, [string
     $condition = [System.Windows.Automation.PropertyCondition]::new(
       [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
     if ($Editable) {
-      $condition = [System.Windows.Automation.AndCondition]::new($condition,
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsValuePatternAvailableProperty, $true))
+      foreach ($candidate in $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+        $pattern = $null
+        if ($candidate.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { return $candidate }
+      }
+      return $false
     }
     return $Root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
   } "UI Automation control '$Name' did not appear." $Seconds
@@ -465,10 +468,12 @@ public static class NativeUiProof {
   $metadata.mainWindowHandle = $mainWindow.Current.NativeWindowHandle
   Add-Action 'native-window' 'verified' @{ processId = $appProcess.Id; title = $mainWindow.Current.Name; sessionId = $appProcess.SessionId }
 
-  $stage = 'unreachable local-origin error'
+  $stage = 'server address input'
   $serverAddress = Get-Element $mainWindow 'Server address' -Editable
   Set-ControlValue $serverAddress 'http://localhost:1'
+  $stage = 'unreachable local-origin connection'
   Invoke-Control (Get-Element $mainWindow 'Connect')
+  $stage = 'unreachable local-origin error'
   $errorControl = Get-Element $mainWindow 'Error' 15
   $errorPattern = $null
   if (-not $errorControl.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$errorPattern) -or
@@ -603,6 +608,7 @@ public static class NativeUiProof {
   Add-Action 'overall' 'passed' @{ host = $env:ImageOS; sessionId = $sessionId; rendering = 'packaged Avalonia Win32 window'; captureMethod = $captureMethod }
 } catch {
   $metadata.failure = [string]$stage
+  $metadata.failureLine = $_.InvocationInfo.ScriptLineNumber
   $failureCode = switch -Regex ($_.Exception.Message) {
     '^UI Automation control .+ did not appear\.$' { 'uia-control-missing'; break }
     '^UI Automation (control|item) .+ has no (ValuePattern|InvokePattern|SelectionItemPattern)\.$' { 'uia-required-pattern-missing'; break }
