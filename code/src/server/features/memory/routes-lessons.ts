@@ -5,6 +5,7 @@ import type { NoteWriteFeedItem } from "../../../shared/memory";
 import { parseQuery } from "../../route-kit";
 import type { AuthEnv } from "../auth/api";
 import { getTask } from "../board/api";
+import { redact } from "../logs/api";
 import { getWrite, listWrites } from "./index-log";
 import { listLessons } from "./lessons";
 import { decideLesson } from "./lessons-decide";
@@ -26,6 +27,10 @@ const decideBody = z.object({
   body: z.string().optional(),
 });
 
+function redactDiff(text: string | null | undefined): string | null {
+  return typeof text === "string" ? redact(text) : null;
+}
+
 function feed(
   db: Database,
   orgId: string,
@@ -40,8 +45,8 @@ function feed(
     const full = getWrite(db, orgId, w.id, viewer.canWriteGlobal);
     out.push({
       ...w,
-      before: full?.beforeText ?? null,
-      after: full?.afterText ?? null,
+      before: redactDiff(full?.beforeText),
+      after: redactDiff(full?.afterText),
       canRevert: w.op !== "rename" && w.op !== "outside" && canWrite(viewer, loc),
     });
   }

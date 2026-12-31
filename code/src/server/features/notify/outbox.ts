@@ -98,7 +98,10 @@ export function createOutbox(deps: OutboxDeps): Outbox {
 
   async function deliverTo(target: Target, n: Notification): Promise<void> {
     const { result, attempts } = await attemptAll(target, n);
-    if (!result.ok && result.gone) deleteTarget(db, target.memberId, target.id, home);
+    if (!result.ok && result.gone) {
+      const expected = target.value.kind === "mobile_relay" ? target : undefined;
+      deleteTarget(db, target.memberId, target.id, home, expected);
+    }
     const status = result.ok ? "sent" : "failed";
     const reason = result.ok ? null : result.reason;
     writeLog(db, { target, n, status, reason, attempts, at: now() });

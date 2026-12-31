@@ -438,3 +438,46 @@ test("C2-board-read: detail field shapes and grant revocation [phase:2] [slice:b
   expect(revoked.status).toBe(200);
   expect((await request("reader", "GET", "/api/projects/project_revoke/tasks")).status).toBe(404);
 });
+
+test("C2-board: dependency writes follow scope and preserve an acyclic graph [phase:2] [slice:board]", async () => {
+  const child = "/api/tasks/task_child_a/deps";
+  const blocker = { dependsOn: "task_parent" };
+  const ok = { status: 200, body: { ok: true } };
+  const detail = () => request<TaskDetail>("reader", "GET", "/api/tasks/task_child_a");
+  for (const method of ["POST", "DELETE"]) {
+    expect((await request(undefined, method, child)).status).toBe(401);
+    expect(await request("stranger", method, child)).toEqual({
+      status: 404,
+      body: { error: "not_found" },
+    });
+    expect(await request("reader", method, child)).toEqual({
+      status: 403,
+      body: { error: "forbidden" },
+    });
+    for (const dependsOn of ["foreign_task", "missing", " task_parent ", "🧪".repeat(64)]) {
+      expect(await request("writer", method, child, { dependsOn })).toEqual({
+        status: 400,
+        body: { error: "invalid dependency" },
+      });
+    }
+    for (const invalid of [{}, { ...blocker, extra: true }, { dependsOn: "🧪".repeat(65) }]) {
+      expect(await request("writer", method, child, invalid)).toEqual({
+        status: 400,
+        body: { error: "invalid body" },
+      });
+    }
+  }
+
+  expect(await request("writer", "POST", child, blocker)).toEqual(ok);
+  expect(await request("writer", "POST", child, blocker)).toEqual(ok);
+  expect((await detail()).body.deps.map((task) => task.id)).toEqual(["task_parent"]);
+  for (const path of [child, "/api/tasks/task_blocker/deps"]) {
+    expect(await request("writer", "POST", path, { dependsOn: "task_child_a" })).toEqual({
+      status: 400,
+      body: { error: "dependency cycle" },
+    });
+  }
+  expect(await request("writer", "DELETE", child, blocker)).toEqual(ok);
+  expect(await request("writer", "DELETE", child, blocker)).toEqual(ok);
+  expect((await detail()).body.deps).toEqual([]);
+});

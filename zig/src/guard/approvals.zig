@@ -4,8 +4,7 @@
 //! not hold the lock while a human thinks.
 //!
 //! There is no in-process waiter map as in TS: a waiting run polls its row, so a decision, an
-//! expiry and a killed run all reach it through the database. Approval notifications (phase 5)
-//! are not ported, so nothing announces a status change.
+//! expiry and a killed run all reach it through the database.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const app_mod = @import("../app.zig");
@@ -41,7 +40,8 @@ pub const NewApproval = struct {
 
 pub const Created = struct { id: [ids.uuid_len]u8, expires_at: i64 };
 
-const columns = "SELECT id, run_id, action, l1, l2, status, decided_by, created_at, expires_at, decided_at FROM approvals";
+pub const row_columns = "id, run_id, action, l1, l2, status, decided_by, created_at, expires_at, decided_at";
+const columns = "SELECT " ++ row_columns ++ " FROM approvals";
 
 /// What TS passes to `markExpired` when the timer fired: every pending row counts as due.
 const max_safe_integer: i64 = 9007199254740991;
@@ -139,7 +139,7 @@ fn runHasMember(db: sqlite.Db, run_id: []const u8) Error!bool {
     return member.len > 0;
 }
 
-fn readRow(stmt: sqlite.Stmt, a: Allocator) Error!Row {
+pub fn readRow(stmt: sqlite.Stmt, a: Allocator) Error!Row {
     const status_text = (try stmt.text(5)) orelse return error.CorruptApproval;
     return .{
         .id = (try stmt.textAlloc(a, 0)).?,
@@ -290,11 +290,24 @@ fn finalStatus(db: sqlite.Db, id: []const u8) Error!Status {
 /// The lock is taken for one read per step. A cancelation (the run's decide timeout or an abort)
 /// ends the wait with `error.Canceled` and leaves the row as it is; `expireRun` deals with it.
 pub fn waitForDecision(app: *app_mod.App, id: []const u8, expires_at: i64) (Error || error{Canceled})!Status {
+    return waitForDecisionUntilAbort(app, id, expires_at, null);
+}
+
+pub fn waitForDecisionUntilAbort(app: *app_mod.App, id: []const u8, expires_at: i64, abort: ?*std.Io.Event) (Error || error{Canceled})!Status {
     while (true) {
+        if (abort) |event| if (event.isSet()) return error.Canceled;
         const status = try app.withLock(PollCtx{ .io = app.io, .id = id }, pollLocked);
         if (status != .pending) return status;
         const left = expires_at - ids.nowMs(app.io);
-        try app.io.sleep(.fromMilliseconds(std.math.clamp(left, 1, poll_ms)), .awake);
+        const delay: std.Io.Duration = .fromMilliseconds(std.math.clamp(left, 1, poll_ms));
+        if (abort) |event| {
+            event.waitTimeout(app.io, .{ .duration = .{ .raw = delay, .clock = .awake } }) catch |err| switch (err) {
+                error.Timeout => continue,
+                error.Canceled => return error.Canceled,
+            };
+            return error.Canceled;
+        }
+        try app.io.sleep(delay, .awake);
     }
 }
 

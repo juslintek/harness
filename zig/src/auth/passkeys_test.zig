@@ -484,3 +484,55 @@ test "passkeys: two assertions that read the same counter cannot both succeed" {
     try expectFailed(webauthn.message(error.CounterNotIncreased), first);
     try testing.expectEqual(@as(i64, 1), try ctx.count("SELECT counter FROM passkeys"));
 }
+
+test "desktop requests: recorded UV binds the browser and elevates only the native session after redemption" {
+    const desktop = @import("desktop_requests.zig");
+    var ctx = try Ctx.init();
+    defer ctx.deinit();
+    const alloc = ctx.alloc();
+    const all = try fixtures(alloc);
+    const rp = rpOf(all);
+    const app = &ctx.fx.app;
+    const user = try ctx.user("desktop@example.com", false);
+    _ = try register(&ctx, all, user);
+    const browser = try sessions.create(app, .{ .user_id = user, .method = .passkey, .user_agent = null }, t0);
+    const native = try sessions.create(app, .{ .user_id = user, .method = .email, .user_agent = null }, t0);
+    const second_browser = try sessions.create(app, .{ .user_id = user, .method = .passkey, .user_agent = null }, t0);
+    const verifier = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(verifier, &digest, .{});
+    var challenge: [desktop.request_id_len]u8 = undefined;
+    const callback_uri = "http://127.0.0.1:49152/desktop/callback";
+    const pending = try desktop.create(app, alloc, .{
+        .origin = rp.origin,
+        .purpose = .step_up,
+        .callback_uri = callback_uri,
+        .state = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        .code_challenge = std.base64.url_safe_no_pad.Encoder.encode(&challenge, &digest),
+        .target_session_id = &native.id,
+        .native_cookie = &native.token,
+        .now_for_test = t0,
+    });
+    const vector = try vectorNamed(all, "es256: step-up with UV required, counter 2");
+    try seed(&ctx, .{ .id = "desktop-step", .challenge = vector.input.challenge, .purpose = .step_up, .user_id = user, .expires_at = t0 + minute });
+    try desktop.bind(app, rp.origin, &pending.request_id, &browser.id, "desktop-step", t0 + 1);
+    try testing.expectError(error.Forbidden, desktop.bind(app, rp.origin, &pending.request_id, &second_browser.id, "desktop-step", t0 + 1));
+    try testing.expectError(error.Conflict, desktop.approveStepUp(app, alloc, rp, &pending.request_id, &browser.id, "wrong-step", vector.input.response, t0 + 2));
+    const approval = (try desktop.approveStepUp(app, testing.allocator, rp, &pending.request_id, &browser.id, "desktop-step", vector.input.response, t0 + 2)).ok;
+    defer testing.allocator.free(approval.state);
+    defer testing.allocator.free(approval.callback_uri);
+    try testing.expectEqual(@as(i64, 0), try ctx.count("SELECT count(*) FROM sessions WHERE step_up_at IS NOT NULL"));
+    try testing.expectEqual(desktop.Redeemed.step_up, try desktop.redeem(app, alloc, .{
+        .origin = rp.origin,
+        .code = &approval.code,
+        .code_verifier = verifier,
+        .state = approval.state,
+        .callback_uri = callback_uri,
+        .native_cookie = &native.token,
+        .now_for_test = t0 + 3,
+    }));
+    const current_browser = (try sessions.lookup(app, alloc, &browser.token, t0 + 3)).?;
+    const current_native = (try sessions.lookup(app, alloc, &native.token, t0 + 3)).?;
+    try testing.expectEqual(@as(?i64, null), current_browser.step_up_at);
+    try testing.expectEqual(@as(?i64, t0 + 2), current_native.step_up_at);
+}

@@ -358,14 +358,24 @@ fn randomEmailCode(io: std.Io) error{EntropyUnavailable}!EmailCode {
 
 const RequestArgs = struct { alloc: Allocator, io: std.Io, email: []const u8, code: EmailCode, now: i64 };
 
+const EmailWindow = struct { email: []const u8, now: i64 };
+
+fn emailAllowed(db: sqlite.Db, window: EmailWindow) Error!bool {
+    const stmt = try prepared(db, "SELECT count(*) FROM email_codes WHERE email = ? AND created_at >= ?", &.{
+        .{ .text = window.email },
+        .{ .int = window.now - email_window_ms },
+    });
+    defer stmt.finalize();
+    return !try stmt.step() or stmt.int(0) < email_max_per_window;
+}
+
+pub fn emailCodeAllowed(app: *App, email: []const u8, now: i64) Error!bool {
+    return run(app, EmailWindow{ .email = email, .now = now }, emailAllowed);
+}
+
 fn requestLocked(db: sqlite.Db, a: RequestArgs) Error!EmailRequest {
     try execute(db, "DELETE FROM email_codes WHERE created_at < ?", &.{.{ .int = a.now - email_window_ms }});
-    const count = blk: {
-        const stmt = try prepared(db, "SELECT count(*) AS n FROM email_codes WHERE email = ?", &.{.{ .text = a.email }});
-        defer stmt.finalize();
-        break :blk if (try stmt.step()) stmt.int(0) else 0;
-    };
-    if (count >= email_max_per_window) return .{ .allowed = false, .deliver = false, .code = a.code };
+    if (!try emailAllowed(db, .{ .email = a.email, .now = a.now })) return .{ .allowed = false, .deliver = false, .code = a.code };
     try execute(db, "UPDATE email_codes SET used_at = ? WHERE email = ? AND used_at IS NULL", &.{ .{ .int = a.now }, .{ .text = a.email } });
     const id = ids.uuidV7(a.io);
     try execute(

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { isAbsolute } from "node:path";
 
+export type CheckoutStorageMode = "legacy" | "linux-srt-v1";
 export type CheckoutObjectFormat = "sha1" | "sha256";
 export type CheckoutOwnerState = "preparing" | "ready" | "publishing" | "conflict";
 
@@ -13,6 +14,7 @@ export interface CheckoutOwner {
   objectFormat: CheckoutObjectFormat;
   baseOid: string;
   publishedOid: string;
+  storageMode: CheckoutStorageMode;
   state: CheckoutOwnerState;
   pendingExpectedOid: string | null;
   pendingNewOid: string | null;
@@ -44,6 +46,7 @@ interface DbCheckoutOwner {
   object_format: CheckoutObjectFormat;
   base_oid: string;
   published_oid: string;
+  storage_mode: CheckoutStorageMode;
   state: CheckoutOwnerState;
   pending_expected_oid: string | null;
   pending_new_oid: string | null;
@@ -94,6 +97,7 @@ function toOwner(row: DbCheckoutOwner): CheckoutOwner {
     objectFormat: row.object_format,
     baseOid: row.base_oid,
     publishedOid: row.published_oid,
+    storageMode: row.storage_mode,
     state: row.state,
     pendingExpectedOid: row.pending_expected_oid,
     pendingNewOid: row.pending_new_oid,
@@ -129,9 +133,15 @@ export function requireCheckoutOwner(db: Database, ownerId: string): CheckoutOwn
   return owner;
 }
 
-export function requireCheckoutOwnerRevision(db: Database, observed: CheckoutOwner): CheckoutOwner {
+export function requireLegacyCheckoutOwnerRevision(
+  db: Database,
+  observed: CheckoutOwner,
+): CheckoutOwner {
   const { ownerId, revision } = observed;
   const owner = requireCheckoutOwner(db, ownerId);
+  if (owner.storageMode !== "legacy" || observed.storageMode !== "legacy") {
+    throw new CheckoutOwnerError("conflict", `checkout owner requires a Zig runtime: ${ownerId}`);
+  }
   if (owner.revision === revision) return owner;
   throw new CheckoutOwnerError("conflict", `checkout owner changed since observation: ${ownerId}`);
 }
@@ -244,6 +254,10 @@ export function attachCheckoutAttempt(db: Database, ownerId: string, runId: stri
   validateCheckoutOwnerId(ownerId);
   validateCheckoutOwnerId(runId, "run id");
   db.transaction(() => {
+    const target = readOwner(db, ownerId);
+    if (target && target.storageMode !== "legacy") {
+      throw new CheckoutOwnerError("conflict", `checkout owner requires a Zig runtime: ${ownerId}`);
+    }
     const originalOwner = readOwner(db, runId);
     if (originalOwner && originalOwner.ownerId !== ownerId) {
       throw new CheckoutOwnerError(
@@ -278,19 +292,4 @@ export function getCheckoutOwnerForRun(db: Database, runId: string): CheckoutOwn
     )
     .get(runId);
   return row ? toOwner(row) : null;
-}
-
-export function markCheckoutReady(db: Database, observed: CheckoutOwner): CheckoutOwner {
-  validateCheckoutOwnerId(observed.ownerId);
-  const updated = updateCheckoutOwner(
-    db,
-    `UPDATE private_git_owners SET state = 'ready', revision = revision + 1, updated_at = ?
-     WHERE owner_id = ? AND state = 'preparing' AND revision = ? RETURNING *`,
-    Date.now(),
-    observed.ownerId,
-    observed.revision,
-  );
-  const owner = updated ?? requireCheckoutOwnerRevision(db, observed);
-  if (owner.state === "ready") return owner;
-  throw new CheckoutOwnerError("conflict", `checkout owner is ${owner.state}: ${owner.ownerId}`);
 }

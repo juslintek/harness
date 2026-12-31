@@ -16,6 +16,8 @@ public sealed class ChatView : UserControl, IDisposable
     readonly string orgId;
     readonly string orgSlug;
     readonly string ownMemberId;
+    string? ownerMemberId;
+    long ownerIdentityRequestVersion;
     readonly StackPanel root = new() { Spacing = 8 };
     readonly ComboBox channels = Named(new ComboBox { MinWidth = 250 }, "Chat channel");
     readonly StackPanel messages = new() { Spacing = 6 };
@@ -37,6 +39,7 @@ public sealed class ChatView : UserControl, IDisposable
     readonly HashSet<(string ChannelId, string? ThreadId)> sending = [];
     readonly HashSet<Window> dialogs = [];
     readonly HashSet<Window> memberPickers = [];
+    readonly HashSet<Window> messageEditors = [];
     bool sendRefused;
     bool active;
     bool disposed;
@@ -110,6 +113,7 @@ public sealed class ChatView : UserControl, IDisposable
     public void Deactivate()
     {
         active = false;
+        ResetOwnerIdentity();
         viewVersion++;
         channelScopeVersion++;
         threadScopeVersion++;
@@ -157,6 +161,8 @@ public sealed class ChatView : UserControl, IDisposable
     void ClearSelectedChannel()
     {
         CloseMemberPickers();
+        CloseMessageEditors();
+        ResetOwnerIdentity();
         if (selectedChannel is { } previous)
         {
             foreach (var key in drafts.Keys.Where(key => key.ChannelId == previous.Id).ToArray()) drafts.Remove(key);
@@ -224,6 +230,8 @@ public sealed class ChatView : UserControl, IDisposable
     {
         if (!active || !Current()) return;
         CloseMemberPickers();
+        CloseMessageEditors();
+        ResetOwnerIdentity();
         SaveDraft();
         viewVersion++;
         selectedChannel = selected;
@@ -249,7 +257,10 @@ public sealed class ChatView : UserControl, IDisposable
         _ = LoadMembers();
     }
 
-    async Task LoadHistory(bool reset, bool threadMode = false, bool mergeLatest = false)
+    static string MessageCursor(ChatMessage message) =>
+        $"{message.CreatedAt.ToString(System.Globalization.CultureInfo.InvariantCulture)}:{message.Id}";
+
+    async Task LoadHistory(bool reset, bool threadMode = false, bool mergeLatest = false, ChatChange? change = null)
     {
         var channel = selectedChannel;
         if (channel is null || !active || !Current()) return;
@@ -258,18 +269,41 @@ public sealed class ChatView : UserControl, IDisposable
         var threadVersion = threadScopeVersion;
         var requestVersion = threadMode ? ++threadHistoryRequestVersion : ++mainHistoryRequestVersion;
         var source = threadMode ? threadHistory : history;
-        var first = source.OrderBy(m => m.CreatedAt).ThenBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
-        var before = reset || first is null ? null : $"{first.CreatedAt.ToString(System.Globalization.CultureInfo.InvariantCulture)}:{first.Id}";
+        var first = source.FirstOrDefault();
+        var before = reset || first is null ? null : MessageCursor(first);
+        bool IsCurrentHistory() => IsCurrentChannelScope(channel, channelVersion) &&
+            (!threadMode || (threadScopeVersion == threadVersion && threadRoot?.Id == threadId));
         try
         {
             var loaded = await client.ListChatMessagesAsync(channel.Id, before, threadId, 50, lifetime.Token);
-            if (!IsCurrentChannelScope(channel, channelVersion) ||
-                (threadMode && (threadScopeVersion != threadVersion || threadRoot?.Id != threadId))) return;
-            var ordered = loaded.OrderBy(m => m.CreatedAt).ThenBy(m => m.Id, StringComparer.Ordinal).ToArray();
+            if (!IsCurrentHistory()) return;
+            var refreshed = new List<ChatMessage>(loaded);
+            if (mergeLatest && loaded.Length == 50 && source.Length > 0)
+            {
+                var latestIds = loaded.Select(message => message.Id).ToHashSet(StringComparer.Ordinal);
+                var targetId = threadMode ? change?.MessageId : change?.ThreadRootId ?? change?.MessageId;
+                var older = source.Where(message => !latestIds.Contains(message.Id) &&
+                    (targetId is null || message.Id == targetId)).ToArray();
+                foreach (var batch in older.Chunk(200))
+                {
+                    var newest = batch[^1];
+                    var successor = MessageCursor(newest) + "-";
+                    if (newest.Id.Length >= 64)
+                    {
+                        var next = Array.IndexOf(source, newest) + 1;
+                        if (next == source.Length) continue;
+                        successor = MessageCursor(source[next]);
+                    }
+                    var page = await client.ListChatMessagesAsync(channel.Id, successor, threadId, batch.Length, lifetime.Token);
+                    if (!IsCurrentHistory()) return;
+                    var expected = batch.Select(message => message.Id).ToHashSet(StringComparer.Ordinal);
+                    refreshed.AddRange(page.Where(message => expected.Contains(message.Id)));
+                }
+            }
             var versions = threadMode ? threadMessageVersions : mainMessageVersions;
             var current = threadMode ? threadHistory : history;
             var merged = current.ToDictionary(m => m.Id, StringComparer.Ordinal);
-            foreach (var message in ordered)
+            foreach (var message in refreshed)
             {
                 if (!merged.ContainsKey(message.Id) || requestVersion >= versions.GetValueOrDefault(message.Id))
                 {
@@ -286,6 +320,11 @@ public sealed class ChatView : UserControl, IDisposable
             else
             {
                 history = combined;
+                if (threadRoot is not null && merged.TryGetValue(threadRoot.Id, out var updatedRoot) && threadRoot != updatedRoot)
+                {
+                    threadRoot = updatedRoot;
+                    RenderMessages(threadMode: true);
+                }
                 if (loaded.Length < 50 && (!mergeLatest || current.Length == 0)) hasEarlierMain = false;
             }
             RenderMessages(threadMode);
@@ -327,13 +366,69 @@ public sealed class ChatView : UserControl, IDisposable
             var result = await client.ListChatMembersAsync(channel.Id, lifetime.Token);
             if (requestVersion != memberRequestVersion || !IsCurrentChannelScope(channel, channelVersion)) return false;
             members = result;
-            return true;
+            await LoadOwnerIdentity();
+            return requestVersion == memberRequestVersion && IsCurrentChannelScope(channel, channelVersion);
         }
         catch (Exception e)
         {
             if (e is ApiException { Kind: ApiErrorKind.Unauthorized }) session.ExpireIfCurrent(generation, client);
             else if (requestVersion == memberRequestVersion) HandleChannelScope(e, channel, channelVersion);
             return false;
+        }
+    }
+
+    bool IsOwnAuthor(string? authorId) => authorId is not null && (authorId == ownMemberId || authorId == ownerMemberId);
+
+    void ResetOwnerIdentity()
+    {
+        ownerIdentityRequestVersion++;
+        ownerMemberId = null;
+    }
+
+    void SetOwnerIdentity(string? memberId)
+    {
+        if (ownerMemberId == memberId) return;
+        var previousMemberId = ownerMemberId;
+        ownerMemberId = memberId;
+        if (previousMemberId is not null) CloseMessageEditors();
+        RenderMessages(threadMode: false);
+        if (threadRoot is not null) RenderMessages(threadMode: true);
+    }
+
+    async Task LoadOwnerIdentity()
+    {
+        var channel = selectedChannel;
+        if (channel is null || !active || !Current()) return;
+        var channelVersion = channelScopeVersion;
+        var requestVersion = ++ownerIdentityRequestVersion;
+        if (channel.OrgId == orgId)
+        {
+            SetOwnerIdentity(null);
+            return;
+        }
+        try
+        {
+            var organisations = await client.ListOrgsAsync(lifetime.Token);
+            if (!IsCurrentChannelScope(channel, channelVersion) || requestVersion != ownerIdentityRequestVersion) return;
+            var owner = organisations.FirstOrDefault(organisation => organisation.Id == channel.OrgId);
+            if (owner is null)
+            {
+                SetOwnerIdentity(null);
+                return;
+            }
+            var workspace = await client.GetWorkspaceAsync(owner.Slug, lifetime.Token);
+            if (!IsCurrentChannelScope(channel, channelVersion) || requestVersion != ownerIdentityRequestVersion) return;
+            SetOwnerIdentity(workspace.Org.Id == channel.OrgId && workspace.Me.OrgId == channel.OrgId &&
+                workspace.Me.UserId == session.CurrentUser?.Id ? workspace.Me.Id : null);
+        }
+        catch (Exception error)
+        {
+            if (error is ApiException { Kind: ApiErrorKind.Unauthorized }) session.ExpireIfCurrent(generation, client);
+            else if (IsCurrentChannelScope(channel, channelVersion) && requestVersion == ownerIdentityRequestVersion)
+            {
+                SetOwnerIdentity(null);
+                status.Text = "Could not verify this channel's author identity. Retry chat.";
+            }
         }
     }
 
@@ -345,6 +440,7 @@ public sealed class ChatView : UserControl, IDisposable
         {
             if (!active || !Current()) return;
             CloseMemberPickers();
+            CloseMessageEditors();
             SaveDraft();
             viewVersion++;
             threadScopeVersion++;
@@ -359,19 +455,101 @@ public sealed class ChatView : UserControl, IDisposable
             target.Children.Add(new TextBlock { Text = $"Thread: {rootMessage.Body}", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
         var channel = selectedChannel;
         var capturedChannelVersion = channelScopeVersion;
+        var capturedThreadVersion = threadScopeVersion;
+        var capturedThreadId = threadRoot?.Id;
         foreach (var message in (threadMode ? threadHistory : history).Where(m => (m.ThreadRootId is not null) == threadMode &&
                      (!threadMode || m.ThreadRootId == threadRoot?.Id)))
         {
             var row = new StackPanel { Spacing = 3 };
-            row.Children.Add(new TextBlock { Text = $"{message.Author?.DisplayName ?? "System"}  {DateTimeOffset.FromUnixTimeMilliseconds(message.CreatedAt):g}", FontSize = 12 });
+            row.Children.Add(new TextBlock { Text = $"{message.Author?.DisplayName ?? "System"}  {DateTimeOffset.FromUnixTimeMilliseconds(message.CreatedAt):g}{(message.EditedAt is null ? "" : " (edited)")}", FontSize = 12 });
             row.Children.Add(new TextBlock { Text = message.Body, TextWrapping = Avalonia.Media.TextWrapping.Wrap });
             if (!threadMode && message.ThreadRootId is null)
                 row.Children.Add(Button($"Reply ({message.ReplyCount})", () =>
                 {
                     if (channel is not null) OpenThread(message, channel, capturedChannelVersion);
                 }));
+            if (IsOwnAuthor(message.AuthorId) && channel is not null)
+            {
+                var edit = Button(threadMode ? "Edit reply" : "Edit message", () =>
+                    EditMessage(message, channel, capturedChannelVersion, capturedThreadVersion, capturedThreadId));
+                AutomationProperties.SetAutomationId(edit, $"Edit message {message.Id}");
+                row.Children.Add(edit);
+            }
             target.Children.Add(row);
         }
+    }
+
+    bool IsCurrentEdit(ChatMessage message, ChatChannel channel, long channelVersion, long threadVersion, string? threadId) =>
+        IsCurrentChannelScope(channel, channelVersion) && threadScopeVersion == threadVersion && threadRoot?.Id == threadId &&
+        (message.ThreadRootId is null ? history : threadHistory).Any(current => current.Id == message.Id &&
+            IsOwnAuthor(current.AuthorId) && current.ThreadRootId == message.ThreadRootId);
+
+    async void EditMessage(ChatMessage message, ChatChannel channel, long channelVersion, long threadVersion, string? threadId)
+    {
+        if (!IsCurrentEdit(message, channel, channelVersion, threadVersion, threadId)) return;
+        CloseMessageEditors();
+        var dialog = new Window { Title = message.ThreadRootId is null ? "Edit message" : "Edit reply", Width = 480, Height = 280 };
+        var body = Named(new TextBox { Text = message.Body, AcceptsReturn = true, MinHeight = 120 }, "Edit message body");
+        var notice = Named(new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap }, "Edit message status");
+        var save = new Button { Content = "Save message" };
+        AutomationProperties.SetName(save, "Save message");
+        var pending = false;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        dialog.Closed += (_, _) => cancellation.Cancel();
+        save.Click += async (_, _) =>
+        {
+            if (pending || !dialog.IsVisible || !messageEditors.Contains(dialog) || !IsCurrentEdit(message, channel, channelVersion, threadVersion, threadId) ||
+                string.IsNullOrWhiteSpace(body.Text)) return;
+            pending = true;
+            save.IsEnabled = false;
+            notice.Text = "Saving message…";
+            try
+            {
+                var updated = await client.EditChatMessageAsync(channel.Id, message.Id, body.Text, cancellation.Token);
+                if (!messageEditors.Contains(dialog) || !IsCurrentEdit(message, channel, channelVersion, threadVersion, threadId)) return;
+                if (message.ThreadRootId is null)
+                {
+                    history = history.Select(current => current.Id == updated.Id ? updated : current).ToArray();
+                    mainMessageVersions[updated.Id] = ++mainHistoryRequestVersion;
+                    if (threadRoot?.Id == updated.Id) threadRoot = updated;
+                    RenderMessages(threadMode: false);
+                    if (threadRoot is not null) RenderMessages(threadMode: true);
+                }
+                else
+                {
+                    threadHistory = threadHistory.Select(current => current.Id == updated.Id ? updated : current).ToArray();
+                    threadMessageVersions[updated.Id] = ++threadHistoryRequestVersion;
+                    RenderMessages(threadMode: true);
+                }
+                status.Text = "Message updated.";
+                dialog.Close();
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception error)
+            {
+                if (error is ApiException { Kind: ApiErrorKind.Unauthorized }) session.ExpireIfCurrent(generation, client);
+                else if (messageEditors.Contains(dialog) && IsCurrentEdit(message, channel, channelVersion, threadVersion, threadId))
+                {
+                    notice.Text = error is ApiException api ? api.Message : "Chat request failed. Check the connection and retry.";
+                    if (error is ApiException { Status: 403 })
+                        status.Text = "You do not have permission to edit this message.";
+                    else Handle(error, viewVersion, channel);
+                }
+            }
+            finally { pending = false; save.IsEnabled = true; }
+        };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        actions.Children.Add(save);
+        actions.Children.Add(Button("Cancel edit", () => { if (messageEditors.Contains(dialog)) dialog.Close(); }));
+        dialog.Content = new StackPanel { Margin = new Avalonia.Thickness(16), Spacing = 8, Children = { body, notice, actions } };
+        messageEditors.Add(dialog);
+        try { await ShowDialog<object?>(dialog); }
+        finally { messageEditors.Remove(dialog); }
+    }
+
+    void CloseMessageEditors()
+    {
+        foreach (var dialog in messageEditors.ToArray()) dialog.Close();
     }
 
     void OpenThread(ChatMessage message, ChatChannel channel, long capturedChannelVersion)
@@ -379,6 +557,7 @@ public sealed class ChatView : UserControl, IDisposable
         if (!IsCurrentChannelScope(channel, capturedChannelVersion) ||
             !history.Any(current => current.Id == message.Id && current.ThreadRootId is null)) return;
         CloseMemberPickers();
+        CloseMessageEditors();
         SaveDraft();
         viewVersion++;
         threadScopeVersion++;
@@ -389,6 +568,7 @@ public sealed class ChatView : UserControl, IDisposable
         hasEarlierThread = true;
         sendRefused = false;
         composer.Text = DraftForCurrentScope();
+        RenderMessages(threadMode: false);
         RenderMessages(threadMode: true);
         _ = LoadHistory(reset: true, threadMode: true);
     }
@@ -633,19 +813,19 @@ public sealed class ChatView : UserControl, IDisposable
         {
             try
             {
-                await foreach (var channelId in client.WatchOrgChatAsync(orgId, orgSlug, selectedChannel?.Id, token))
+                await foreach (var change in client.WatchOrgChatChangesAsync(orgId, orgSlug, selectedChannel?.Id, token))
                 {
                     if (!active || !Current() || version != realtimeVersion || token.IsCancellationRequested) return;
-                    if (channelId is not null)
+                    if (change is not null)
                     {
                         await Dispatcher.UIThread.InvokeAsync(() =>
                         {
                             if (!active || version != realtimeVersion || token.IsCancellationRequested) return;
                             _ = RefreshChannels();
-                            if (channelId == selectedChannel?.Id)
+                            if (change.ChannelId == selectedChannel?.Id)
                             {
-                                _ = LoadHistory(reset: true, mergeLatest: true);
-                                if (threadRoot is not null) _ = LoadHistory(reset: true, threadMode: true, mergeLatest: true);
+                                _ = LoadHistory(reset: true, mergeLatest: true, change: change);
+                                if (threadRoot is not null) _ = LoadHistory(reset: true, threadMode: true, mergeLatest: true, change: change);
                             }
                         });
                     }
@@ -688,6 +868,7 @@ public sealed class ChatView : UserControl, IDisposable
             channels.ItemsSource = loaded;
             channels.SelectedItem = retained;
             updatingChannels = false;
+            await LoadOwnerIdentity();
         }
         catch (Exception error)
         {

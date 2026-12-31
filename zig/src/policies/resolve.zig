@@ -1,4 +1,5 @@
 const std = @import("std");
+const explain = @import("explain.zig");
 const codes = @import("../auth/codes.zig");
 const orgs = @import("../orgs/repo.zig");
 const sqlite = @import("../db/sqlite.zig");
@@ -19,15 +20,56 @@ fn policyValue(db: sqlite.Db, arena: Allocator, layer: []const u8, target: []con
     return cap;
 }
 
-fn teamOfMember(db: sqlite.Db, arena: Allocator, member_id: []const u8) !?[]const u8 {
-    const position = try codes.prepared(db, "SELECT team_id FROM positions WHERE member_id = ? AND team_id IS NOT NULL ORDER BY created_at, id LIMIT 1", &.{.{ .text = member_id }});
+pub fn teamOfMember(db: sqlite.Db, arena: Allocator, member_id: []const u8, org_id: []const u8) !?[]const u8 {
+    const params = [_]codes.Param{ .{ .text = member_id }, .{ .text = org_id } };
+    const position = try codes.prepared(db,
+        \\SELECT p.team_id FROM positions p JOIN teams t ON t.id = p.team_id AND t.org_id = ?2
+        \\WHERE p.member_id = ?1 AND p.org_id = ?2 ORDER BY p.created_at, p.id LIMIT 1
+    , &params);
     defer position.finalize();
     if (try position.step()) return try position.textAlloc(arena, 0);
 
-    const membership = try codes.prepared(db, "SELECT team_id FROM team_members WHERE member_id = ? ORDER BY team_id LIMIT 1", &.{.{ .text = member_id }});
+    const membership = try codes.prepared(db,
+        \\SELECT m.team_id FROM team_members m JOIN teams t ON t.id = m.team_id AND t.org_id = ?2
+        \\WHERE m.member_id = ?1 ORDER BY m.team_id LIMIT 1
+    , &params);
     defer membership.finalize();
-    if (try membership.step()) return try membership.textAlloc(arena, 0);
-    return null;
+    return if (try membership.step()) try membership.textAlloc(arena, 0) else null;
+}
+
+pub fn teamOfTask(db: sqlite.Db, arena: Allocator, task_id: []const u8, org_id: []const u8) !?[]const u8 {
+    const stmt = try codes.prepared(db,
+        \\SELECT p.team_id FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = ?2
+        \\JOIN teams team ON team.id = p.team_id AND team.org_id = ?2
+        \\WHERE t.id = ?1 AND t.org_id = ?2
+    , &.{ .{ .text = task_id }, .{ .text = org_id } });
+    defer stmt.finalize();
+    return if (try stmt.step()) try stmt.textAlloc(arena, 0) else null;
+}
+
+pub const AutonomyError = codes.Error || Allocator.Error || error{ CorruptPolicy, MissingRunMember };
+
+pub fn strictAutonomyLayerForRun(db: sqlite.Db, arena: Allocator, run_id: []const u8) AutonomyError!?[]const u8 {
+    const stmt = try codes.prepared(db,
+        \\SELECT r.member_id, r.task_id, m.org_id
+        \\FROM runs r LEFT JOIN members m ON m.id = r.member_id
+        \\WHERE r.id = ?
+    , &.{.{ .text = run_id }});
+    defer stmt.finalize();
+    if (!try stmt.step()) return null;
+
+    const member_id = try stmt.textAlloc(arena, 0) orelse return null;
+    const task_id = try stmt.textAlloc(arena, 1);
+    const org_id = try stmt.textAlloc(arena, 2) orelse return error.MissingRunMember;
+    const task_team = if (task_id) |id| try teamOfTask(db, arena, id, org_id) else null;
+    const team_id = task_team orelse try teamOfMember(db, arena, member_id, org_id);
+    const policy = try explain.autonomy(db, arena, .{
+        .org_id = org_id,
+        .team_id = team_id,
+        .member_id = member_id,
+        .task_id = task_id,
+    });
+    return if (std.mem.eql(u8, policy.value.string, "strict")) policy.layer else null;
 }
 
 pub fn maxRunsPerHour(db: sqlite.Db, arena: Allocator, member_id: []const u8) !i64 {
@@ -35,7 +77,7 @@ pub fn maxRunsPerHour(db: sqlite.Db, arena: Allocator, member_id: []const u8) !i
     var cap: i64 = 20;
     if (try policyValue(db, arena, "harness", "")) |value| cap = value;
     if (try policyValue(db, arena, "org", member.orgId)) |value| cap = value;
-    if (try teamOfMember(db, arena, member_id)) |team_id| {
+    if (try teamOfMember(db, arena, member_id, member.orgId)) |team_id| {
         if (try policyValue(db, arena, "team", team_id)) |value| cap = value;
     }
     if (try policyValue(db, arena, "agent", member_id)) |value| cap = value;

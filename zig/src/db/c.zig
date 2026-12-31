@@ -3,11 +3,14 @@ const std = @import("std");
 
 pub const Db = opaque {};
 pub const Stmt = opaque {};
+pub const Backup = opaque {};
 
 pub const ok = 0;
 pub const row = 100;
 pub const done = 101;
+pub const insert = 18;
 
+pub const open_readonly = 0x00000001;
 pub const open_readwrite = 0x00000002;
 pub const open_create = 0x00000004;
 pub const open_fullmutex = 0x00010000;
@@ -25,7 +28,12 @@ pub extern fn sqlite3_errmsg(db: *Db) [*:0]const u8;
 pub extern fn sqlite3_extended_errcode(db: *Db) c_int;
 pub extern fn sqlite3_changes(db: *Db) c_int;
 pub extern fn sqlite3_last_insert_rowid(db: *Db) i64;
+pub extern fn sqlite3_backup_init(destination: *Db, destination_name: [*:0]const u8, source: *Db, source_name: [*:0]const u8) ?*Backup;
+pub extern fn sqlite3_backup_step(backup: *Backup, pages: c_int) c_int;
+pub extern fn sqlite3_backup_finish(backup: *Backup) c_int;
 pub extern fn sqlite3_get_autocommit(db: *Db) c_int;
+pub const UpdateHook = *const fn (?*anyopaque, c_int, [*:0]const u8, [*:0]const u8, i64) callconv(.c) void;
+pub extern fn sqlite3_update_hook(db: *Db, callback: ?UpdateHook, context: ?*anyopaque) ?*anyopaque;
 
 pub extern fn sqlite3_prepare_v2(db: *Db, sql: [*]const u8, len: c_int, out: *?*Stmt, tail: ?*[*]const u8) c_int;
 pub extern fn sqlite3_step(stmt: *Stmt) c_int;

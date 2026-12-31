@@ -45,6 +45,38 @@ test("a feed with no priced models keeps the old rows", async () => {
   expect(listRegistry(db)).toHaveLength(before);
 });
 
+test("refreshRegistry skips each negative price and preserves the registry if none are valid", async () => {
+  const db = await seeded();
+  const before = listRegistry(db);
+  const negativePrices = {
+    input: { id: "input", name: "Input", cost: { input: -1, output: 1 } },
+    output: { id: "output", name: "Output", cost: { input: 1, output: -1 } },
+    cache: { id: "cache", name: "Cache", cost: { input: 1, output: 1, cache_read: -1 } },
+  };
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const invalid = await refreshRegistry(db, async () => ({ x: { models: negativePrices } }));
+    expect(invalid).toEqual({ ok: false, models: 0 });
+    expect(listRegistry(db)).toEqual(before);
+  } finally {
+    log.mockRestore();
+  }
+
+  const free = { id: "free", name: "Free", cost: { input: 0, output: 0, cache_read: 0 } };
+  const mixed = await refreshRegistry(db, async () => ({
+    x: { models: { ...negativePrices, free } },
+  }));
+  expect(mixed).toEqual({ ok: true, models: 1 });
+  expect(listRegistry(db)).toEqual([
+    expect.objectContaining({
+      modelId: "free",
+      inputUsdMtok: 0,
+      outputUsdMtok: 0,
+      cacheReadUsdMtok: 0,
+    }),
+  ]);
+});
+
 test("priceOf finds the anthropic row by exact id and by dated id; unknown is null", async () => {
   const db = await seeded();
   const exact = priceOf(db, { runtime: "claude", model: "claude-sonnet-4-5" });

@@ -30,10 +30,10 @@ public static class OnboardingGuides
 {
     public static IReadOnlyList<TargetPlatformGuide> All { get; } =
     [
-        new("windows", "Windows Service (PowerShell)",
-            "Runs the Harness control plane and Web UI natively as a Windows background task/service.",
-            "irm https://github.com/juslintek/harness/releases/latest/download/install.ps1 | iex",
-            "harness.exe service install --port 4100"),
+        new("windows", "Windows (WSL2)",
+            "Run both commands inside a WSL2 Linux distribution with systemd enabled.",
+            "curl -fsSL https://github.com/juslintek/harness/releases/latest/download/install.sh | sh",
+            "~/.local/bin/harness service install --port 4100"),
         new("linux", "Linux Service (systemd)",
             "Runs the full Harness control plane and bubblewrap agent workers as a systemd user unit.",
             "curl -fsSL https://github.com/juslintek/harness/releases/latest/download/install.sh | sh",
@@ -48,7 +48,7 @@ public static class OnboardingGuides
             "Open Harness app -> Host server on this Android device"),
         new("ios", "iOS App (Remote Setup + Foreground Hub)",
             "Provisions/connects to a remote server, or runs a foreground-only local hub on iPhone/iPad.",
-            "Install Harness iOS app from https://github.com/juslintek/harness/releases/latest",
+            "On a Mac, run xcodegen generate in the ios directory. Open Harness.xcodeproj in Xcode, select your signing team and run on your device. The release IPA is unsigned.",
             "Open Harness app -> Onboarding Wizard -> Start Local Hub or Set Up Remote Host"),
     ];
 

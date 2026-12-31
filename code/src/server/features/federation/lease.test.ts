@@ -13,7 +13,7 @@ import {
 import { createProject } from "../orgs/api";
 import { startFederation } from "./api";
 import { signedFetch } from "./client";
-import { sweepLeases } from "./lease";
+import { grantLease, releaseLease, sweepLeases } from "./lease";
 import { LEASE_TTL_MS, renewLeases } from "./lease-client";
 import {
   bootNode,
@@ -125,6 +125,30 @@ test("a renewal before expiry extends the lease", async () => {
   expect(after).toBeGreaterThan(before);
   expect(holderOf(a, id)).toBe(bMember);
   await releaseTask(b.db, id, bMember);
+});
+
+test("revoked peers cannot grant, release, or expire a lease", async () => {
+  const taskId = await newTask("revoked lease holder");
+  const request = { taskId, memberId: bMember, ttlMs: 1_000 };
+  const now = Date.now();
+  expect(grantLease(a.db, b.instanceId, request, now - 2_000)).toEqual({
+    ok: true,
+    expiresAt: now - 1_000,
+  });
+  const task = getTask(a.db, taskId);
+  const lease = a.db.query("SELECT * FROM fed_leases WHERE task_id = ?");
+  const expired = lease.get(taskId);
+  a.db.run("UPDATE peers SET revoked_at = ? WHERE id = ?", [now, b.instanceId]);
+  try {
+    const unauthorized = { ok: false, reason: "unauthorized" } as const;
+    expect(grantLease(a.db, b.instanceId, request, now)).toEqual(unauthorized);
+    expect(releaseLease(a.db, b.instanceId, request)).toEqual(unauthorized);
+    expect(getTask(a.db, taskId)).toEqual(task);
+    expect(lease.get(taskId)).toEqual(expired);
+  } finally {
+    a.db.run("UPDATE peers SET revoked_at = NULL WHERE id = ?", [b.instanceId]);
+    sweepLeases(a.db, now);
+  }
 });
 
 test("a peer holding only a read grant cannot lease", async () => {

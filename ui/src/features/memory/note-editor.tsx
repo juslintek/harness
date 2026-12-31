@@ -1,4 +1,4 @@
-import { type NoteScope, type NoteView, noteViewSchema } from "@shared/memory";
+import { copyNoteSaveMessage, type NoteScope, type NoteView, noteViewSchema } from "@shared/memory";
 import type { OrgDetail } from "@shared/orgs";
 import { createSignal, For, type JSX, onMount, type ParentProps, Show } from "solid-js";
 import { ApiError, api } from "../../api";
@@ -70,8 +70,13 @@ export function EditNote(props: {
         });
         props.onSaved();
       } catch (err) {
-        if (err instanceof ApiError && err.status === 409) setConflict(true);
-        else throw err;
+        if (err instanceof ApiError && err.status === 409) {
+          setConflict(true);
+          return;
+        }
+        const message = err instanceof ApiError && copyNoteSaveMessage(err.message);
+        if (message) throw new Error(message);
+        throw err;
       }
     });
   };

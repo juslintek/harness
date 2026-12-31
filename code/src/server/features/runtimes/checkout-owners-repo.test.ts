@@ -12,8 +12,8 @@ import {
   findCheckoutOwner,
   getCheckoutOwner,
   getCheckoutOwnerForRun,
-  markCheckoutReady,
 } from "./checkout-owners-repo";
+import { markCheckoutReady } from "./checkout-publication-repo";
 import { getRun, insertRun } from "./runs-repo";
 
 const ownerA = "018e1234-5678-7abc-8def-0123456789ab";

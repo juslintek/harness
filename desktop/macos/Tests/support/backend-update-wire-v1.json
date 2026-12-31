@@ -1,0 +1,477 @@
+[
+  {
+    "name": "HELLO",
+    "valid": true,
+    "json": "{\"body\":{\"backend\":\"zig\",\"commit\":null,\"controlProtocol\":1,\"version\":\"fixture\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"HELLO\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "HELLO_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"HELLO_ACK\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "ACTIVE_READY",
+    "valid": true,
+    "json": "{\"body\":{\"commit\":null,\"instanceId\":\"12345678-1234-4234-8234-123456789abc\",\"port\":12345,\"version\":\"fixture\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"ACTIVE_READY\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "ACTIVE_READY_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"ACTIVE_READY_ACK\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "UPDATE_CAPABILITIES",
+    "valid": true,
+    "json": "{\"body\":{\"embeddedSelfupdate\":1,\"updateRequestsABI\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"UPDATE_CAPABILITIES\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "UPDATE_CAPABILITIES_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"UPDATE_CAPABILITIES_ACK\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "PREPARE",
+    "valid": true,
+    "json": "{\"body\":{\"candidateRef\":\"v2.0\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":null,\"flaggedPathsJson\":\"[ \\\"src/main.zig\\\" ]\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PREPARE\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "PREPARED",
+    "valid": true,
+    "json": "{\"body\":{\"plan\":{\"candidate\":{\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"directoryId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"ref\":\"v2.0\",\"version\":\"1.0 😀\"},\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"instanceId\":\"12345678-1234-4234-8234-123456789abc\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":null,\"flaggedPathsJson\":\"[ \\\"src/main.zig\\\" ]\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"},\"port\":12345,\"previous\":{\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"directoryId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"ref\":\"v1.0\",\"version\":\"1.0 😀\"},\"snapshotDirectoryId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"updateRequestsABI\":1},\"result\":\"reserved\",\"transaction\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PREPARED\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "BIND",
+    "valid": true,
+    "json": "{\"body\":{\"plan\":{\"candidate\":{\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"directoryId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"ref\":\"v2.0\",\"version\":\"1.0 😀\"},\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"instanceId\":\"12345678-1234-4234-8234-123456789abc\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":null,\"flaggedPathsJson\":\"[ \\\"src/main.zig\\\" ]\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"},\"port\":12345,\"previous\":{\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"directoryId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"ref\":\"v1.0\",\"version\":\"1.0 😀\"},\"snapshotDirectoryId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"updateRequestsABI\":1},\"role\":\"coordinator\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"BIND\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "BOUND",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"BOUND\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "COORDINATOR_READY",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COORDINATOR_READY\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "COORDINATOR_READY_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COORDINATOR_READY_ACK\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "COMMIT",
+    "valid": true,
+    "json": "{\"body\":{\"swappingAt\":9007199254740991},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "COMMIT_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT_ACK\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "CANCEL",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"CANCEL\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "CANCEL_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"CANCEL_ACK\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "DISCARD",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"DISCARD\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "DISCARDED",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"DISCARDED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "QUIESCE",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"QUIESCE\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "QUIESCED",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"QUIESCED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_TRANSFER",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"previous_to_coordinator\",\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"coordinator\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"previous\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_TRANSFER\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "PUBLISHED",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"previous_to_coordinator\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PUBLISHED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_GRANTED",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"previous_to_coordinator\",\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"coordinator\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"previous\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_GRANTED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "ADOPTED",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"previous_to_coordinator\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"ADOPTED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_CONFIRMED",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"previous_to_coordinator\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_CONFIRMED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_CONFIRMED_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_CONFIRMED_ACK\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "DRAINED",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"previous_to_coordinator\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"DRAINED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "DRAINED_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"DRAINED_ACK\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "OLD_REAPED",
+    "valid": true,
+    "json": "{\"body\":{\"generation\":1,\"swappingAt\":9007199254740991},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"OLD_REAPED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "SNAPSHOT_READY",
+    "valid": true,
+    "json": "{\"body\":{\"schemaVersion\":0,\"snapshotId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"updateRequestsABI\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"SNAPSHOT_READY\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LAUNCH",
+    "valid": true,
+    "json": "{\"body\":{\"role\":\"candidate\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LAUNCH\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "SPAWNED",
+    "valid": true,
+    "json": "{\"body\":{\"child\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"previous\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"SPAWNED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "STANDBY_PREPARE",
+    "valid": true,
+    "json": "{\"body\":{\"swappingAt\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"STANDBY_PREPARE\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "STANDBY_READY",
+    "valid": true,
+    "json": "{\"body\":{\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"instanceId\":\"12345678-1234-4234-8234-123456789abc\",\"schemaVersion\":0,\"updateRequestsABI\":1,\"version\":\"fixture\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"STANDBY_READY\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "STANDBY_FAILED",
+    "valid": true,
+    "json": "{\"body\":{\"reason\":\"migration\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"STANDBY_FAILED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "ABORT",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"ABORT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "CANDIDATE_REAPED",
+    "valid": true,
+    "json": "{\"body\":{\"generation\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"CANDIDATE_REAPED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "RESTORED",
+    "valid": true,
+    "json": "{\"body\":{\"schemaVersion\":0,\"updateRequestsABI\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"RESTORED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "ACTIVATE",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"ACTIVATE\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "ACTIVATE_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"ACTIVATE_ACK\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "ACTIVE_CONFIRMED",
+    "valid": true,
+    "json": "{\"body\":{\"child\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"previous\",\"uid\":4294967295},\"outcome\":\"done\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"ACTIVE_CONFIRMED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "ACTIVE_CONFIRMED_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"ACTIVE_CONFIRMED_ACK\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "TERMINAL_PROPOSE",
+    "valid": true,
+    "json": "{\"body\":{\"outcome\":\"rolled_back\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"TERMINAL_PROPOSE\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "TERMINAL_ACCEPTED",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"TERMINAL_ACCEPTED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "COMPLETE",
+    "valid": true,
+    "json": "{\"body\":{\"outcome\":\"done\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":null,\"flaggedPathsJson\":\"[ \\\"src/main.zig\\\" ]\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"},\"swappingAt\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMPLETE\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "COMPLETE_ACK",
+    "valid": true,
+    "json": "{\"body\":{\"outcome\":\"done\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":null,\"flaggedPathsJson\":\"[ \\\"src/main.zig\\\" ]\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"},\"swappingAt\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMPLETE_ACK\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "CLEANED",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"CLEANED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "CLEANED_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"CLEANED_ACK\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "RETIRED",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"RETIRED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "RETIRED_ACK",
+    "valid": true,
+    "json": "{\"body\":{},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"RETIRED_ACK\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "PREPARED_REJECTED",
+    "valid": true,
+    "json": "{\"body\":{\"reason\":\"busy\",\"result\":\"rejected\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PREPARED\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "decimal",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":1.0},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "exponent",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":1e0},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "negative",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":-1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "boolean",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":true},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "string_integer",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":\"1\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "leadingzero",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":01},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "duplicate",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":1,\"swappingAt\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "escapedduplicate",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":1,\"swapping\\u0041t\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "unknown",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":1,\"extra\":0},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "unknownop",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"EXEC\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "bom",
+    "valid": false,
+    "json": "﻿{\"body\":{\"swappingAt\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "trailing",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}{}"
+  },
+  {
+    "name": "unsupported_v",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":2}"
+  },
+  {
+    "name": "seqzero",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":1},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":0,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "u53overflow",
+    "valid": false,
+    "json": "{\"body\":{\"swappingAt\":9007199254740992},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"COMMIT\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "decU64overflow",
+    "valid": false,
+    "json": "{\"body\":{\"handoff\":\"previous_to_coordinator\",\"homeId\":{\"device\":\"18446744073709551616\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"coordinator\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"previous\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_TRANSFER\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "decU64leadingzero",
+    "valid": false,
+    "json": "{\"body\":{\"handoff\":\"previous_to_coordinator\",\"homeId\":{\"device\":\"01\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"coordinator\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"previous\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_TRANSFER\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "auditcount",
+    "valid": false,
+    "json": "{\"body\":{\"child\":{\"auditToken\":[0,0,0,0,0,0,0],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"previous\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"SPAWNED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "pidone",
+    "valid": false,
+    "json": "{\"body\":{\"child\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":1,\"role\":\"previous\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"SPAWNED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "uidoversize",
+    "valid": false,
+    "json": "{\"body\":{\"child\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"previous\",\"uid\":4294967296}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"SPAWNED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "birthoversize",
+    "valid": false,
+    "json": "{\"body\":{\"child\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":1000000,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"previous\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"SPAWNED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "uppercaseoid",
+    "valid": false,
+    "json": "{\"body\":{\"commit\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"instanceId\":\"12345678-1234-4234-8234-123456789abc\",\"schemaVersion\":0,\"updateRequestsABI\":1,\"version\":\"fixture\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"STANDBY_READY\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "nullstandbyoid",
+    "valid": false,
+    "json": "{\"body\":{\"commit\":null,\"instanceId\":\"12345678-1234-4234-8234-123456789abc\",\"schemaVersion\":0,\"updateRequestsABI\":1,\"version\":\"fixture\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"STANDBY_READY\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "refcurrent",
+    "valid": false,
+    "json": "{\"body\":{\"candidateRef\":\"current\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":null,\"flaggedPathsJson\":\"[ \\\"src/main.zig\\\" ]\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PREPARE\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "refslash",
+    "valid": false,
+    "json": "{\"body\":{\"candidateRef\":\"v1/x\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":null,\"flaggedPathsJson\":\"[ \\\"src/main.zig\\\" ]\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PREPARE\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "decisionpair",
+    "valid": false,
+    "json": "{\"body\":{\"candidateRef\":\"v2\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":\"user\",\"flaggedPathsJson\":\"[ \\\"src/main.zig\\\" ]\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PREPARE\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "flaggedobject",
+    "valid": false,
+    "json": "{\"body\":{\"candidateRef\":\"v2\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":null,\"flaggedPathsJson\":\"{}\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PREPARE\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "flaggedcount",
+    "valid": false,
+    "json": "{\"body\":{\"candidateRef\":\"v2\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":null,\"flaggedPathsJson\":\"[\\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\", \\\"\\\"]\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PREPARE\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "nul",
+    "valid": false,
+    "json": "{\"body\":{\"candidateRef\":\"v2\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":null,\"flaggedPathsJson\":\"[ \\\"src/main.zig\\\" ]\",\"id\":\"a\\u0000b\",\"repo\":\"/tmp/repo\"}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PREPARE\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "versioncount",
+    "valid": false,
+    "json": "{\"body\":{\"backend\":\"zig\",\"commit\":null,\"controlProtocol\":1,\"version\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"HELLO\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "launchcoordinator",
+    "valid": false,
+    "json": "{\"body\":{\"role\":\"coordinator\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LAUNCH\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "reservedtxhex",
+    "valid": false,
+    "json": "{\"body\":{\"plan\":{\"candidate\":{\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"directoryId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"ref\":\"v2.0\",\"version\":\"1.0 😀\"},\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"instanceId\":\"12345678-1234-4234-8234-123456789abc\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":null,\"decidedBy\":null,\"flaggedPathsJson\":\"[ \\\"src/main.zig\\\" ]\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"},\"port\":12345,\"previous\":{\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"directoryId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"ref\":\"v1.0\",\"version\":\"1.0 😀\"},\"snapshotDirectoryId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"updateRequestsABI\":1},\"result\":\"reserved\",\"transaction\":\"gggggggggggggggggggggggggggggggg\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PREPARED\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "unicodeversion",
+    "valid": true,
+    "json": "{\"body\":{\"backend\":\"zig\",\"commit\":null,\"controlProtocol\":1,\"version\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"HELLO\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "decisionspresent",
+    "valid": true,
+    "json": "{\"body\":{\"candidateRef\":\"v2\",\"pin\":{\"branch\":\"main\",\"commitSha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"createdAt\":0,\"createdBy\":\"user\",\"decidedAt\":0,\"decidedBy\":\"user\",\"flaggedPathsJson\":\"[ \\\"src/main.zig\\\" ]\",\"id\":\"pin-1\",\"repo\":\"/tmp/repo\"}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"PREPARE\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "sha256",
+    "valid": true,
+    "json": "{\"body\":{\"backend\":\"zig\",\"commit\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"controlProtocol\":1,\"version\":\"fixture\"},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"HELLO\",\"seq\":1,\"tx\":\"\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_TRANSFER_previous_to_coordinator",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"previous_to_coordinator\",\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"coordinator\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"previous\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_TRANSFER\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_GRANTED_previous_to_coordinator",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"previous_to_coordinator\",\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"coordinator\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"previous\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_GRANTED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_TRANSFER_coordinator_to_candidate",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"coordinator_to_candidate\",\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"candidate\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"coordinator\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_TRANSFER\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_GRANTED_coordinator_to_candidate",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"coordinator_to_candidate\",\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"candidate\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"coordinator\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_GRANTED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_TRANSFER_candidate_to_coordinator",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"candidate_to_coordinator\",\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"coordinator\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"candidate\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_TRANSFER\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_GRANTED_candidate_to_coordinator",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"candidate_to_coordinator\",\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"coordinator\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"candidate\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_GRANTED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_TRANSFER_coordinator_to_previous",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"coordinator_to_previous\",\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"previous\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"coordinator\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_TRANSFER\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "LOCK_GRANTED_coordinator_to_previous",
+    "valid": true,
+    "json": "{\"body\":{\"handoff\":\"coordinator_to_previous\",\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"previous\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"coordinator\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_GRANTED\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  },
+  {
+    "name": "handoff_role_mismatch",
+    "valid": false,
+    "json": "{\"body\":{\"handoff\":\"previous_to_coordinator\",\"homeId\":{\"device\":\"18446744073709551615\",\"inode\":\"0\"},\"recipient\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":2,\"pid\":3,\"role\":\"coordinator\",\"uid\":4294967295},\"source\":{\"auditToken\":[0,1,2,3,4,5,6,4294967295],\"birthMicroseconds\":999999,\"birthSeconds\":\"18446744073709551615\",\"generation\":1,\"pid\":2,\"role\":\"candidate\",\"uid\":4294967295}},\"epoch\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"op\":\"LOCK_TRANSFER\",\"seq\":1,\"tx\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"v\":1}"
+  }
+]

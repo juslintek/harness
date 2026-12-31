@@ -6,6 +6,7 @@ import {
 import { createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { ApiError, api } from "../../api";
 import { type Me, me, refreshMe } from "../../auth/me";
+import { OidcSignIn } from "../../auth/oidc-sign-in";
 import { authenticate, requestChallengeSchema } from "../../auth/webauthn";
 import { Button } from "../../ui/atoms";
 import { State } from "../../ui/molecules";
@@ -333,6 +334,9 @@ export function DesktopAuthorization(props: { requestId: string }): JSX.Element 
               Deny
             </Button>
           </div>
+        </Show>
+        <Show when={purpose() === "login" && !unavailable() && !pending() && !navigating()}>
+          <OidcSignIn pendingLogin={props.requestId} />
         </Show>
         <Show when={unavailable() && !decisionFeedback()}>
           <p class="error" role="alert">

@@ -26,7 +26,7 @@ fun AccountSection(
     state: AccountState,
     onTogglePref: (String, String) -> Unit,
     onRevokeDevice: (String) -> Unit,
-    onRegisterPush: (String, String) -> Unit,
+    onRegisterPush: (String, String, String?) -> Unit,
     instances: List<InstanceConfig>,
     activeInstance: InstanceConfig?,
     onSelectInstance: (String) -> Unit,
@@ -316,8 +316,8 @@ fun AccountSection(
     if (showPushDialog) {
         RegisterPushDialog(
             onDismiss = { showPushDialog = false },
-            onConfirm = { url, token ->
-                onRegisterPush(url, token)
+            onConfirm = { url, token, secret ->
+                onRegisterPush(url, token, secret)
                 showPushDialog = false
             }
         )

@@ -6,14 +6,18 @@
 //! (or been cancelled) before the leader is reaped. `terminate` keeps that order and escalates to
 //! SIGKILL for as long as the group still exists.
 const std = @import("std");
+const builtin = @import("builtin");
 const ndjson = @import("ndjson.zig");
 
 const Io = std.Io;
 const pid_t = std.posix.pid_t;
 
+extern "c" fn harness_raw_waitid(pid: pid_t, exited: *c_int, error_number: *c_int) c_int;
+
 pub const stderr_tail_bytes = 2000;
 const queue_depth = 64;
 const group_poll_ms = 10;
+const pidfd_signal_process_group: u32 = 1 << 2;
 /// How long the readers get to see end of stream after SIGKILL before they are cancelled.
 const reader_force_ms = 2000;
 
@@ -24,11 +28,17 @@ pub const Line = union(enum) {
     failed: anyerror,
 };
 
+pub const SpawnGate = struct {
+    ctx: *anyopaque,
+    spawn: *const fn (*anyopaque, std.process.SpawnOptions) anyerror!std.process.Child,
+};
+
 pub const Options = struct {
     argv: []const []const u8,
     cwd: []const u8,
     env: *const std.process.Environ.Map,
     max_line: usize = ndjson.default_max_line,
+    spawn_gate: ?SpawnGate = null,
     /// Every complete stdout line is appended here, like acp-tee.ts.
     tee_path: ?[]const u8 = null,
     /// Test hook: counts every close of the tee file, to prove it has exactly one owner.
@@ -44,12 +54,15 @@ pub const Process = struct {
     io: Io,
     child: std.process.Child,
     pgid: pid_t,
+    linux_pidfd: ?std.posix.fd_t = null,
     max_line: usize,
     lines_buffer: [queue_depth]Line = undefined,
     lines: Io.Queue(Line),
     readers: Io.Group = .init,
+    readers_ready: Io.Event = .unset,
     stdout_done: Io.Event = .unset,
     stderr_done: Io.Event = .unset,
+    stderr_eof: std.atomic.Value(bool) = .init(false),
     tail_mutex: Io.Mutex = .init,
     tail: [stderr_tail_bytes]u8 = undefined,
     tail_len: usize = 0,
@@ -58,6 +71,8 @@ pub const Process = struct {
     tee_close_counter: ?*std.atomic.Value(u32) = null,
     terminate_failures_left: u32 = 0,
     term: ?std.process.Child.Term = null,
+    leader_term: ?std.process.Child.Term = null,
+    inject_group_confirmation_failure: bool = false,
 
     const Tee = struct { file: Io.File, offset: u64 = 0 };
 
@@ -79,7 +94,10 @@ pub const Process = struct {
         process.terminate_failures_left = options.inject_terminate_failures;
         if (options.tee_path) |path| process.tee = try openTee(io, path, options.tee_close_counter);
         errdefer if (process.tee) |tee| closeTee(tee.file, io, options.tee_close_counter);
-        process.child = try std.process.spawn(io, .{
+        errdefer process.readers.cancel(io);
+        try process.readers.concurrent(io, stdoutPump, .{process});
+        try process.readers.concurrent(io, stderrPump, .{process});
+        const child_options: std.process.SpawnOptions = .{
             .argv = options.argv,
             .cwd = .{ .path = options.cwd },
             .environ_map = options.env,
@@ -87,12 +105,12 @@ pub const Process = struct {
             .stdout = .pipe,
             .stderr = .pipe,
             .pgid = 0,
-        });
+        };
+        process.child = if (options.spawn_gate) |gate| try gate.spawn(gate.ctx, child_options) else try std.process.spawn(io, child_options);
         process.pgid = process.child.id.?;
-        errdefer process.abortStart();
-        try process.readers.concurrent(io, stdoutPump, .{process});
-        try process.readers.concurrent(io, stderrPump, .{process});
-        if (options.inject_start_failure) {
+        process.readers_ready.set(io);
+        if (builtin.is_test and options.inject_start_failure) {
+            defer process.abortStart();
             while (process.queuedLines() == 0) try io.sleep(.fromMilliseconds(5), .awake);
             return error.OutOfMemory;
         }
@@ -152,11 +170,64 @@ pub const Process = struct {
                 return;
             };
         }
+        if (builtin.os.tag == .linux) {
+            if (process.linux_pidfd) |pidfd| {
+                _ = std.os.linux.close(pidfd);
+                process.linux_pidfd = null;
+            }
+        }
         process.readers.cancel(io);
         process.closeAndDrainLines();
         if (process.tee) |tee| closeTee(tee.file, io, process.tee_close_counter);
         const gpa = process.gpa;
         gpa.destroy(process);
+    }
+
+    pub fn finishHandoff(process: *Process, timeout_ms: i64) !void {
+        if (timeout_ms <= 0) return error.InvalidTimeout;
+        const pid = process.child.id orelse return error.LeaderObservationFailed;
+        const io = process.io;
+        const started = Io.Clock.Timestamp.now(io, .awake);
+        var stdout_eof = false;
+        var queued: [queue_depth]Line = undefined;
+        while (true) {
+            try io.checkCancel();
+            const count = try process.lines.get(io, &queued, 0);
+            var reader_failure: ?anyerror = null;
+            for (queued[0..count]) |line| switch (line) {
+                .text => |bytes| process.gpa.free(bytes),
+                .eof => stdout_eof = true,
+                .failed => |err| reader_failure = reader_failure orelse err,
+            };
+            if (reader_failure) |err| return err;
+            if (process.stdout_done.isSet() and process.stderr_done.isSet()) {
+                if (!process.stderr_eof.load(.acquire)) return error.HandoffTransportIncomplete;
+                if (stdout_eof) break;
+                if (count == 0) return error.HandoffTransportIncomplete;
+            }
+            try process.requireLiveLeader(pid);
+            if (started.durationTo(Io.Clock.Timestamp.now(io, .awake)).raw.toMilliseconds() >= timeout_ms) return error.HandoffTransportOpen;
+            try io.sleep(.fromMilliseconds(5), .awake);
+        }
+        try process.readers.await(io);
+        try process.requireLiveLeader(pid);
+        process.closeAndDrainLines();
+        inline for (.{ "stdin", "stdout", "stderr" }) |field| {
+            if (@field(process.child, field)) |file| file.close(io);
+            @field(process.child, field) = null;
+        }
+        if (process.tee) |tee| {
+            closeTee(tee.file, io, process.tee_close_counter);
+            process.tee = null;
+        }
+    }
+
+    fn requireLiveLeader(process: *Process, pid: pid_t) !void {
+        if (process.term != null or process.leader_term != null or process.child.id != pid) return error.LeaderObservationFailed;
+        var exited: c_int = 0;
+        var error_number: c_int = 0;
+        if (harness_raw_waitid(pid, &exited, &error_number) != 0) return error.LeaderObservationFailed;
+        if (exited != 0) return error.HelperExited;
     }
 
     /// One newline-terminated message to the child's stdin. The loop that owns the process is the
@@ -165,6 +236,42 @@ pub const Process = struct {
         const stdin = process.child.stdin orelse return error.StdinClosed;
         try stdin.writeStreamingAll(process.io, bytes);
         try stdin.writeStreamingAll(process.io, "\n");
+    }
+
+    pub fn setNonblockingInput(process: *Process) !c_int {
+        const stdin = process.child.stdin orelse return error.StdinClosed;
+        const flags = std.c.fcntl(stdin.handle, std.posix.F.GETFL);
+        if (flags == -1) return error.AgentInputModeUnavailable;
+        const nonblocking: c_int = @bitCast(@as(std.posix.O, .{ .NONBLOCK = true }));
+        try process.setInputFlags(flags | nonblocking);
+        return flags;
+    }
+
+    pub fn setInputFlags(process: *Process, flags: c_int) !void {
+        const stdin = process.child.stdin orelse return error.StdinClosed;
+        if (std.c.fcntl(stdin.handle, std.posix.F.SETFL, flags) == -1)
+            return error.AgentInputModeUnavailable;
+    }
+
+    pub fn inputReady(process: *Process) !bool {
+        const stdin = process.child.stdin orelse return error.StdinClosed;
+        var ready = std.posix.pollfd{ .fd = stdin.handle, .events = std.posix.POLL.OUT, .revents = 0 };
+        switch (std.posix.errno(std.c.poll(@ptrCast(&ready), 1, 0))) {
+            .SUCCESS => {},
+            .INTR => return false,
+            else => return error.AgentInputPollFailed,
+        }
+        if (ready.revents & (std.posix.POLL.ERR | std.posix.POLL.HUP | std.posix.POLL.NVAL) != 0)
+            return error.StdinClosed;
+        return ready.revents & std.posix.POLL.OUT != 0;
+    }
+
+    pub fn writeLinePart(process: *Process, bytes: []const u8) !usize {
+        const stdin = process.child.stdin orelse return error.StdinClosed;
+        return stdin.writeStreaming(process.io, bytes, &.{"\n"}, 1) catch |err| switch (err) {
+            error.WouldBlock => 0,
+            else => err,
+        };
     }
 
     /// The last bytes the child wrote to stderr, owned by the caller.
@@ -199,6 +306,17 @@ pub const Process = struct {
         const previous = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(previous);
 
+        if (process.leader_term) |term| {
+            if (builtin.os.tag == .linux and process.linux_pidfd != null) {
+                try process.confirmPidfdGroupGone();
+            } else {
+                try process.confirmGroupGone();
+            }
+            process.term = term;
+            return term;
+        }
+        if (process.child.id == null) return error.LeaderObservationFailed;
+
         // Nobody reads the queue any more, and a reader blocked on a full queue would never see
         // the end of its stream.
         process.lines.close(io);
@@ -208,6 +326,7 @@ pub const Process = struct {
             stdin.close(io);
             process.child.stdin = null;
         }
+        const grace_deadline = Io.Clock.Timestamp.now(io, .awake).addDuration(.{ .raw = .fromMilliseconds(grace_ms), .clock = .awake });
         signalGroup(process.pgid, .TERM);
         var killed = false;
 
@@ -234,9 +353,127 @@ pub const Process = struct {
         };
         select.cancelDiscard();
 
-        const term = try process.reap(grace_ms, &killed);
+        const term = if (builtin.os.tag == .linux)
+            try process.reapLinux(grace_deadline, &killed)
+        else
+            try process.reap(grace_ms, &killed);
         process.term = term;
         return term;
+    }
+
+    fn reapLinux(process: *Process, grace_deadline: Io.Clock.Timestamp, killed: *bool) !std.process.Child.Term {
+        const linux = std.os.linux;
+        if (process.linux_pidfd == null) {
+            const raw_fd = linux.pidfd_open(process.pgid, 0);
+            const open_error = linux.errno(raw_fd);
+            if (open_error != .SUCCESS) {
+                if (open_error != .NOSYS and open_error != .INVAL) return error.PidfdOpenFailed;
+                return process.reapLinuxFallback(grace_deadline, killed);
+            }
+            const pidfd: linux.fd_t = @intCast(raw_fd);
+            var locally_owned = true;
+            defer {
+                if (locally_owned) _ = linux.close(pidfd);
+            }
+
+            switch (pidfdGroupSignal(pidfd, @fromBackingInt(@intCast(0)))) {
+                .alive, .gone => {},
+                .unsupported => return process.reapLinuxFallback(grace_deadline, killed),
+                .failed => return error.PidfdGroupSignalFailed,
+            }
+            process.linux_pidfd = pidfd;
+            locally_owned = false;
+        }
+        const pidfd = process.linux_pidfd.?;
+
+        var term: ?std.process.Child.Term = null;
+        while (true) {
+            if (term == null) {
+                var exited: c_int = 0;
+                var error_number: c_int = 0;
+                if (harness_raw_waitid(process.pgid, &exited, &error_number) != 0) return error.LeaderObservationFailed;
+                if (exited != 0) {
+                    term = try process.child.wait(process.io);
+                    process.leader_term = term;
+                }
+            }
+
+            if (term) |leader_term| {
+                switch (pidfdGroupSignal(pidfd, @fromBackingInt(@intCast(0)))) {
+                    .gone => {
+                        try process.confirmPidfdGroupGone();
+                        return leader_term;
+                    },
+                    .alive => {},
+                    .unsupported => return error.PidfdGroupSignalFailed,
+                    .failed => return error.PidfdGroupSignalFailed,
+                }
+            }
+
+            const remaining = grace_deadline.raw.nanoseconds - Io.Clock.Timestamp.now(process.io, .awake).raw.nanoseconds;
+            if (remaining <= 0) {
+                if (!killed.*) {
+                    switch (pidfdGroupSignal(pidfd, .KILL)) {
+                        .gone => {},
+                        .alive => {},
+                        .unsupported, .failed => return error.PidfdGroupSignalFailed,
+                    }
+                    killed.* = true;
+                }
+                const force_deadline = Io.Clock.Timestamp.now(process.io, .awake).addDuration(.{ .raw = .fromMilliseconds(reader_force_ms), .clock = .awake });
+                while (true) {
+                    if (term == null) {
+                        var exited: c_int = 0;
+                        var error_number: c_int = 0;
+                        if (harness_raw_waitid(process.pgid, &exited, &error_number) != 0) return error.LeaderObservationFailed;
+                        if (exited != 0) {
+                            term = try process.child.wait(process.io);
+                            process.leader_term = term;
+                        }
+                    }
+                    switch (pidfdGroupSignal(pidfd, @fromBackingInt(@intCast(0)))) {
+                        .gone => if (term) |leader_term| {
+                            try process.confirmPidfdGroupGone();
+                            return leader_term;
+                        },
+                        .alive => {},
+                        .unsupported, .failed => return error.PidfdGroupSignalFailed,
+                    }
+                    const force_remaining = force_deadline.raw.nanoseconds - Io.Clock.Timestamp.now(process.io, .awake).raw.nanoseconds;
+                    if (force_remaining <= 0) return error.GroupSurvivedKill;
+                    try process.io.sleep(.fromNanoseconds(@min(force_remaining, @as(i96, group_poll_ms * std.time.ns_per_ms))), .awake);
+                }
+            }
+            try process.io.sleep(.fromNanoseconds(@min(remaining, @as(i96, group_poll_ms * std.time.ns_per_ms))), .awake);
+        }
+    }
+
+    fn reapLinuxFallback(process: *Process, grace_deadline: Io.Clock.Timestamp, killed: *bool) !std.process.Child.Term {
+        const io = process.io;
+        while (true) {
+            const remaining = grace_deadline.raw.nanoseconds - Io.Clock.Timestamp.now(io, .awake).raw.nanoseconds;
+            if (remaining <= 0) break;
+            try io.sleep(.fromNanoseconds(@min(remaining, @as(i96, group_poll_ms * std.time.ns_per_ms))), .awake);
+        }
+        if (!killed.*) {
+            signalGroup(process.pgid, .KILL);
+            killed.* = true;
+        }
+        const deadline = Io.Clock.Timestamp.now(io, .awake).addDuration(.{ .raw = .fromMilliseconds(reader_force_ms), .clock = .awake });
+        while (true) {
+            var exited: c_int = 0;
+            var error_number: c_int = 0;
+            if (harness_raw_waitid(process.pgid, &exited, &error_number) != 0) return error.LeaderObservationFailed;
+            if (exited != 0) {
+                const term = try process.child.wait(io);
+                process.leader_term = term;
+                try process.confirmGroupGone();
+                return term;
+            }
+            const remaining = deadline.raw.nanoseconds - Io.Clock.Timestamp.now(io, .awake).raw.nanoseconds;
+            if (remaining <= 0) return error.LeaderExitUnconfirmed;
+            try io.sleep(.fromNanoseconds(@min(remaining, @as(i96, group_poll_ms * std.time.ns_per_ms))), .awake);
+        }
     }
 
     fn reap(process: *Process, grace_ms: i64, killed: *bool) !std.process.Child.Term {
@@ -254,30 +491,51 @@ pub const Process = struct {
             },
             .out, .err, .force => unreachable,
         };
-        // The leader is gone; a grandchild may have ignored SIGTERM.
+        process.leader_term = term;
         var waited: i64 = 0;
         while (groupExists(process.pgid)) : (waited += group_poll_ms) {
             if (waited >= grace_ms) {
                 signalGroup(process.pgid, .KILL);
-                killed.* = true;
                 break;
             }
             try io.sleep(.fromMilliseconds(group_poll_ms), .awake);
         }
-        if (killed.*) try process.awaitGroupGone();
+        try process.confirmGroupGone();
         return term;
     }
 
-    fn awaitGroupGone(process: *Process) !void {
+    fn confirmGroupGone(process: *Process) !void {
+        if (builtin.is_test and process.inject_group_confirmation_failure) {
+            process.inject_group_confirmation_failure = false;
+            return error.GroupSurvivedKill;
+        }
         var waited: i64 = 0;
         while (groupExists(process.pgid)) : (waited += group_poll_ms) {
             if (waited >= reader_force_ms) return error.GroupSurvivedKill;
-            signalGroup(process.pgid, .KILL);
             try process.io.sleep(.fromMilliseconds(group_poll_ms), .awake);
         }
     }
 
+    fn confirmPidfdGroupGone(process: *Process) !void {
+        if (builtin.is_test and process.inject_group_confirmation_failure) {
+            process.inject_group_confirmation_failure = false;
+            return error.GroupSurvivedKill;
+        }
+        const pidfd = process.linux_pidfd orelse return error.LeaderObservationFailed;
+        var waited: i64 = 0;
+        while (true) switch (pidfdGroupSignal(pidfd, @fromBackingInt(@intCast(0)))) {
+            .gone => return,
+            .alive => {
+                if (waited >= reader_force_ms) return error.GroupSurvivedKill;
+                try process.io.sleep(.fromMilliseconds(group_poll_ms), .awake);
+                waited += group_poll_ms;
+            },
+            .unsupported, .failed => return error.PidfdGroupSignalFailed,
+        };
+    }
+
     fn stdoutPump(process: *Process) void {
+        process.readers_ready.wait(process.io) catch return;
         defer process.stdout_done.set(process.io);
         var buffer: [64 * 1024]u8 = undefined;
         var file_reader = process.child.stdout.?.reader(process.io, &buffer);
@@ -323,12 +581,16 @@ pub const Process = struct {
     }
 
     fn stderrPump(process: *Process) void {
+        process.readers_ready.wait(process.io) catch return;
         defer process.stderr_done.set(process.io);
         var buffer: [4096]u8 = undefined;
         var file_reader = process.child.stderr.?.reader(process.io, &buffer);
         const reader = &file_reader.interface;
         while (true) {
-            const chunk = reader.peekGreedy(1) catch return;
+            const chunk = reader.peekGreedy(1) catch |err| {
+                if (err == error.EndOfStream) process.stderr_eof.store(true, .release);
+                return;
+            };
             process.appendTail(chunk);
             reader.toss(chunk.len);
         }
@@ -364,6 +626,18 @@ fn waitChild(io: Io, child: *std.process.Child) std.process.Child.WaitError!std.
     return child.wait(io);
 }
 
+const PidfdGroupResult = enum { alive, gone, unsupported, failed };
+
+pub fn pidfdGroupSignal(pidfd: std.os.linux.fd_t, sig: std.posix.SIG) PidfdGroupResult {
+    const linux = std.os.linux;
+    return switch (linux.errno(linux.pidfd_send_signal(pidfd, sig, null, pidfd_signal_process_group))) {
+        .SUCCESS => .alive,
+        .SRCH => .gone,
+        .NOSYS, .INVAL => .unsupported,
+        else => .failed,
+    };
+}
+
 /// A group that is already gone (ESRCH) is the goal. EPERM is what macOS answers when only a
 /// zombie leader is left, which is also nothing to signal.
 pub fn signalGroup(pgid: pid_t, sig: std.posix.SIG) void {
@@ -376,7 +650,7 @@ pub fn signalGroup(pgid: pid_t, sig: std.posix.SIG) void {
 /// Signal 0 probes without delivering anything. Called after the leader is reaped, when ESRCH
 /// means no member is left.
 pub fn groupExists(pgid: pid_t) bool {
-    std.posix.kill(-pgid, @fromBackingInt(0)) catch return false;
+    std.posix.kill(-pgid, @fromBackingInt(0)) catch |err| return err != error.ProcessNotFound;
     return true;
 }
 
@@ -415,6 +689,77 @@ fn openFdCount(io: Io) !usize {
     return count;
 }
 
+test "process: handoff closes drained transport while retaining the live process owner" {
+    const io = testing.io;
+    var env = try testEnv(testing.allocator);
+    defer env.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    const tee_path = try std.fs.path.join(testing.allocator, &.{ root, "handoff.log" });
+    defer testing.allocator.free(tee_path);
+    var closes: std.atomic.Value(u32) = .init(0);
+    const child = try Process.spawn(testing.allocator, io, .{
+        .argv = &.{ "/bin/sh", "-c", "printf 'ready\\n'; exec >/dev/null 2>&1; sleep 30" },
+        .cwd = "/",
+        .env = &env,
+        .tee_path = tee_path,
+        .tee_close_counter = &closes,
+    });
+    defer child.destroy();
+    const ready = (try nextText(child)).?;
+    defer testing.allocator.free(ready);
+    try testing.expectEqualStrings("ready", ready);
+    try child.finishHandoff(2000);
+    try testing.expect(child.stdout_done.isSet() and child.stderr_done.isSet());
+    try testing.expect(child.child.stdin == null and child.child.stdout == null and child.child.stderr == null);
+    try testing.expect(child.tee == null);
+    try testing.expectEqual(@as(u32, 1), closes.load(.monotonic));
+    try testing.expect(pidExists(child.child.id.?));
+    _ = try child.terminate(0);
+    try testing.expectEqual(@as(u32, 1), closes.load(.monotonic));
+}
+
+test "process: incomplete handoff keeps the process available for bounded cleanup" {
+    const io = testing.io;
+    var env = try testEnv(testing.allocator);
+    defer env.deinit();
+    const child = try shell(testing.allocator, io, &env, "printf 'ready\\n'; exec 2>/dev/null; printf 'extra\\n'; sleep 30");
+    defer child.destroy();
+    const ready = (try nextText(child)).?;
+    defer testing.allocator.free(ready);
+    try testing.expectError(error.HandoffTransportOpen, child.finishHandoff(30));
+    try testing.expect(child.child.id != null);
+    try testing.expect(pidExists(child.child.id.?));
+    _ = try child.terminate(0);
+    try testing.expect(!groupExists(child.pgid));
+}
+
+test "process: handoff rejects an exited leader without consuming its wait ownership" {
+    const io = testing.io;
+    var env = try testEnv(testing.allocator);
+    defer env.deinit();
+    const child = try shell(testing.allocator, io, &env, "printf 'ready\\n'; exit 0");
+    defer child.destroy();
+    const ready = (try nextText(child)).?;
+    defer testing.allocator.free(ready);
+    try child.stdout_done.wait(io);
+    try child.stderr_done.wait(io);
+    const started = Io.Clock.Timestamp.now(io, .awake);
+    while (true) {
+        child.requireLiveLeader(child.child.id.?) catch |err| {
+            if (err == error.HelperExited) break;
+            return err;
+        };
+        if (started.durationTo(Io.Clock.Timestamp.now(io, .awake)).raw.toMilliseconds() >= 2000) return error.TestUnexpectedResult;
+        try io.sleep(.fromMilliseconds(1), .awake);
+    }
+    try testing.expectError(error.HelperExited, child.finishHandoff(2000));
+    try testing.expect(child.child.id != null);
+    _ = try child.terminate(0);
+}
+
 test "process: stdout lines arrive in order, the exit status is captured" {
     const io = testing.io;
     var env = try testEnv(testing.allocator);
@@ -429,6 +774,20 @@ test "process: stdout lines arrive in order, the exit status is captured" {
     try testing.expect((try nextText(process)) == null);
     const term = try process.terminate(500);
     try testing.expectEqual(@as(u8, 3), term.exited);
+}
+
+test "process: retry after unconfirmed group cleanup does not wait the leader again" {
+    const io = testing.io;
+    var env = try testEnv(testing.allocator);
+    defer env.deinit();
+    const process = try shell(testing.allocator, io, &env, "exit 7");
+    defer process.destroy();
+    try testing.expect((try nextText(process)) == null);
+    process.inject_group_confirmation_failure = true;
+    try testing.expectError(error.GroupSurvivedKill, process.terminate(500));
+    try testing.expect(process.child.id == null);
+    try testing.expectEqual(@as(u8, 7), (try process.terminate(500)).exited);
+    try testing.expect(!groupExists(process.pgid));
 }
 
 test "process: stderr keeps only its tail" {
@@ -488,6 +847,68 @@ test "process: a child that ignores SIGTERM is killed after the grace" {
     defer testing.allocator.free(ready);
     const term = try process.terminate(150);
     try testing.expectEqual(std.posix.SIG.KILL, term.signal);
+    try testing.expect(!groupExists(process.pgid));
+}
+
+test "process: closed readers do not shorten the TERM grace for a surviving descendant" {
+    const io = testing.io;
+    var env = try testEnv(testing.allocator);
+    defer env.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var base: [Io.Dir.max_path_bytes]u8 = undefined;
+    const base_len = try tmp.dir.realPath(io, &base);
+    const ready_path = try std.fmt.allocPrint(testing.allocator, "{s}/term-ready", .{base[0..base_len]});
+    defer testing.allocator.free(ready_path);
+    const script = try std.fmt.allocPrint(testing.allocator, "(trap '' TERM; : > '{s}'; exec sleep 30) >/dev/null 2>&1 & while [ ! -f '{s}' ]; do sleep 0.01; done; exit 0", .{ ready_path, ready_path });
+    defer testing.allocator.free(script);
+    const process = try shell(testing.allocator, io, &env, script);
+    defer process.destroy();
+    try testing.expect((try nextText(process)) == null);
+    const grace_ms: i64 = 300;
+    const started = Io.Clock.Timestamp.now(io, .awake);
+    _ = try process.terminate(grace_ms);
+    const elapsed = started.durationTo(Io.Clock.Timestamp.now(io, .awake)).raw.nanoseconds;
+    try testing.expect(elapsed >= grace_ms * std.time.ns_per_ms);
+    try testing.expect(!groupExists(process.pgid));
+}
+
+test "process: Linux pidfd cleanup finishes an empty group without waiting out grace" {
+    const io = testing.io;
+    var env = try testEnv(testing.allocator);
+    defer env.deinit();
+    const process = try shell(testing.allocator, io, &env, "exit 0");
+    defer process.destroy();
+    try testing.expect((try nextText(process)) == null);
+
+    var supports_group_pidfd = false;
+    if (builtin.os.tag == .linux) {
+        const linux = std.os.linux;
+        const raw_fd = linux.pidfd_open(process.pgid, 0);
+        switch (linux.errno(raw_fd)) {
+            .SUCCESS => {
+                const pidfd: linux.fd_t = @intCast(raw_fd);
+                defer _ = linux.close(pidfd);
+                supports_group_pidfd = switch (pidfdGroupSignal(pidfd, @fromBackingInt(@intCast(0)))) {
+                    .alive, .gone => true,
+                    .unsupported => false,
+                    .failed => return error.PidfdGroupSignalFailed,
+                };
+            },
+            .NOSYS, .INVAL => {},
+            else => return error.PidfdOpenFailed,
+        }
+    }
+
+    const grace_ms: i64 = 700;
+    const started = Io.Clock.Timestamp.now(io, .awake);
+    _ = try process.terminate(grace_ms);
+    const elapsed = started.durationTo(Io.Clock.Timestamp.now(io, .awake)).raw.nanoseconds;
+    if (builtin.os.tag == .linux and !supports_group_pidfd) {
+        try testing.expect(elapsed >= grace_ms * std.time.ns_per_ms);
+    } else {
+        try testing.expect(elapsed < grace_ms * std.time.ns_per_ms);
+    }
     try testing.expect(!groupExists(process.pgid));
 }
 

@@ -1,4 +1,6 @@
 import type { Database } from "bun:sqlite";
+import { hasReservedNote } from "../memory/api";
+import { prepareChannelCopy } from "./channel-copy";
 import {
   type Cell,
   type NoteBodies,
@@ -38,7 +40,7 @@ interface Stamp {
   origin_instance: string | null;
 }
 
-function localStamp(db: Database, spec: TableSpec, id: string): Stamp | null {
+export function localStamp(db: Database, spec: TableSpec, id: string): Stamp | null {
   const row = db
     .query<Stamp, string[]>(`SELECT hlc, origin_instance FROM ${spec.name} WHERE ${pkWhere(spec)}`)
     .get(...pkValues(id));
@@ -50,10 +52,32 @@ function localStamp(db: Database, spec: TableSpec, id: string): Stamp | null {
     .get(spec.name, id);
 }
 
-function wins(change: Change, local: Stamp | null): boolean {
+export function wins(change: Change, local: Stamp | null): boolean {
   if (!local || local.hlc === null) return true;
   if (change.hlc !== local.hlc) return change.hlc > local.hlc;
   return change.origin_instance < (local.origin_instance ?? "");
+}
+
+function storedNoteDisk(db: Database, id: string): string | null {
+  return (
+    db.query<{ disk: string }, [string]>("SELECT disk FROM notes WHERE id = ?").get(id)?.disk ??
+    null
+  );
+}
+
+export function hasReservedNoteChange(db: Database, changes: readonly Change[]): boolean {
+  const includesOrgDeletion = changes.some((c) => c.table_name === "orgs" && c.op === "del");
+  return changes.some((change) => {
+    if (change.table_name !== "notes") return false;
+    const spec = specOf(change.table_name);
+    if (!spec || !rowIdFits(spec, change.row_id)) return false;
+    if (!includesOrgDeletion && !wins(change, localStamp(db, spec, change.row_id))) return false;
+    if (change.op === "del") {
+      return hasReservedNote(db, storedNoteDisk(db, change.row_id), change.row_id);
+    }
+    const row = parseData(spec, change);
+    return typeof row?.disk === "string" && hasReservedNote(db, row.disk, change.row_id);
+  });
 }
 
 // The home instance owns its orgs and projects: a peer's copy of them cannot overwrite the original.
@@ -104,7 +128,7 @@ function parentsPresent(db: Database, spec: TableSpec, row: Row): boolean {
 // Without it a write peer could hang a task under a row it can delete elsewhere (its copy
 // project) and the cascade would take the home's comments and subtasks. It is checked here, not
 // when the page is permitted, because the parent may be an earlier row of the same page.
-function parentStaysPut(db: Database, spec: TableSpec, row: Row): boolean {
+export function parentStaysPut(db: Database, spec: TableSpec, row: Row): boolean {
   if (spec.name === "tasks" && row.parent_id != null) {
     const parent = db
       .query<{ project_id: string }, [Cell]>("SELECT project_id FROM tasks WHERE id = ?")
@@ -172,11 +196,14 @@ function upsert(db: Database, spec: TableSpec, row: Row, change: Change): void {
   const cols = Object.keys({ ...stamped, ...spec.fill?.(data) });
   const values = { ...stamped, ...spec.fill?.(data) };
   const update = Object.keys(stamped).filter((c) => !spec.pk.includes(c));
+  const restore =
+    spec.name === "channels" ? prepareChannelCopy(db, row, change.origin_instance) : undefined;
   db.run(
     `INSERT INTO ${spec.name} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})
      ON CONFLICT (${spec.pk.join(", ")}) DO UPDATE SET ${update.map((c) => `${c} = excluded.${c}`).join(", ")}`,
     cols.map((c) => values[c] as Cell),
   );
+  restore?.();
   db.run("DELETE FROM fed_tombstones WHERE table_name = ? AND row_id = ?", [
     spec.name,
     change.row_id,
@@ -194,6 +221,12 @@ function put(
   if (!wins(change, localStamp(db, spec, change.row_id))) return "stale";
   if (!parentsPresent(db, spec, row) || !parentStaysPut(db, spec, row)) return "rejected";
   if (!staysInPlace(db, spec, row)) return "rejected";
+  if (
+    spec.name === "notes" &&
+    typeof row.disk === "string" &&
+    hasReservedNote(db, row.disk, change.row_id)
+  )
+    return "rejected";
   upsert(db, spec, freeOfLocalClash(db, spec, row), change);
   // comments and messages have a `body` column of their own; only a note's body is a file.
   const fileBody = spec.name === "notes" && typeof row.body === "string" ? row.body : null;
@@ -209,11 +242,10 @@ function del(
 ): ApplyResult {
   if (ownedHere(db, spec, change.row_id)) return "rejected";
   if (!wins(change, localStamp(db, spec, change.row_id))) return "stale";
-  if (spec.name === "notes" && bodies) {
-    const note = db
-      .query<{ disk: string }, [string]>("SELECT disk FROM notes WHERE id = ?")
-      .get(change.row_id);
-    if (note) bodies.remove(note.disk);
+  if (spec.name === "notes") {
+    const disk = storedNoteDisk(db, change.row_id);
+    if (hasReservedNote(db, disk, change.row_id)) return "rejected";
+    if (disk !== null && bodies) bodies.remove(disk);
   }
   db.run(`DELETE FROM ${spec.name} WHERE ${pkWhere(spec)}`, pkValues(change.row_id));
   db.run(
@@ -253,11 +285,13 @@ export function applyBatch(
   db: Database,
   changes: readonly Change[],
   bodies?: NoteBodies,
+  apply: typeof applyChange = applyChange,
 ): BatchResult {
   const index = (c: Change): number => TABLES.findIndex((t) => t.name === c.table_name);
   const result: BatchResult = { applied: 0, stale: 0, rejected: 0 };
   for (const change of [...changes].sort((a, b) => index(a) - index(b))) {
-    result[applyChange(db, change, bodies)] += 1;
+    const outcome = apply(db, change, bodies);
+    result[outcome] += 1;
   }
   return result;
 }

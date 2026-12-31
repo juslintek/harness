@@ -39,8 +39,9 @@ export function openSeedDb(path: string): Database {
   return new Database(path, { create: true, strict: true });
 }
 
-export function applyMigrations(db: Database): void {
+export function applyMigrations(db: Database, through: number = Infinity): void {
   for (const { version, file } of migrationFiles()) {
+    if (version > through) break;
     db.transaction(() => {
       db.run(readFileSync(join(MIGRATIONS_DIR, file), "utf8"));
       db.run(`PRAGMA user_version = ${version}`);

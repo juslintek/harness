@@ -26,7 +26,7 @@ public enum TargetPlatform: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .macos: "macOS Service (launchd)"
         case .linux: "Linux Service (systemd)"
-        case .windows: "Windows Service (PowerShell)"
+        case .windows: "Windows (WSL2)"
         case .android: "Android APK (Control-Plane Hub)"
         case .ios: "iOS App (Remote Setup + Foreground Hub)"
         }
@@ -37,18 +37,18 @@ public enum TargetPlatform: String, CaseIterable, Identifiable, Sendable {
         case .macos, .linux:
             "curl -fsSL https://github.com/juslintek/harness/releases/latest/download/install.sh | sh"
         case .windows:
-            "irm https://github.com/juslintek/harness/releases/latest/download/install.ps1 | iex"
+            "curl -fsSL https://github.com/juslintek/harness/releases/latest/download/install.sh | sh"
         case .android:
             "Download harness-android-debug.apk from https://github.com/juslintek/harness/releases/latest"
         case .ios:
-            "Install Harness iOS app from https://github.com/juslintek/harness/releases/latest"
+            "On a Mac, run xcodegen generate in the ios directory. Open Harness.xcodeproj in Xcode, select your signing team and run on your device. The release IPA is unsigned."
         }
     }
 
     public var serviceCommand: String {
         switch self {
         case .macos, .linux: "harness service install --port 4100"
-        case .windows: "harness.exe service install --port 4100"
+        case .windows: "~/.local/bin/harness service install --port 4100"
         case .android: "Open Harness app -> Host server on this Android device"
         case .ios: "Open Harness app -> Onboarding Wizard -> Start Local Hub or Set Up Remote Host"
         }
@@ -58,7 +58,7 @@ public enum TargetPlatform: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .macos: "Full control plane + sandbox-exec agent workers as a LaunchAgent."
         case .linux: "Full control plane + bubblewrap agent workers as a systemd user service."
-        case .windows: "Control plane + Web UI natively as a Windows background task/service."
+        case .windows: "Run both commands inside a WSL2 Linux distribution with systemd enabled."
         case .android: "Control-plane hub in an Android Foreground Service (LAN / Tailscale)."
         case .ios: "Remote host setup wizard + optional foreground-only local hub."
         }
@@ -140,19 +140,42 @@ public enum ServiceInstaller {
     }
 
     public static func installLaunchdService(spec: ServiceInstallSpec) throws {
+        try installLaunchdService(spec: spec, launchctl: runLaunchctl)
+    }
+
+    static func installLaunchdService(spec: ServiceInstallSpec, launchctl: ([String]) throws -> Void) throws {
         let fm = FileManager.default
-        try fm.createDirectory(at: spec.plistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let binary = spec.commandArguments.first, binary.hasPrefix("/"),
+              fm.isExecutableFile(atPath: binary),
+              try URL(fileURLWithPath: binary).resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw NSError(domain: "ServiceInstaller", code: 3, userInfo: [NSLocalizedDescriptionKey: "Harness needs an executable server binary to install the service."])
+        }
+        let directory = spec.plistURL.deletingLastPathComponent()
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         try fm.createDirectory(at: spec.logDirURL, withIntermediateDirectories: true)
-        try spec.plistContent.write(to: spec.plistURL, atomically: true, encoding: .utf8)
+        let staged = directory.appendingPathComponent(".harness-\(UUID().uuidString)")
+        let contents = Data(spec.plistContent.utf8)
+        try contents.write(to: staged, options: .withoutOverwriting)
+        defer { try? fm.removeItem(at: staged) }
+        try fm.linkItem(at: staged, to: spec.plistURL)
+        do {
+            try launchctl(["bootstrap", "gui/\(getuid())", spec.plistURL.path])
+        } catch {
+            var original = stat()
+            var installed = stat()
+            if lstat(staged.path, &original) == 0, lstat(spec.plistURL.path, &installed) == 0,
+               original.st_dev == installed.st_dev, original.st_ino == installed.st_ino,
+               (try? Data(contentsOf: staged)) == contents {
+                try fm.removeItem(at: spec.plistURL)
+            }
+            throw error
+        }
+    }
+
+    private static func runLaunchctl(_ arguments: [String]) throws {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        let uid = getuid()
-        proc.arguments = ["bootstrap", "gui/\(uid)", spec.plistURL.path]
-        let bootout = Process()
-        bootout.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        bootout.arguments = ["bootout", "gui/\(uid)/\(label)"]
-        try? bootout.run()
-        bootout.waitUntilExit()
+        proc.arguments = arguments
         try proc.run()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {

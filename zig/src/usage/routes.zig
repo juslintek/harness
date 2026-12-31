@@ -11,6 +11,7 @@ const sqlite = @import("../db/sqlite.zig");
 const app_mod = @import("../app.zig");
 const quota = @import("quota.zig");
 const summary = @import("summary.zig");
+const efficiency = @import("efficiency.zig");
 
 const State = app_mod.State;
 const Call = http_routes.Call;
@@ -56,13 +57,16 @@ fn parseUsageQuery(req: *httpz.Request) error{InvalidQuery}!UsageQuery {
         std.meta.stringToEnum(summary.By, text) orelse return error.InvalidQuery
     else
         .agent;
-    var since: i64 = 0;
-    if (query.get("since")) |text| {
+    return .{ .by = by, .since = try parseSince(query.get("since")) };
+}
+
+fn parseSince(value: ?[]const u8) error{InvalidQuery}!i64 {
+    if (value) |text| {
         const n = parity.coerceNumber(text) orelse return error.InvalidQuery;
         if (n != @floor(n) or n < 0 or n > max_safe_integer) return error.InvalidQuery;
-        since = @intFromFloat(n);
+        return @intFromFloat(n);
     }
-    return .{ .by = by, .since = since };
+    return 0;
 }
 
 const UsageArgs = struct { arena: std.mem.Allocator, query: UsageQuery };
@@ -100,15 +104,30 @@ pub fn getUsage(call: *Call) anyerror!void {
     try headers.sendJson(call.res, out);
 }
 
+const EfficiencyArgs = struct { arena: std.mem.Allocator, since: i64 };
+
+fn efficiencyLocked(args: *const EfficiencyArgs, state: *State) anyerror!efficiency.View {
+    const db: sqlite.Db = .{ .handle = state.db orelse return error.NoDatabase };
+    return efficiency.read(args.arena, db, args.since);
+}
+
+pub fn getEfficiency(call: *Call) anyerror!void {
+    const query = call.req.query() catch return error.InvalidQuery;
+    const args: EfficiencyArgs = .{ .arena = call.res.arena, .since = try parseSince(query.get("since")) };
+    const view = try call.services.app.withLock(&args, efficiencyLocked);
+    try headers.sendJson(call.res, view);
+}
+
 const QuotaArgs = struct { arena: std.mem.Allocator, now_ms: i64 };
 
-fn quotaLocked(args: *const QuotaArgs, state: *State) anyerror![]quota.QuotaView {
+fn quotaLocked(args: *const QuotaArgs, state: *State) anyerror![]QuotaJson {
     const db: sqlite.Db = .{ .handle = state.db orelse return error.NoDatabase };
-    return quota.latestQuota(args.arena, db, args.now_ms);
+    return quotaViews(args.arena, db, args.now_ms);
 }
 
 const QuotaJson = struct {
     provider: []const u8,
+    accountId: []const u8,
     window: []const u8,
     usedPercent: ?JsNum,
     resetsAt: ?i64,
@@ -116,26 +135,32 @@ const QuotaJson = struct {
     ts: i64,
 };
 
-/// `GET /api/quota`, which is `probeQuota`: the tailers' snapshots, nothing probed live.
-pub fn getQuota(call: *Call) anyerror!void {
-    const app = call.services.app;
-    const arena = call.res.arena;
-    const views = try app.withLock(&QuotaArgs{ .arena = arena, .now_ms = ids.nowMs(app.io) }, quotaLocked);
+fn quotaViews(arena: std.mem.Allocator, db: sqlite.Db, now_ms: i64) ![]QuotaJson {
+    const views = try quota.latestQuota(arena, db, now_ms);
     const out = try arena.alloc(QuotaJson, views.len);
     for (views, out) |v, *o| o.* = .{
         .provider = v.provider,
+        .accountId = v.account_id,
         .window = v.window,
         .usedPercent = optNum(v.used_percent),
         .resetsAt = v.resets_at,
         .source = v.source,
         .ts = v.ts,
     };
-    try headers.sendJson(call.res, out);
+    return out;
+}
+
+/// `GET /api/quota`, which is `probeQuota`: the tailers' snapshots, nothing probed live.
+pub fn getQuota(call: *Call) anyerror!void {
+    const app = call.services.app;
+    const views = try app.withLock(&QuotaArgs{ .arena = call.res.arena, .now_ms = ids.nowMs(app.io) }, quotaLocked);
+    try headers.sendJson(call.res, views);
 }
 
 /// `quotaBodySchema` of shared/router.ts: a strict object, so an unknown key is refused.
 const QuotaBody = struct {
     provider: []const u8,
+    account_id: ?[]const u8,
     window: []const u8,
     used_percent: f64,
     resets_at: ?i64,
@@ -149,13 +174,13 @@ fn asNumber(v: std.json.Value) ?f64 {
     };
 }
 
-fn nameField(v: ?std.json.Value) ?[]const u8 {
+fn nameField(v: ?std.json.Value, max_length: usize) ?[]const u8 {
     const text = switch (v orelse return null) {
         .string => |s| s,
         else => return null,
     };
     const len = parity.codePoints(text) catch return null;
-    return if (len >= 1 and len <= 40) text else null;
+    return if (len >= 1 and len <= max_length) text else null;
 }
 
 fn parseQuotaBody(arena: std.mem.Allocator, req: *httpz.Request) error{InvalidBody}!QuotaBody {
@@ -169,7 +194,8 @@ fn parseQuotaBody(arena: std.mem.Allocator, req: *httpz.Request) error{InvalidBo
     while (it.next()) |entry| {
         const key = entry.key_ptr.*;
         const known = std.mem.eql(u8, key, "provider") or std.mem.eql(u8, key, "window") or
-            std.mem.eql(u8, key, "usedPercent") or std.mem.eql(u8, key, "resetsAt");
+            std.mem.eql(u8, key, "usedPercent") or std.mem.eql(u8, key, "resetsAt") or
+            std.mem.eql(u8, key, "accountId");
         if (!known) return error.InvalidBody;
     }
     const used = asNumber(obj.get("usedPercent") orelse return error.InvalidBody) orelse return error.InvalidBody;
@@ -180,9 +206,21 @@ fn parseQuotaBody(arena: std.mem.Allocator, req: *httpz.Request) error{InvalidBo
         if (n != @floor(n) or n <= 0 or n > max_safe_integer) return error.InvalidBody;
         resets = @intFromFloat(n);
     }
+    const provider = nameField(obj.get("provider"), 40) orelse return error.InvalidBody;
+    const account_id = if (obj.get("accountId")) |account|
+        nameField(account, 100) orelse return error.InvalidBody
+    else
+        null;
+    const prefix = quota.default_account_prefix;
+    if (account_id) |id| {
+        if (std.mem.startsWith(u8, id, prefix) and !std.mem.eql(u8, id[prefix.len..], provider)) {
+            return error.InvalidBody;
+        }
+    }
     return .{
-        .provider = nameField(obj.get("provider")) orelse return error.InvalidBody,
-        .window = nameField(obj.get("window")) orelse return error.InvalidBody,
+        .provider = provider,
+        .account_id = account_id,
+        .window = nameField(obj.get("window"), 40) orelse return error.InvalidBody,
         .used_percent = used,
         .resets_at = resets,
     };
@@ -194,6 +232,7 @@ fn recordLocked(args: *const RecordArgs, state: *State) anyerror!void {
     const db: sqlite.Db = .{ .handle = state.db orelse return error.NoDatabase };
     try quota.insertSnapshot(db, args.io, .{
         .provider = args.body.provider,
+        .account_id = args.body.account_id,
         .window = args.body.window,
         .used_percent = args.body.used_percent,
         .resets_at = args.body.resets_at,
@@ -312,8 +351,8 @@ test "usage: POST then GET /api/quota round-trips a manual snapshot" {
     var read = try h.call(getQuota, .GET, "/api/quota", null);
     defer read.deinit();
     const body = try read.getBody();
-    try testing.expect(std.mem.startsWith(u8, body, "[{\"provider\":\"claude\",\"window\":\"five_hour\",\"usedPercent\":37.5,\"resetsAt\":4102444800000,\"source\":\"manual\",\"ts\":"));
-    try testing.expect(std.mem.find(u8, body, "{\"provider\":\"codex\",\"window\":\"unknown\",\"usedPercent\":null,\"resetsAt\":null,\"source\":\"unknown\",\"ts\":") != null);
+    try testing.expect(std.mem.startsWith(u8, body, "[{\"provider\":\"claude\",\"accountId\":\"default:claude\",\"window\":\"five_hour\",\"usedPercent\":37.5,\"resetsAt\":4102444800000,\"source\":\"manual\",\"ts\":"));
+    try testing.expect(std.mem.find(u8, body, "{\"provider\":\"codex\",\"accountId\":\"default:codex\",\"window\":\"unknown\",\"usedPercent\":null,\"resetsAt\":null,\"source\":\"unknown\",\"ts\":") != null);
     try testing.expect(std.mem.find(u8, body, "\"provider\":\"agy\"") != null);
 }
 
@@ -364,4 +403,19 @@ test "usage: POST /api/quota refuses what quotaBodySchema refuses" {
     var astral = try h.call(postQuota, .POST, "/api/quota", "{\"provider\":\"" ++ emoji40 ++ "\",\"window\":\"w\",\"usedPercent\":1}");
     astral.deinit();
     try testing.expectError(error.InvalidBody, h.call(postQuota, .POST, "/api/quota", "{\"provider\":\"" ++ emoji40 ++ "\u{1F600}\",\"window\":\"w\",\"usedPercent\":1}"));
+}
+
+test "usage: GET /api/usage/efficiency rounds the cache ratio and keeps turns without a run" {
+    const h = try Harness.create();
+    defer h.destroy();
+    try h.fx.run(
+        \\INSERT INTO events (id, ts, kind, gen_ai_usage_input_tokens, cache_read_tokens) VALUES
+        \\  ('1', 42, 'usage', 19993, 7)
+    );
+    var web = try h.call(getEfficiency, .GET, "/api/usage/efficiency?since=42&by=ignored", null);
+    defer web.deinit();
+    try web.expectStatus(200);
+    const metrics = "\"runs\":0,\"turns\":1,\"inputTokens\":19993,\"outputTokens\":0,\"cacheReadTokens\":7,\"cacheWriteTokens\":0," ++
+        "\"reportedCostUsd\":null,\"cacheHitRate\":0.0003,\"avgTokensPerRun\":0,\"avgTurnsPerRun\":0";
+    try web.expectBody("{\"since\":42," ++ metrics ++ ",\"byAgent\":[{\"agent\":\"unknown\"," ++ metrics ++ "}]}");
 }

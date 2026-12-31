@@ -98,7 +98,7 @@ test.describe("memory", () => {
     await text.fill("second text");
     await text.press("Tab");
     await page.getByRole("button", { name: "Save" }).press("Enter");
-    await expect(page.locator(".memory-body")).toHaveText("second text");
+    await expect(page.getByRole("main").getByText("second text", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "Edit" }).click();
     await page.getByLabel("Note text").fill("my draft");
@@ -137,6 +137,34 @@ test.describe("memory", () => {
     await expect(page.getByRole("button", { name: "Edit" })).toBeVisible();
   });
 
+  test("a copied note keeps the draft while the save outcome is pending", async ({
+    page,
+    stack,
+  }) => {
+    await signIn(page, stack, ADA);
+    const id = await makeNote(page, "facts/replica", "previous version");
+    await page.goto(`/#/o/acme/memory/notes/${id}`);
+    await page.getByRole("button", { name: "Edit" }).click();
+    const draft = page.getByLabel("Note text");
+    await draft.fill("draft sent to the project home");
+    let response = { status: 503, json: { error: "replica_pending" } };
+    await page.route(`**/memory/notes/${id}`, (route) =>
+      route.request().method() === "PUT" ? route.fulfill(response) : route.fallback(),
+    );
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("alert")).toContainText(
+      "Saved at the project home. This copy still shows the previous version.",
+    );
+    await expect(draft).toHaveValue("draft sent to the project home");
+
+    response = { status: 400, json: { error: "write_unconfirmed" } };
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("alert")).toContainText(
+      "The project home did not confirm the save. Your draft is still here.",
+    );
+    await expect(draft).toHaveValue("draft sent to the project home");
+  });
+
   test("writes list shows a diff and Revert puts the text back", async ({ page, stack }) => {
     await signIn(page, stack, ADA);
     const id = await makeNote(page, "facts/hist", "one");
@@ -152,6 +180,8 @@ test.describe("memory", () => {
     await expect(page.locator(".memory-diff")).toContainText("- one");
     await expect(page.locator(".memory-diff")).toContainText("+ two");
     await page.getByRole("button", { name: "Revert" }).first().click();
+    await makeNote(page, "facts/refresh", "new note");
+    await expect(page.getByText("facts/refresh.md", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Confirm revert" }).click();
     await page.goto(`/#/o/acme/memory/notes/${id}`);
     await expect(page.locator(".memory-body")).toHaveText("one");

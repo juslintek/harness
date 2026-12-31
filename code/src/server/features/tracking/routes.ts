@@ -28,7 +28,16 @@ export function trackingRoutes(db: Database): Hono<AuthEnv> {
     const view: DashboardView = {
       members: memberReport(db, org.id, since),
       budgets: budgetViews(db, org.id),
-      quota: await probeQuota(db),
+      quota: (await probeQuota(db)).map(
+        ({ provider, window, usedPercent, resetsAt, source, ts }) => ({
+          provider,
+          window,
+          usedPercent,
+          resetsAt,
+          source,
+          ts,
+        }),
+      ),
       tasks: dashboardTasks(db, org.id, since),
     };
     return c.json(view);

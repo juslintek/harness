@@ -67,7 +67,7 @@ const Collector = struct {
         c.run_bodies.append(c.gpa, copy) catch c.gpa.free(copy);
     }
 
-    fn decide(ctx: ?*anyopaque, _: []const u8, _: types.Ask) anyerror!types.Verdict {
+    fn decide(ctx: ?*anyopaque, _: manager.Decision, _: types.Ask) anyerror!types.Verdict {
         const c = from(ctx);
         c.mutex.lockUncancelable(c.io);
         defer c.mutex.unlock(c.io);

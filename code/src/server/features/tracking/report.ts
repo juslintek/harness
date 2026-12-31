@@ -70,29 +70,39 @@ function usageOf(
   return total;
 }
 
-function estimatedMinutes(db: Database, memberId: string, sinceMs: number): [number, number] {
-  const rows = db
-    .query<{ kind: string; minutes: number }, [string, number]>(
-      `SELECT e.kind, e.minutes FROM task_estimates e JOIN tasks t ON t.id = e.task_id
-       WHERE t.status = 'done' AND t.assignee_id = ? AND t.updated_at >= ?
-         AND e.rowid = (SELECT x.rowid FROM task_estimates x WHERE x.task_id = e.task_id AND x.kind = e.kind
-                        ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1)`,
-    )
-    .all(memberId, sinceMs);
-  const sum = (kind: string): number =>
-    rows.filter((r) => r.kind === kind).reduce((a, r) => a + r.minutes, 0);
-  return [sum("planner"), sum("reviewer")];
+const latestMinutes = (kind: "planner" | "reviewer"): string =>
+  `(SELECT e.minutes FROM task_estimates e WHERE e.task_id = t.id AND e.kind = '${kind}'
+    ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1)`;
+
+function finishedTasksOf(db: Database, memberId: string, sinceMs: number, orgId: string) {
+  return (
+    db
+      .query<
+        { tasksDone: number; plannerMinutes: number; reviewerMinutes: number },
+        [string, number, string]
+      >(
+        `SELECT count(*) AS tasksDone,
+              COALESCE(sum(${latestMinutes("planner")}), 0) AS plannerMinutes,
+              COALESCE(sum(${latestMinutes("reviewer")}), 0) AS reviewerMinutes
+       FROM tasks t JOIN projects p ON p.id = t.project_id
+       WHERE t.assignee_id = ?1 AND t.updated_at >= ?2 AND t.status = 'done'
+         AND (p.org_id = ?3 OR EXISTS (
+           SELECT 1 FROM grants g WHERE g.project_id = p.id AND g.org_id = ?3
+         ))`,
+      )
+      .get(memberId, sinceMs, orgId) ?? { tasksDone: 0, plannerMinutes: 0, reviewerMinutes: 0 }
+  );
 }
 
-function counts(db: Database, memberId: string, sinceMs: number): Record<string, number> {
-  const row = db
-    .query<{ runs: number; completed: number; done: number }, [string, number, string, number]>(
-      `SELECT (SELECT count(*) FROM runs WHERE member_id = ?1 AND started_at >= ?2) AS runs,
-              (SELECT count(*) FROM runs WHERE member_id = ?1 AND started_at >= ?2 AND state = 'completed') AS completed,
-              (SELECT count(*) FROM tasks WHERE assignee_id = ?3 AND status = 'done' AND updated_at >= ?4) AS done`,
-    )
-    .get(memberId, sinceMs, memberId, sinceMs);
-  return { runs: row?.runs ?? 0, completed: row?.completed ?? 0, done: row?.done ?? 0 };
+function runCounts(db: Database, memberId: string, sinceMs: number) {
+  return (
+    db
+      .query<{ runs: number; completed: number }, [string, number]>(
+        `SELECT count(*) AS runs, count(*) FILTER (WHERE state = 'completed') AS completed
+       FROM runs WHERE member_id = ? AND started_at >= ?`,
+      )
+      .get(memberId, sinceMs) ?? { runs: 0, completed: 0 }
+  );
 }
 
 function toolsOf(db: Database, memberId: string, sinceMs: number): MemberReport["tools"] {
@@ -128,20 +138,15 @@ export function memberReport(db: Database, orgId: string, sinceMs: number): Memb
     const mine = times.filter((t) => t.memberId === m.id);
     const sum = (key: "wallMs" | "activeMs" | "waitingMs"): number =>
       mine.reduce((a, t) => a + t[key], 0);
-    const c = counts(db, m.id, sinceMs);
-    const [plannerMinutes, reviewerMinutes] = estimatedMinutes(db, m.id, sinceMs);
     return {
       memberId: m.id,
       handle: m.handle,
-      runs: c.runs ?? 0,
-      completed: c.completed ?? 0,
+      ...runCounts(db, m.id, sinceMs),
       ...usageOf(db, m.id, sinceMs),
       wallMs: sum("wallMs"),
       activeMs: sum("activeMs"),
       waitingMs: sum("waitingMs"),
-      plannerMinutes,
-      reviewerMinutes,
-      tasksDone: c.done ?? 0,
+      ...finishedTasksOf(db, m.id, sinceMs, orgId),
       tools: toolsOf(db, m.id, sinceMs),
       stack: stackOf(db, m.id, sinceMs),
     };

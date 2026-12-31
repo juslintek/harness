@@ -49,12 +49,18 @@ export function getQuestion(
   return r ? { ...question(r), requestId: r.request_id as string } : null;
 }
 
-export function baseQuestionIdByBody(db: Database, requestId: string, body: string): string | null {
+export function baseQuestionIdByBody(
+  db: Database,
+  requestId: string,
+  candidateId: string,
+  body: string,
+): string | null {
   const r = db
-    .query<{ id: string }, [string, string]>(
-      "SELECT id FROM interview_questions WHERE request_id = ? AND kind = 'base' AND body = ?",
-    )
-    .get(requestId, body);
+    .query<{ id: string }, [string, string, string]>(`
+      SELECT id FROM interview_questions WHERE request_id = ? AND kind = 'base' AND body = ?
+        AND (candidate_id IS NULL OR candidate_id = ?) ORDER BY rowid LIMIT 1
+    `)
+    .get(requestId, body, candidateId);
   return r?.id ?? null;
 }
 

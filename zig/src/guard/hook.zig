@@ -252,7 +252,14 @@ pub fn sendReport(a: Allocator, io: std.Io, env: *const std.process.Environ.Map,
     const url = env.get("HARNESS_HOOK_URL") orelse return;
     if (url.len == 0) return;
     const body = reportBody(a, env.get("HARNESS_RUN_ID"), r) catch return;
-    hook_http.run(io, url, env.get("HARNESS_RUN_TOKEN") orelse "", body);
+    const token = env.get("HARNESS_RUN_TOKEN") orelse "";
+    if (env.get("HARNESS_HOOK_SRT_PROXY_MODE")) |mode| {
+        if (std.mem.eql(u8, mode, "1")) {
+            hook_http.runViaProxy(io, url, env.get("HTTP_PROXY") orelse env.get("http_proxy") orelse "", token, body);
+        }
+        return;
+    }
+    hook_http.run(io, url, token, body);
 }
 
 test {

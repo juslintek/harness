@@ -35,6 +35,8 @@ const SAFE_OPTIONS = [
   "StrictHostKeyChecking=yes",
   "-o",
   "ConnectTimeout=10",
+  "-o",
+  "HostName=10.0.0.5",
 ];
 
 test("run builds one ssh argv with strict options and a quoted remote command", async () => {
@@ -84,6 +86,7 @@ test("hostile host, user, port and path values are refused before anything runs"
     expect(() => sshTransport({ ...target, name }, exec)).toThrow();
   }
   expect(() => sshTransport({ ...target, user: "-oFoo" }, exec)).toThrow();
+  expect(() => sshTransport({ ...target, address: "host%h" }, exec)).toThrow();
   expect(() => sshTransport({ ...target, user: "a;b" }, exec)).toThrow();
   expect(() => sshTransport({ ...target, port: 0 }, exec)).toThrow();
   const transport = sshTransport(target, exec);
@@ -92,6 +95,22 @@ test("hostile host, user, port and path values are refused before anything runs"
     await expect(transport.exists(path)).rejects.toThrow();
   }
   expect(calls).toEqual([]);
+});
+
+test("loopback pairing pins a direct address for ssh and scp", async () => {
+  const { calls, exec } = recorder();
+  await sshTransport({ ...target, address: "localhost" }, exec).put(
+    "/invite",
+    new Uint8Array(),
+    0o600,
+  );
+  expect(calls.map((args) => args[0])).toEqual(["ssh", "scp", "ssh"]);
+  for (const args of calls) {
+    expect(args).toContain("HostName=127.0.0.1");
+    expect(args).toContain("ProxyCommand=none");
+    expect(args).toContain("ProxyJump=none");
+    expect(args).toContain("ControlPath=none");
+  }
 });
 
 test("exists maps the exit code and an ipv6 host is bracketed for scp", async () => {

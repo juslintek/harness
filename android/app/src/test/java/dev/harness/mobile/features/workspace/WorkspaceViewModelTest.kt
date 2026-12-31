@@ -1,6 +1,7 @@
 package dev.harness.mobile.features.workspace
 
 import dev.harness.mobile.core.model.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -102,6 +103,48 @@ class WorkspaceViewModelTest {
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals(1.25, viewModel.state.value.totalSpendUsd, 0.001)
+    }
+
+    @Test
+    fun testLoadingFacetsKeepsLatestWorkspaceState() = runTest(testDispatcher) {
+        val notes = listOf(NoteSummary(id = "note", path = "note.md", scope = "org", type = "decision", title = "Note"))
+        val facets = MemoryFacetCounts(scopes = mapOf("org" to 1))
+        val currentFacets = MemoryFacetCounts(types = mapOf("decision" to 1))
+        val pendingFacets = CompletableDeferred<MemoryFacetCounts>()
+        val staleSuccess = CompletableDeferred<MemoryFacetCounts>()
+        val staleFailure = CompletableDeferred<MemoryFacetCounts>()
+        val aliceRequests = ArrayDeque(listOf(pendingFacets, staleSuccess, staleFailure))
+        val repository = object : WorkspaceRepository by FakeWorkspaceRepository(initialNotes = notes) {
+            override suspend fun getFacets(orgSlug: String): MemoryFacetCounts =
+                if (orgSlug == "alice-org" && aliceRequests.isNotEmpty()) {
+                    aliceRequests.removeFirst().await()
+                } else {
+                    currentFacets
+                }
+        }
+        val viewModel = MemoryViewModel(repository)
+
+        viewModel.load("alice-org")
+        runCurrent()
+        assertTrue(pendingFacets.complete(facets))
+        advanceUntilIdle()
+
+        assertEquals(notes, viewModel.state.value.notes)
+        assertEquals(facets, viewModel.state.value.facets)
+
+        viewModel.load("alice-org")
+        runCurrent()
+        viewModel.load("bob-org")
+        viewModel.load("alice-org")
+        runCurrent()
+        viewModel.loadFacets()
+        advanceUntilIdle()
+        assertTrue(staleSuccess.complete(facets))
+        assertTrue(staleFailure.completeExceptionally(IllegalStateException("old refresh")))
+        advanceUntilIdle()
+
+        assertEquals(currentFacets, viewModel.state.value.facets)
+        assertNull(viewModel.state.value.error)
     }
 
     @Test
@@ -347,8 +390,11 @@ class WorkspaceViewModelTest {
         assertEquals(0, viewModel.state.value.devices.size)
         assertEquals("Device revoked successfully", viewModel.state.value.bannerNotice)
 
-        viewModel.registerPush("https://relay.example.com", "push_token_xyz")
+        viewModel.registerPush(
+            "https://relay.example.com", "push_token_xyz", relaySecret = "fixture-signing-key"
+        )
         testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals("fixture-signing-key", fakeRepo.lastPushRegistration?.relaySecret)
         assertEquals(1, viewModel.state.value.targets.size)
         assertEquals("Push notifications registered", viewModel.state.value.bannerNotice)
     }

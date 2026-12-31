@@ -101,7 +101,7 @@ Open `http://localhost:5173`.
 
 On first boot with an empty database, the server prints a one-time enrollment link (valid for 24 hours) to stdout. Open that link in your browser to create the first instance admin account and register a passkey.
 
-> Note: Harness has no built-in SMTP server; email sign-in codes are printed to the server console by default.
+To enable email sign-in, configure **Email (SMTP)** in Integrations. Use TLS or STARTTLS for a remote relay. If SMTP is unconfigured and `NODE_ENV=development` is set explicitly, the server writes sign-in codes to its console.
 
 ### Configuration
 
@@ -114,6 +114,13 @@ On first boot with an empty database, the server prints a one-time enrollment li
 | `HARNESS_UI_DIST` | *(auto / unset)* | Path to built `ui/dist`; packaged releases auto-detect `ui/` beside the binary or under `../share/harness/ui`, falling back to the legacy embedded Preact UI at `/_app` |
 | `HARNESS_SHARE_DIR` | *(auto / unset)* | Override for the packaged assets directory (`ui/`, `adapters/`, `vendor/`) when installed outside `<bin>/../share/harness` |
 | `HARNESS_TRUST_PROXY` | `false` | Set `true` behind a reverse proxy setting `X-Forwarded-For` |
+| `HARNESS_PROGRESSIVE_DISCOVERY` | *(unset)* | Set to `1` for launched Bun backend agents to start with the discovery tools |
+
+### Agent tool and skill discovery
+
+The authenticated Bun run endpoint `/mcp?discovery=progressive` starts with five tools. Use `search_tools` with task keywords, `describe_tool` with the exact selected name, then `call_tool` with that name and a JSON object string in `arguments_json`. Calls use the run token's existing scopes and input validation. The default `/mcp` endpoint lists the full tool catalog.
+
+For `search_skills` and `read_skill`, install skills under `$HARNESS_HOME/skills/<name>/SKILL.md`. Add YAML frontmatter with `name` matching the directory's lowercase hyphenated name, `description`, and optional `keywords`. Search returns names and descriptions. Read loads one selected skill body. Install skills whose contents can be shared with authenticated agent runs.
 
 ## Building & Distribution
 

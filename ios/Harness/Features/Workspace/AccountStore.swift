@@ -90,7 +90,7 @@ public final class AccountStore {
         pushToken: String,
         relaySecret: String? = nil
     ) async throws {
-        guard let apiClient else { return }
+        guard let apiClient else { throw HarnessAPIError.unauthorized }
         let body = MobilePushSubscribeRequest(
             relayUrl: relayUrl,
             platform: "ios",

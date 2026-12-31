@@ -1,5 +1,6 @@
 //! Port of repo.ts: the SQL of the event store and its two FTS5 indexes.
 const std = @import("std");
+const codes = @import("../auth/codes.zig");
 const sqlite = @import("../db/sqlite.zig");
 const types = @import("../runtimes/types.zig");
 const parity = @import("../parity.zig");
@@ -127,20 +128,32 @@ fn trigramQuery(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
     return out.toOwnedSlice(gpa);
 }
 
-fn matchRowidsIn(gpa: Allocator, db: sqlite.Db, comptime table: []const u8, query: []const u8, limit: i64) ![]i64 {
-    const stmt = try db.prepare("SELECT rowid FROM " ++ table ++ " WHERE " ++ table ++ " MATCH ? ORDER BY rank LIMIT ?");
+pub const RowidScope = struct { sql: []const u8, params: []const codes.Param };
+
+fn matchRowidsIn(gpa: Allocator, db: sqlite.Db, comptime table: []const u8, query: []const u8, limit: i64, scope: ?RowidScope) ![]i64 {
+    const stmt = if (scope) |scoped| scoped: {
+        const sql = try std.fmt.allocPrint(gpa, "SELECT " ++ table ++ ".rowid FROM " ++ table ++
+            " JOIN events e ON e.rowid = " ++ table ++ ".rowid WHERE " ++ table ++ " MATCH ? AND " ++ table ++
+            ".rowid IN ({s}) ORDER BY e.ts DESC, e.rowid DESC LIMIT ?", .{scoped.sql});
+        defer gpa.free(sql);
+        const params = try gpa.alloc(codes.Param, scoped.params.len + 2);
+        defer gpa.free(params);
+        params[0] = .{ .text = query };
+        @memcpy(params[1 .. params.len - 1], scoped.params);
+        params[params.len - 1] = .{ .int = limit };
+        break :scoped try codes.prepared(db, sql, params);
+    } else try codes.prepared(db, "SELECT rowid FROM " ++ table ++ " WHERE " ++ table ++ " MATCH ? ORDER BY rank LIMIT ?", &.{
+        .{ .text = query }, .{ .int = limit },
+    });
     defer stmt.finalize();
-    try stmt.bindText(1, query);
-    try stmt.bindInt(2, limit);
     var rowids: std.ArrayList(i64) = .empty;
     errdefer rowids.deinit(gpa);
     while (try stmt.step()) try rowids.append(gpa, stmt.int(0));
     return rowids.toOwnedSlice(gpa);
 }
 
-fn commandContains(gpa: Allocator, db: sqlite.Db, rowid: i64, needle: []const u16) !bool {
-    const stmt = try db.prepare("SELECT command FROM events WHERE rowid = ?");
-    defer stmt.finalize();
+fn commandContains(gpa: Allocator, stmt: sqlite.Stmt, rowid: i64, needle: []const u16) !bool {
+    try stmt.reset();
     try stmt.bindInt(1, rowid);
     if (!try stmt.step()) return false;
     const command = try stmt.text(0) orelse return false;
@@ -149,20 +162,23 @@ fn commandContains(gpa: Allocator, db: sqlite.Db, rowid: i64, needle: []const u1
     return std.mem.find(u16, hay, needle) != null;
 }
 
-fn matchCommands(gpa: Allocator, db: sqlite.Db, q: []const u8, limit: usize) ![]i64 {
+fn matchCommands(gpa: Allocator, db: sqlite.Db, q: []const u8, limit: usize, scope: ?RowidScope) ![]i64 {
     // The trigram tokenizer needs at least 3 characters to match anything.
     const needle = try text_mod.toUtf16Lower(gpa, q);
     defer gpa.free(needle);
     if (text_mod.codepointCount(needle) < 3) return &.{};
     const match = try trigramQuery(gpa, q);
     defer gpa.free(match);
-    const candidates = try matchRowidsIn(gpa, db, "commands_fts", match, @intCast(limit * 5));
+    const candidates = try matchRowidsIn(gpa, db, "commands_fts", match, @intCast(limit * 5), scope);
     defer gpa.free(candidates);
+    if (candidates.len == 0) return &.{};
+    const stmt = try db.prepare("SELECT command FROM events WHERE rowid = ?");
+    defer stmt.finalize();
     var kept: std.ArrayList(i64) = .empty;
     errdefer kept.deinit(gpa);
     for (candidates) |rowid| {
         if (kept.items.len == limit) break;
-        if (try commandContains(gpa, db, rowid, needle)) try kept.append(gpa, rowid);
+        if (try commandContains(gpa, stmt, rowid, needle)) try kept.append(gpa, rowid);
     }
     return kept.toOwnedSlice(gpa);
 }
@@ -170,6 +186,10 @@ fn matchCommands(gpa: Allocator, db: sqlite.Db, q: []const u8, limit: usize) ![]
 /// Rowids matching `q` in event bodies (as words) and in commands (as a substring), bodies first,
 /// at most `limit`. The caller frees the slice.
 pub fn matchRowids(gpa: Allocator, db: sqlite.Db, q: []const u8, limit: usize) ![]i64 {
+    return matchScopedRowids(gpa, db, q, limit, null);
+}
+
+pub fn matchScopedRowids(gpa: Allocator, db: sqlite.Db, q: []const u8, limit: usize, scope: ?RowidScope) ![]i64 {
     var ids_seen: std.ArrayList(i64) = .empty;
     errdefer ids_seen.deinit(gpa);
     var words = text_mod.wordIterator(q);
@@ -180,15 +200,20 @@ pub fn matchRowids(gpa: Allocator, db: sqlite.Db, q: []const u8, limit: usize) !
         try quote(&match, gpa, word);
     }
     if (match.items.len > 0) {
-        const found = try matchRowidsIn(gpa, db, "events_fts", match.items, @intCast(limit));
+        const found = try matchRowidsIn(gpa, db, "events_fts", match.items, @intCast(limit), scope);
         defer gpa.free(found);
         try ids_seen.appendSlice(gpa, found);
     }
-    const in_commands = try matchCommands(gpa, db, parity.jsTrim(q), limit);
+    const in_commands = try matchCommands(gpa, db, parity.jsTrim(q), limit, scope);
     defer gpa.free(in_commands);
-    for (in_commands) |rowid| {
-        if (std.mem.findScalar(i64, ids_seen.items, rowid) == null) try ids_seen.append(gpa, rowid);
+    if (in_commands.len > 0) {
+        var seen: std.AutoHashMapUnmanaged(i64, void) = .empty;
+        defer seen.deinit(gpa);
+        for (ids_seen.items) |rowid| try seen.put(gpa, rowid, {});
+        for (in_commands) |rowid| {
+            if (!(try seen.getOrPut(gpa, rowid)).found_existing) try ids_seen.append(gpa, rowid);
+        }
     }
-    if (ids_seen.items.len > limit) ids_seen.shrinkRetainingCapacity(limit);
+    if (scope == null and ids_seen.items.len > limit) ids_seen.shrinkRetainingCapacity(limit);
     return ids_seen.toOwnedSlice(gpa);
 }

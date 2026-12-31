@@ -92,7 +92,7 @@ pub fn cookieValue(arena: std.mem.Allocator, header: []const u8, name: []const u
 
 /// All values of a request header joined with ", ", which is what `Headers.get` returns in TS when
 /// a client sent the header more than once. Names in httpz are lowercase.
-fn joinedHeader(arena: std.mem.Allocator, req: *const httpz.Request, name: []const u8) std.mem.Allocator.Error!?[]const u8 {
+pub fn joinedHeader(arena: std.mem.Allocator, req: *const httpz.Request, name: []const u8) std.mem.Allocator.Error!?[]const u8 {
     var joined: std.ArrayList(u8) = .empty;
     var found = false;
     for (req.headers.keys[0..req.headers.len], req.headers.values[0..req.headers.len]) |key, value| {
@@ -108,6 +108,16 @@ fn sessionToken(arena: std.mem.Allocator, req: *const httpz.Request) std.mem.All
     const header = try joinedHeader(arena, req, "cookie") orelse return null;
     const token = try cookieValue(arena, header, cookie_name) orelse return null;
     return if (token.len == 0) null else token;
+}
+
+const RequestCredential = struct { token: []const u8, mobile: bool };
+
+fn requestCredential(arena: std.mem.Allocator, req: *const httpz.Request) std.mem.Allocator.Error!?RequestCredential {
+    if (try joinedHeader(arena, req, "authorization")) |authorization| {
+        if (!std.mem.startsWith(u8, authorization, "Bearer hmob_")) return null;
+        return .{ .token = authorization["Bearer ".len..], .mobile = true };
+    }
+    return .{ .token = try sessionToken(arena, req) orelse return null, .mobile = false };
 }
 
 /// A token that survives `encodeURIComponent` unchanged, which every token we mint does.
@@ -134,10 +144,8 @@ pub const cleared_cookie = cookie_name ++ "=; Max-Age=0; Path=/";
 
 // ---- session middleware ----
 
-/// `sessionMiddleware`. Only the session cookie opens a session; an Authorization header is never
-/// looked at. A lookup that slid the stored expiry also re-sets the cookie on `/api/*`, whose
-/// Max-Age would otherwise run out thirty days after login (the `/ws` mount has no origin and
-/// skips that).
+/// `sessionMiddleware`. Browser sessions use the cookie; mobile sessions use their bearer token.
+/// When the stored expiry slides, only a browser session re-sets a cookie.
 pub const SessionAuth = struct {
     app: *App,
     /// HARNESS_ORIGIN starts with https:. Without HARNESS_ORIGIN the origin is http://localhost.
@@ -154,21 +162,32 @@ pub const SessionAuth = struct {
     }
 
     /// The session behind the request's cookie, for callers that cannot set a cookie on a response
-    /// (the `/ws` upgrade, which runs after the chain has already refreshed it).
+    /// (the `/ws` upgrade, which runs after the chain has already refreshed it). Mobile clients
+    /// use their bearer token here too.
     pub fn sessionOf(self: *SessionAuth, arena: std.mem.Allocator, req: *const httpz.Request) anyerror!?sessions.Session {
-        const token = try sessionToken(arena, req) orelse return null;
-        return sessions.lookup(self.app, arena, token, self.clock(self.app.io));
+        const credential = try requestCredential(arena, req) orelse return null;
+        const now = self.clock(self.app.io);
+        return if (credential.mobile)
+            sessions.lookupMobile(self.app, arena, credential.token, now)
+        else
+            sessions.lookup(self.app, arena, credential.token, now);
     }
 
-    fn authenticate(ctx: *anyopaque, req: *httpz.Request, res: *httpz.Response) anyerror!?policy.Actor {
+    fn authenticate(ctx: *anyopaque, req: *httpz.Request, res: *httpz.Response, origin: ?[]const u8) anyerror!?policy.Actor {
         const self: *SessionAuth = @ptrCast(@alignCast(ctx));
         const arena = res.arena;
-        const token = try sessionToken(arena, req) orelse return null;
-        const session = try sessions.lookup(self.app, arena, token, self.clock(self.app.io)) orelse return null;
-        if (session.slid and policy.isApiPath(req.url.path)) {
+        const credential = try requestCredential(arena, req) orelse return null;
+        const session = if (credential.mobile)
+            try sessions.lookupMobile(self.app, arena, credential.token, self.clock(self.app.io)) orelse return null
+        else
+            try sessions.lookup(self.app, arena, credential.token, self.clock(self.app.io)) orelse return null;
+        if (!credential.mobile and session.slid and
+            (policy.isApiPath(req.url.path) or policy.isOauthSessionPath(req.url.path)))
+        {
             // The token matched a stored hash, so it is one of ours and plain; the check only
             // guards the header against a future change of the token alphabet.
-            if (sessionCookie(arena, token, self.secure_cookie)) |value| res.header("set-cookie", value) else |err| switch (err) {
+            const secure = if (origin) |selected| std.mem.startsWith(u8, selected, "https:") else self.secure_cookie;
+            if (sessionCookie(arena, credential.token, secure)) |value| res.header("set-cookie", value) else |err| switch (err) {
                 error.UnsafeToken => {},
                 error.OutOfMemory => return error.OutOfMemory,
             }
@@ -263,14 +282,14 @@ pub const RateLimiter = struct {
         self.hits.deinit(self.gpa);
     }
 
-    const HitArgs = struct { limiter: *RateLimiter, key: []const u8, now: i64 };
+    const HitArgs = struct { limiter: *RateLimiter, key: []const u8, now: i64, limit: u32 };
 
     fn hitLocked(args: *const HitArgs, _: *State) std.mem.Allocator.Error!Decision {
         const self = args.limiter;
         if (self.hits.count() > self.max_tracked) self.sweep(args.now);
         const entry = try self.entryFor(args.key, args.now);
         entry.count +|= 1;
-        if (entry.count > self.limit) return .{ .limited = @divTrunc((entry.reset_at -| args.now) +| 999, 1000) };
+        if (entry.count > args.limit) return .{ .limited = @divTrunc((entry.reset_at -| args.now) +| 999, 1000) };
         return .allow;
     }
 
@@ -310,42 +329,89 @@ pub const RateLimiter = struct {
 
     /// Counts one request of `key` at `now` and says whether it may go on.
     pub fn hit(self: *RateLimiter, key: []const u8, now: i64) std.mem.Allocator.Error!Decision {
-        return self.app.withLock(&HitArgs{ .limiter = self, .key = key, .now = now }, hitLocked);
+        return self.app.withLock(&HitArgs{ .limiter = self, .key = key, .now = now, .limit = self.limit }, hitLocked);
     }
 
     pub fn throttle(self: *RateLimiter) policy.Throttle {
-        return .{ .ctx = self, .check = check };
+        return .{ .ctx = self, .check = check, .check_desktop = checkDesktop };
     }
 
     fn check(ctx: *anyopaque, req: *httpz.Request, res: *httpz.Response) anyerror!bool {
         const self: *RateLimiter = @ptrCast(@alignCast(ctx));
+        const path = try percentDecode(res.arena, req.url.path);
+        if (!isLimitedPath(path) and !isOidcRequest(req.url.path)) return true;
+        return self.enforce(req, res, null);
+    }
+
+    fn checkDesktop(ctx: *anyopaque, req: *httpz.Request, res: *httpz.Response, matched_path: []const u8) anyerror!bool {
+        const self: *RateLimiter = @ptrCast(@alignCast(ctx));
+        const bucket = desktopBucket(matched_path, req.method) orelse return true;
+        return self.enforce(req, res, bucket);
+    }
+
+    fn enforce(self: *RateLimiter, req: *httpz.Request, res: *httpz.Response, bucket: ?DesktopBucket) !bool {
         const arena = res.arena;
-        const path = try percentDecode(arena, req.url.path);
-        if (!isLimitedPath(path)) return true;
-        const key = try clientKey(arena, req, self.trust_proxy);
-        switch (try self.hit(key, self.clock(self.app.io))) {
+        const client = try clientKey(arena, req, self.trust_proxy);
+        const key = if (bucket) |desktop| try std.fmt.allocPrint(arena, "{t}:{s}", .{ desktop, client }) else client;
+        const limit: u32 = if (bucket == .desktop_description) 30 else self.limit;
+        switch (try self.app.withLock(&HitArgs{ .limiter = self, .key = key, .now = self.clock(self.app.io), .limit = limit }, hitLocked)) {
             .allow => return true,
             .limited => |seconds| {
                 res.header("retry-after", try std.fmt.allocPrint(arena, "{d}", .{seconds}));
-                try headers.sendError(res, 429, "too many attempts");
+                try headers.sendError(res, 429, if (bucket != null) "rate_limited" else "too many attempts");
                 return false;
             },
         }
     }
 };
 
+const DesktopBucket = enum { desktop_create, desktop_description, desktop_decision, desktop_redeem };
+
+fn desktopBucket(path: []const u8, method: httpz.Method) ?DesktopBucket {
+    if ((method == .GET or method == .HEAD) and std.mem.eql(u8, path, "/api/auth/desktop/requests/:id"))
+        return .desktop_description;
+    if (method != .POST) return null;
+    if (std.mem.eql(u8, path, "/api/auth/desktop/requests")) return .desktop_create;
+    if (std.mem.eql(u8, path, "/api/auth/desktop/redeem")) return .desktop_redeem;
+    for ([_][]const u8{
+        "/api/auth/desktop/requests/:id/passkey-options",
+        "/api/auth/desktop/requests/:id/approve",
+        "/api/auth/desktop/requests/:id/deny",
+    }) |decision_path| {
+        if (std.mem.eql(u8, path, decision_path)) return .desktop_decision;
+    }
+    return null;
+}
+
 /// The paths `publicAuthRoutes` puts the limiter on: `/login/*`, `/email/*`, `/recovery` and
-/// `/enroll/*` below `/api/auth`. A Hono `/x/*` also matches `/x` itself.
+/// `/enroll/*` and mobile pairing below `/api/auth`. A Hono `/x/*` also matches `/x` itself.
 pub fn isLimitedPath(path: []const u8) bool {
+    if (isOidcRequest(path)) return true;
     const base = "/api/auth";
     if (!std.mem.startsWith(u8, path, base)) return false;
     const rest = path[base.len..];
-    if (std.mem.eql(u8, rest, "/recovery")) return true;
+    if (std.mem.eql(u8, rest, "/recovery") or
+        std.mem.eql(u8, rest, "/mobile/pair/options") or
+        std.mem.eql(u8, rest, "/mobile/pair/verify") or
+        std.mem.eql(u8, rest, "/mobile/cloudflare/options") or
+        std.mem.eql(u8, rest, "/mobile/cloudflare/verify") or
+        std.mem.eql(u8, rest, "/cloudflare/start") or
+        std.mem.eql(u8, rest, "/cloudflare/login")) return true;
     for ([_][]const u8{ "/login", "/email", "/enroll" }) |prefix| {
         if (!std.mem.startsWith(u8, rest, prefix)) continue;
         if (rest.len == prefix.len or rest[prefix.len] == '/') return true;
     }
     return false;
+}
+
+fn isOidcRequest(path: []const u8) bool {
+    const prefix = "/api/auth/oidc/";
+    if (!std.mem.startsWith(u8, path, prefix)) return false;
+    const rest = std.mem.trimEnd(u8, path[prefix.len..], "/");
+    if (std.mem.eql(u8, rest, "callback")) return true;
+    const suffix = "/start";
+    if (rest.len <= suffix.len or !std.mem.endsWith(u8, rest, suffix)) return false;
+    return std.mem.findScalar(u8, rest[0 .. rest.len - suffix.len], '/') == null;
 }
 
 /// The IP of the peer, without a port. IPv6 uses the shortest form, as `requestIP().address` does.

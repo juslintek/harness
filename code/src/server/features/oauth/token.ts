@@ -96,7 +96,9 @@ function rotate(db: Database, form: Form, now: number): Pair {
   const presented = str(form, "refresh_token");
   const row = presented === undefined ? null : findToken(db, presented);
   if (!presented || !row || row.kind !== "refresh") throw invalidGrant("unknown refresh token");
-  if (row.clientId !== str(form, "client_id")) throw invalidGrant("client mismatch");
+  if (row.clientId !== str(form, "client_id")) {
+    throw invalidGrant(row.revokedAt === null ? "client mismatch" : "unknown refresh token");
+  }
   if (!revokeToken(db, presented, now)) {
     revokeFamily(db, row.family, now);
     throw invalidGrant("refresh token was already used");

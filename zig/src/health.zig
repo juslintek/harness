@@ -5,8 +5,7 @@ const ids = @import("ids.zig");
 const sqlite = @import("db/sqlite.zig");
 const migrate = @import("db/migrate.zig");
 
-/// main.ts passes the literal "0.0.0" as the version.
-pub const version = "0.0.0";
+pub const version = "0.1.0";
 
 /// Returns the id of the first `instance` row, creating one on a fresh database. The caller owns
 /// the slice. Run it at boot, under the home lock and before serving: the select and the insert
@@ -66,7 +65,7 @@ test "health: body has the fields and order of healthSchema" {
     const text = try body(gpa, "0190a0b0-0000-7000-8000-000000000000");
     defer gpa.free(text);
     try std.testing.expectEqualStrings(
-        "{\"ok\":true,\"instanceId\":\"0190a0b0-0000-7000-8000-000000000000\",\"version\":\"0.0.0\"}",
+        "{\"ok\":true,\"instanceId\":\"0190a0b0-0000-7000-8000-000000000000\",\"version\":\"0.1.0\"}",
         text,
     );
 }
@@ -75,7 +74,7 @@ test "health: body escapes the instance id like JSON.stringify" {
     const gpa = std.testing.allocator;
     const text = try body(gpa, "a\"b\\c\n");
     defer gpa.free(text);
-    try std.testing.expectEqualStrings("{\"ok\":true,\"instanceId\":\"a\\\"b\\\\c\\n\",\"version\":\"0.0.0\"}", text);
+    try std.testing.expectEqualStrings("{\"ok\":true,\"instanceId\":\"a\\\"b\\\\c\\n\",\"version\":\"0.1.0\"}", text);
 }
 
 test "health: allocation failures leak nothing" {

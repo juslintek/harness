@@ -47,7 +47,32 @@ import privateGitStorage from "./migrations/043_private_git_storage.sql" with { 
 import desktopAuthorizations from "./migrations/044_desktop_authorizations.sql" with {
   type: "text",
 };
-import cloudflareAccess from "./migrations/045_cloudflare_access.sql" with { type: "text" };
+import privateGitStorageMode from "./migrations/045_private_git_storage_mode.sql" with {
+  type: "text",
+};
+import toolJobs from "./migrations/046_tool_jobs.sql" with { type: "text" };
+import currentAssignmentWake from "./migrations/047_current_assignment_wake.sql" with {
+  type: "text",
+};
+import hireInterviewRounds from "./migrations/048_hire_interview_rounds.sql" with { type: "text" };
+import privateRunArtifacts from "./migrations/049_private_run_artifacts.sql" with { type: "text" };
+import pendingNoteCreates from "./migrations/050_pending_note_creates.sql" with { type: "text" };
+import pendingNoteUpdates from "./migrations/051_pending_note_updates.sql" with { type: "text" };
+import federationCopyInbox from "./migrations/052_federation_copy_inbox.sql" with { type: "text" };
+import federationFeedRevisionIndex from "./migrations/053_federation_feed_revision_index.sql" with {
+  type: "text",
+};
+import federationNoteDirtyUpsert from "./migrations/054_federation_note_dirty_upsert.sql" with {
+  type: "text",
+};
+import federationProjectChat from "./migrations/055_federation_project_chat.sql" with {
+  type: "text",
+};
+import federationCopyTaskState from "./migrations/056_federation_copy_task_state.sql" with {
+  type: "text",
+};
+import replayProjectNotes from "./migrations/057_replay_project_notes.sql" with { type: "text" };
+import cloudflareAccess from "./migrations/058_cloudflare_access.sql" with { type: "text" };
 
 export const migrations: readonly Migration[] = [
   { version: 1, sql: instance },
@@ -94,5 +119,18 @@ export const migrations: readonly Migration[] = [
   { version: 42, sql: routeDecisions },
   { version: 43, sql: privateGitStorage },
   { version: 44, sql: desktopAuthorizations },
-  { version: 45, sql: cloudflareAccess },
+  { version: 45, sql: privateGitStorageMode },
+  { version: 46, sql: toolJobs },
+  { version: 47, sql: currentAssignmentWake },
+  { version: 48, sql: hireInterviewRounds },
+  { version: 49, sql: privateRunArtifacts },
+  { version: 50, sql: pendingNoteCreates },
+  { version: 51, sql: pendingNoteUpdates },
+  { version: 52, sql: federationCopyInbox },
+  { version: 53, sql: federationFeedRevisionIndex },
+  { version: 54, sql: federationNoteDirtyUpsert },
+  { version: 55, sql: federationProjectChat },
+  { version: 56, sql: federationCopyTaskState },
+  { version: 57, sql: replayProjectNotes },
+  { version: 58, sql: cloudflareAccess },
 ];

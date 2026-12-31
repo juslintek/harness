@@ -190,6 +190,43 @@ test "sessions: the instance admin flag and the step-up stamp come from the rows
     try testing.expectEqual(@as(?i64, 12345), (try lookupArena(fx, &plain.token, t0, &arena)).?.step_up_at);
 }
 
+test "sessions: mobile bearer lookup requires its device and slides both last-used stamps" {
+    const fx = try fixture(&.{"u1"});
+    defer fx.destroy();
+    const token = "hmob_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
+    const id = "10000000-0000-7000-8000-000000000001";
+    const device_id = "10000000-0000-7000-8000-000000000002";
+    const created: sessions.InsertArgs = .{
+        .id = id[0..36].*,
+        .hash = sessions.tokenHash(token),
+        .input = .{ .user_id = "u1", .method = .mobile, .user_agent = "phone" },
+        .now = t0,
+    };
+    try sessions.insertRow(fx.db, &created);
+    const device = try fx.db.prepare("INSERT INTO mobile_devices (id, user_id, session_id, name, platform, public_key_spki, created_at, last_used_at) VALUES (?, ?, ?, 'Phone', 'ios', 'spki', ?, ?)");
+    defer device.finalize();
+    try device.bindText(1, device_id);
+    try device.bindText(2, "u1");
+    try device.bindText(3, id);
+    try device.bindInt(4, t0);
+    try device.bindInt(5, t0);
+    _ = try device.step();
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expect(try sessions.lookup(&fx.app, arena.allocator(), token, t0 + sessions.slide_every_ms) == null);
+    const found = (try sessions.lookupMobile(&fx.app, arena.allocator(), token, t0 + sessions.slide_every_ms)).?;
+    try testing.expectEqual(sessions.Method.mobile, found.method);
+    try testing.expectEqualStrings("u1", found.user_id);
+    try testing.expect(found.slid and sessions.hasFreshStepUp(found.step_up_at, t0 + 1));
+    try testing.expectEqual(@as(?i64, t0 + sessions.slide_every_ms), try column(fx, "SELECT last_seen_at FROM sessions WHERE id = ?", id));
+    try testing.expectEqual(@as(?i64, t0 + sessions.slide_every_ms), try column(fx, "SELECT last_used_at FROM mobile_devices WHERE id = ?", device_id));
+    try testing.expectEqual(@as(?i64, t0 + sessions.slide_every_ms + sessions.ttl_ms), try column(fx, "SELECT expires_at FROM sessions WHERE id = ?", id));
+
+    try fx.db.exec("DELETE FROM mobile_devices");
+    try testing.expect(try sessions.lookupMobile(&fx.app, arena.allocator(), token, t0 + sessions.slide_every_ms + 1) == null);
+}
+
 test "sessions: every call refuses to run without a database" {
     var app = App.init(testing.allocator, testing.io);
     try testing.expectError(error.NoDatabase, sessions.create(&app, .{ .user_id = "u", .method = .passkey, .user_agent = null }, t0));

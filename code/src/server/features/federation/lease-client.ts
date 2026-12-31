@@ -9,10 +9,12 @@ import {
   setRemoteTasks,
 } from "../board/api";
 import { MemoryError, type RemoteNoteWriter, setRemoteNoteWriter } from "../memory/api";
-import { signedFetch } from "./client";
+import { readJsonCapped, signedFetch } from "./client";
 import { sweepLeases, writeLease } from "./lease";
 import { getPeer } from "./peers-repo";
 import { pullPeer } from "./pull";
+import { cursorKey, readCursor } from "./pull-chat-scan";
+import { pullNoteRevision } from "./pull-note";
 
 export const LEASE_TTL_MS: number = 5 * 60_000;
 const CALL_TIMEOUT_MS = 5_000;
@@ -27,6 +29,7 @@ const failure: z.ZodType<Failure> = z.discriminatedUnion("reason", [
   z.object({ ok: z.literal(false), reason: z.literal("not_found") }),
 ]);
 const granted = z.object({ expiresAt: z.number() });
+const noteAck = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/i) });
 
 // The data directory of each running instance. An instance that never started federation has no
 // entry, which keeps every board and memory call on its local path.
@@ -126,7 +129,13 @@ const remoteRelease: RemoteTasks["release"] = (db, taskId, memberId) =>
 
 const writeRemoteNote: RemoteNoteWriter = async (db, edit) => {
   const remote = remoteOf(db, edit.projectId);
-  if (remote === null) return false;
+  if (remote === null) return null;
+  if (edit.memberId === null) throw new MemoryError("forbidden", "no member to write as");
+  const peer = getPeer(db, remote.peerId);
+  if (!peer || peer.revokedAt !== null || (edit.replica && edit.replica.peerId !== peer.id)) {
+    throw new MemoryError("invalid", "home instance is unavailable, note not saved");
+  }
+  const since = readCursor(db, cursorKey(peer.id));
   const res = await call(db, remote, "/federation/note", {
     noteId: edit.noteId,
     memberId: edit.memberId,
@@ -134,12 +143,35 @@ const writeRemoteNote: RemoteNoteWriter = async (db, edit) => {
     text: edit.text,
     meta: edit.meta,
   });
-  if (res === null)
-    throw new MemoryError("invalid", "home instance is unavailable, note not saved");
-  if (res.status === 409) throw new MemoryError("conflict", "note changed since it was read");
-  if (!res.ok) throw new MemoryError("forbidden", "home instance refused the write");
-  await pullNow(db, remote);
-  return true;
+  if (res?.status === 409) throw new MemoryError("home_conflict", "note changed at its home");
+  if (res && [400, 401, 403, 404].includes(res.status)) {
+    throw new MemoryError("forbidden", "home instance refused the write");
+  }
+  const ack =
+    res?.status === 200
+      ? noteAck.safeParse(await readJsonCapped(res, 1024).catch(() => null))
+      : null;
+  if (!ack?.success) {
+    throw new MemoryError("write_unconfirmed", "home instance did not confirm the write");
+  }
+  const { hash } = ack.data;
+  if (edit.replica) {
+    const { disk, orgId, currentHash } = edit.replica;
+    if (currentHash() !== hash) {
+      await pullNoteRevision(db, remote.home, peer, since, {
+        disk,
+        orgId,
+        currentHash,
+        hash,
+        projectId: edit.projectId,
+        noteId: edit.noteId,
+        baseHash: edit.baseHash,
+      }).catch(() => undefined);
+    }
+  } else {
+    await pullNow(db, remote);
+  }
+  return hash;
 };
 
 interface HeldLease {

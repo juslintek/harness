@@ -27,6 +27,7 @@ export const ALL: TokenScope[] = ["report", "guard_hook", "board", "chat"];
 export async function listen(
   database: Db,
   harnessHome = "/Users/x/.harness",
+  onReport: McpDeps["onReport"] = () => {},
 ): Promise<ReturnType<typeof Bun.serve>> {
   const ready = crypto.randomUUID();
   const readyPath = `/__test_ready/${ready}`;
@@ -38,7 +39,7 @@ export async function listen(
         if (new URL(req.url).pathname === readyPath) return new Response(ready);
         return mcpHandler(
           database,
-          { onReport: () => {}, harnessHome, tracking: trackingPort },
+          { onReport, harnessHome, tracking: trackingPort },
           own.port as number,
         )(req);
       },

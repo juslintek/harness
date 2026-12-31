@@ -1,6 +1,7 @@
-import { hireViewSchema } from "@shared/hiring";
+import { type HireView, hireViewSchema } from "@shared/hiring";
 import { type OrgDetail, orgDetailSchema } from "@shared/orgs";
-import { For, type JSX, Show } from "solid-js";
+import { createEffect, For, type JSX, Show } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { createLoad } from "../../load";
 import { Notice, Panel, State } from "../../ui/molecules";
 import { useCrumbName } from "../../ui/organisms";
@@ -31,6 +32,9 @@ function DetailBody(props: { detail: OrgDetail; id: string }): JSX.Element {
   const slug = props.detail.org.slug;
   const base = `/api/orgs/${slug}/hires/${props.id}`;
   const hire = createLoad(base, hireViewSchema, [`org:${props.detail.org.id}`]);
+  const [candidates, setCandidates] = createStore<HireView["candidates"]>([]);
+  // Keep the draft attached to its candidate when live updates replace the response.
+  createEffect(() => setCandidates(reconcile(hire.data()?.candidates ?? [])));
   const handleOf = (memberId: string): string =>
     props.detail.members.find((m) => m.id === memberId)?.handle ?? memberId;
   const reload = (): void => void hire.reload();
@@ -67,7 +71,7 @@ function DetailBody(props: { detail: OrgDetail; id: string }): JSX.Element {
               <ScoreTable hire={view()} label="Candidate scores" />
             </Panel>
           </Show>
-          <For each={view().candidates}>
+          <For each={candidates}>
             {(c) => (
               <CandidateCard
                 hire={view()}

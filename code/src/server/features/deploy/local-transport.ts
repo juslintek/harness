@@ -6,7 +6,7 @@ import type { RunResult, Transport } from "./transport";
 const LOCAL_HOME = "/home/deploy";
 
 export interface LocalTransport extends Transport {
-  stop: () => void;
+  stop: () => Promise<void>;
 }
 
 const OK: RunResult = { code: 0, stdout: "", stderr: "" };
@@ -35,7 +35,7 @@ function parseUnit(text: string): ParsedUnit | null {
 export function localTransport(root: string): LocalTransport {
   const abs = (path: string): string => join(root, path);
   const units: string[] = [];
-  const procs: { kill: () => void }[] = [];
+  const procs: { kill: () => void; exited: Promise<number> }[] = [];
   const env = { PATH: process.env.PATH ?? "", HOME: LOCAL_HOME };
   const start = (text: string): RunResult => {
     const unit = parseUnit(text);
@@ -67,8 +67,10 @@ export function localTransport(root: string): LocalTransport {
       return starts && text ? start(text) : OK;
     },
     exists: async (path) => Bun.file(abs(path)).exists(),
-    stop() {
-      for (const proc of procs) proc.kill();
+    async stop() {
+      const active = procs.splice(0);
+      for (const proc of active) proc.kill();
+      await Promise.all(active.map((proc) => proc.exited));
     },
   };
 }

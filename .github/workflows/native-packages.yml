@@ -156,11 +156,13 @@ jobs:
       - name: Build universal Zig backend
         working-directory: zig
         run: |
-          zig build -Doptimize=ReleaseSafe -Dtarget=aarch64-macos --prefix zig-out-arm64
-          zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-macos --prefix zig-out-x64
+          commit="$(git rev-parse --verify HEAD)"
+          zig build -Doptimize=ReleaseSafe "-Dcommit=$commit" -Dtarget=aarch64-macos.14.0 --prefix zig-out-arm64
+          zig build -Doptimize=ReleaseSafe "-Dcommit=$commit" -Dtarget=x86_64-macos.14.0 --prefix zig-out-x64
           mkdir -p zig-out-universal/bin
           lipo -create -output zig-out-universal/bin/harness zig-out-arm64/bin/harness zig-out-x64/bin/harness
           lipo -create -output zig-out-universal/bin/harness-hook zig-out-arm64/bin/harness-hook zig-out-x64/bin/harness-hook
+          lipo -create -output zig-out-universal/bin/harness-mcp-stdio zig-out-arm64/bin/harness-mcp-stdio zig-out-x64/bin/harness-mcp-stdio
       - name: Build universal macOS app
         id: macos_build
         working-directory: desktop/macos
@@ -180,8 +182,9 @@ jobs:
           cp "${{ steps.macos_build.outputs.bin_dir }}/HarnessMac" "$app/Contents/MacOS/HarnessMac"
           cp zig/zig-out-universal/bin/harness "$app/Contents/Resources/harness"
           cp zig/zig-out-universal/bin/harness-hook "$app/Contents/Resources/harness-hook"
+          cp zig/zig-out-universal/bin/harness-mcp-stdio "$app/Contents/Resources/harness-mcp-stdio"
           cp -R ui/dist/. "$app/Contents/Resources/ui/"
-          chmod +x "$app/Contents/MacOS/HarnessMac" "$app/Contents/Resources/harness" "$app/Contents/Resources/harness-hook"
+          chmod +x "$app/Contents/MacOS/HarnessMac" "$app/Contents/Resources/harness" "$app/Contents/Resources/harness-hook" "$app/Contents/Resources/harness-mcp-stdio"
           cat > "$app/Contents/Info.plist" <<'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -194,12 +197,11 @@ jobs:
             <key>LSMinimumSystemVersion</key><string>14.0</string>
           </dict></plist>
           EOF
-          scripts/check-macos-package.sh "$app"
           if [[ "$NATIVE_MODE" == signed ]]; then
             [[ -n "$HARNESS_MACOS_SIGNING_IDENTITY" ]] || { echo 'Set HARNESS_MACOS_SIGNING_IDENTITY on the macOS signing runner.' >&2; exit 1; }
             [[ "$HARNESS_MACOS_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo 'Set HARNESS_MACOS_TEAM_ID to the 10-character Apple Developer Team ID.' >&2; exit 1; }
             [[ -n "$HARNESS_NOTARY_PROFILE" ]] || { echo 'Configure HARNESS_NOTARY_PROFILE as a notarytool keychain profile on the macOS signing runner.' >&2; exit 1; }
-            for nested in "$app/Contents/Resources/harness" "$app/Contents/Resources/harness-hook"; do
+            for nested in "$app/Contents/Resources/harness" "$app/Contents/Resources/harness-hook" "$app/Contents/Resources/harness-mcp-stdio"; do
               codesign --force --options runtime --timestamp --sign "$HARNESS_MACOS_SIGNING_IDENTITY" "$nested"
               codesign --verify --strict --verbose=2 "$nested"
               nested_signature="$(codesign -dv --verbose=4 "$nested" 2>&1)"
@@ -227,6 +229,22 @@ jobs:
             codesign --verify --strict --verbose=2 "release-assets/$dmg_name"
             spctl --assess --type open --verbose=2 "release-assets/$dmg_name"
           fi
+          mount_dir="$(mktemp -d "${TMPDIR:-/tmp}/harness-macos-dmg.XXXXXX")"
+          attached=0
+          cleanup_mount() {
+            status=$?
+            trap - EXIT
+            if [[ "$attached" == 1 ]]; then hdiutil detach "$mount_dir" || status=1; fi
+            rmdir "$mount_dir" || status=1
+            exit "$status"
+          }
+          trap cleanup_mount EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "release-assets/$dmg_name"
+          attached=1
+          if [[ "$NATIVE_MODE" == signed ]]; then
+            codesign --verify --deep --strict --verbose=2 "$mount_dir/Harness.app"
+          fi
+          scripts/check-macos-package.sh "$mount_dir/Harness.app"
           (cd release-assets && shasum -a 256 "$dmg_name" > "$dmg_name.sha256")
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

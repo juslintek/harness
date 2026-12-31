@@ -49,10 +49,11 @@ test.describe("integrations", () => {
   test("a test mail without saved settings shows the server's answer", async ({ page, stack }) => {
     await signIn(page, stack, ADA);
     await page.goto("/#/integrations");
-    await expect(page.locator(".badge", { hasText: /^not tested$/ })).toBeVisible();
-    await page.getByRole("button", { name: "Send a test mail to me" }).click();
-    await expect(page.getByRole("alert")).toContainText("not configured");
-    await expect(page.locator(".badge", { hasText: /^test failed$/ })).toBeVisible();
+    const smtp = page.getByRole("region", { name: "Email (SMTP)" });
+    await expect(smtp.locator(".badge", { hasText: /^not tested$/ })).toBeVisible();
+    await smtp.getByRole("button", { name: "Send a test mail to me" }).click();
+    await expect(smtp.getByRole("alert")).toContainText("not configured");
+    await expect(smtp.locator(".badge", { hasText: /^test failed$/ })).toBeVisible();
   });
 
   test("SMTP settings save with step-up and the password field is cleared", async ({
@@ -126,6 +127,34 @@ test.describe("integrations", () => {
     await expect(confirm).toContainText("This runs cloudflared");
     await confirm.getByRole("button", { name: "Cancel" }).click();
     await expect(confirm).toBeHidden();
+  });
+
+  test("a pending provider cleanup can be stopped", async ({ page, stack }) => {
+    await signIn(page, stack, ADA);
+    let pending = true;
+    await page.route("**/api/tunnel", async (route) => {
+      if (route.request().method() === "DELETE") {
+        pending = false;
+        return route.fulfill({ json: { running: null } });
+      }
+      const response = await route.fetch();
+      const info = await response.json();
+      return route.fulfill({
+        response,
+        json: pending ? { ...info, cleanupPending: "tailscale-serve" } : info,
+      });
+    });
+    await page.goto("/#/integrations");
+    const tunnel = page.getByRole("region", { name: "Remote access (tunnel)" });
+    await expect(tunnel.getByText("Stop the tunnel before starting it again.")).toBeVisible();
+    await expect(tunnel.getByRole("button", { name: "Start with Tailscale Serve" })).toBeDisabled();
+    await tunnel.getByRole("button", { name: "Stop tunnel" }).click();
+    await page
+      .getByRole("dialog", { name: "Stop remote access?" })
+      .getByRole("button", { name: "Stop tunnel" })
+      .click();
+    await expect(tunnel.locator(".badge", { hasText: /^stopped$/ })).toBeVisible();
+    await expect(tunnel.getByRole("button", { name: "Stop tunnel" })).toBeDisabled();
   });
 
   test("the keyboard reaches Start and the confirm dialog closes with Escape", async ({

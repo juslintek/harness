@@ -14,6 +14,7 @@ pub const Config = struct {
     origin: ?[]const u8,
     /// HARNESS_TRUST_PROXY: take the client address from X-Forwarded-For (only behind a proxy that sets it).
     trust_proxy: bool,
+    embedded_parent_pid: ?std.posix.pid_t = null,
 
     pub fn deinit(config: Config, gpa: std.mem.Allocator) void {
         gpa.free(config.host);
@@ -22,13 +23,19 @@ pub const Config = struct {
     }
 };
 
-pub const Error = error{ InvalidPort, EmptyHost, EmptyHome, NoHomeDir, InvalidOrigin, InvalidTrustProxy, OutOfMemory };
+pub const Error = error{ InvalidPort, EmptyHost, EmptyHome, NoHomeDir, InvalidOrigin, InvalidTrustProxy, InvalidEmbeddedParentPid, OutOfMemory };
 
 pub fn load(gpa: std.mem.Allocator, env: *const std.process.Environ.Map) Error!Config {
     const port: u16 = if (env.get("HARNESS_PORT")) |raw|
         std.fmt.parseInt(u16, raw, 10) catch return error.InvalidPort
     else
         default_port;
+
+    const embedded_parent_pid = if (env.get("HARNESS_EMBEDDED_PARENT_PID")) |raw| pid: {
+        const pid = std.fmt.parseInt(std.posix.pid_t, raw, 10) catch return error.InvalidEmbeddedParentPid;
+        if (pid <= 1) return error.InvalidEmbeddedParentPid;
+        break :pid pid;
+    } else null;
 
     const host_raw = env.get("HARNESS_HOST") orelse default_host;
     if (host_raw.len == 0) return error.EmptyHost;
@@ -44,7 +51,7 @@ pub fn load(gpa: std.mem.Allocator, env: *const std.process.Environ.Map) Error!C
     errdefer gpa.free(home);
     const origin = if (env.get("HARNESS_ORIGIN")) |raw| try normalizeOrigin(gpa, raw) else null;
     errdefer if (origin) |o| gpa.free(o);
-    return .{ .host = host, .port = port, .home = home, .origin = origin, .trust_proxy = trust_proxy };
+    return .{ .host = host, .port = port, .home = home, .origin = origin, .trust_proxy = trust_proxy, .embedded_parent_pid = embedded_parent_pid };
 }
 
 /// Mirrors zod's stringbool defaults, which the TS config uses.

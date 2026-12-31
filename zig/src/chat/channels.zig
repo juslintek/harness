@@ -37,9 +37,10 @@ pub fn ensureTeam(db: sqlite.Db, io: std.Io, arena: Allocator, team_id: []const 
 }
 
 pub fn ensureProject(db: sqlite.Db, io: std.Io, arena: Allocator, project_id: []const u8) Error!void {
-    const stmt = try codes.prepared(db, "SELECT org_id, name FROM projects WHERE id = ?", &.{.{ .text = project_id }});
+    const stmt = try codes.prepared(db, "SELECT org_id, name, home_instance FROM projects WHERE id = ?", &.{.{ .text = project_id }});
     defer stmt.finalize();
     if (!try stmt.step()) return error.NotFound;
+    if (!stmt.isNull(2)) return;
     const org_id = try stmt.textAlloc(arena, 0) orelse return error.CorruptRow;
     const name = try stmt.textAlloc(arena, 1) orelse return error.CorruptRow;
     try ensure(db, io, arena, "project", org_id, name, null, project_id);

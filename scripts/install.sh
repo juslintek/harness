@@ -91,9 +91,11 @@ fi
 
 tar -xzf "${tmp_dir}/${asset}" -C "$tmp_dir"
 install -m 0755 "${tmp_dir}/harness" "${INSTALL_DIR}/harness"
-if [ -f "${tmp_dir}/harness-hook" ]; then
-  install -m 0755 "${tmp_dir}/harness-hook" "${INSTALL_DIR}/harness-hook"
-fi
+for helper in harness-hook harness-mcp-stdio; do
+  if [ -f "${tmp_dir}/${helper}" ]; then
+    install -m 0755 "${tmp_dir}/${helper}" "${INSTALL_DIR}/${helper}"
+  fi
+done
 
 for dir in ui adapters vendor; do
   if [ -d "${tmp_dir}/${dir}" ]; then

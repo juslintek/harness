@@ -39,7 +39,9 @@ const STATUS = { forbidden: 403, not_found: 404 } as const;
 
 // The board's own failure shape goes back whole (holderId, open tasks) so the copy can show it.
 const refusal = (c: Context<PeerEnv>, answer: { ok: false; reason: string }): Response =>
-  c.json(answer, STATUS[answer.reason as keyof typeof STATUS] ?? 409);
+  answer.reason === "unauthorized"
+    ? c.json({ error: "unauthorized" }, 401)
+    : c.json(answer, STATUS[answer.reason as keyof typeof STATUS] ?? 409);
 
 // Every refusal for a missing grant is the same bare 403, whatever was missing.
 export function leaseRoutes(db: Database, home: string): Hono<PeerEnv> {

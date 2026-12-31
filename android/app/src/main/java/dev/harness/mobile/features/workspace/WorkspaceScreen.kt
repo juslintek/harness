@@ -224,7 +224,9 @@ fun WorkspaceScreen(
                                 state = accState,
                                 onTogglePref = { channel, kind -> accVm.togglePref(channel, kind) },
                                 onRevokeDevice = { accVm.revokeDevice(it) },
-                                onRegisterPush = { url, token -> accVm.registerPush(url, token) },
+                                onRegisterPush = { url, token, secret ->
+                                    accVm.registerPush(url, token, relaySecret = secret)
+                                },
                                 instances = instances,
                                 activeInstance = activeInstance,
                                 onSelectInstance = { instRepo.selectInstance(it) },

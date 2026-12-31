@@ -24,6 +24,11 @@ public final class ChatStore {
     public var currentMemberId: String?
     public var wsClient: HarnessWSClient?
     private var wsTask: Task<Void, Never>?
+    private var channelListRequest = UUID()
+    private var channelSelection = UUID()
+    private var threadSelection = UUID()
+    private var latestMessagesRequest = UUID()
+    private var deletedMessages: Set<String> = []
 
     public init(apiClient: HarnessAPIClient? = nil, currentSlug: String? = nil, currentMemberId: String? = nil) {
         self.apiClient = apiClient
@@ -37,15 +42,24 @@ public final class ChatStore {
     public func loadChannels(slug: String) async {
         guard let apiClient else { return }
         self.currentSlug = slug
+        let request = UUID()
+        channelListRequest = request
         do {
             let req = try apiClient.buildRequest(path: "/api/orgs/\(slug)/channels")
             let loaded: [ChatChannel] = try await apiClient.send(req)
+            guard channelListRequest == request, currentSlug == slug, !Task.isCancelled else { return }
             self.channels = loaded
-            if let active = activeChannel, let refreshed = loaded.first(where: { $0.id == active.id }) {
-                self.activeChannel = refreshed
+            if let active = activeChannel {
+                if let refreshed = loaded.first(where: { $0.id == active.id }) {
+                    activeChannel = refreshed
+                } else {
+                    resetChannel(to: nil)
+                }
             }
         } catch {
-            bannerMessage = error.localizedDescription
+            if channelListRequest == request, currentSlug == slug, !Task.isCancelled {
+                bannerMessage = error.localizedDescription
+            }
         }
     }
 
@@ -64,53 +78,93 @@ public final class ChatStore {
     }
 
     public func selectChannel(_ channel: ChatChannel) async {
-        activeChannel = channel
-        activeThread = nil
-        threadMessages = []
+        resetChannel(to: channel)
         async let loadMsg: Void = loadInitialMessages(channelId: channel.id)
         async let loadMbr: Void = loadChannelMembers(channelId: channel.id)
         async let mark: Void = markChannelRead(channelId: channel.id)
         _ = await (loadMsg, loadMbr, mark)
     }
 
+    private func resetChannel(to channel: ChatChannel?) {
+        channelSelection = UUID()
+        activeChannel = channel
+        messages = []
+        channelMembers = []
+        deletedMessages = []
+        hasOlderMessages = false
+        isLoading = false
+        isLoadingOlder = false
+        closeThread()
+    }
+
     public func loadInitialMessages(channelId: String) async {
-        guard let apiClient else { return }
+        await loadLatestMessages(channelId: channelId, keepingHistory: false)
+    }
+
+    private func loadLatestMessages(channelId: String, keepingHistory: Bool, affectedId: String? = nil) async {
+        guard let apiClient, activeChannel?.id == channelId else { return }
+        let selection = channelSelection
+        let request = UUID()
+        latestMessagesRequest = request
         isLoading = true
-        defer { isLoading = false }
+        defer { if channelSelection == selection, latestMessagesRequest == request { isLoading = false } }
         do {
             let req = try apiClient.buildRequest(path: "/api/channels/\(channelId)/messages?limit=50")
             let loaded: [ChatMessage] = try await apiClient.send(req)
-            self.messages = loaded.sortedChronologically()
-            self.hasOlderMessages = loaded.count >= 50
+            guard channelSelection == selection, latestMessagesRequest == request, !Task.isCancelled else { return }
+            if !keepingHistory || messages.isEmpty {
+                hasOlderMessages = loaded.count >= 50
+            }
+            let visible = loaded.filter { !deletedMessages.contains($0.id) }
+            messages = keepingHistory ? messages.mergedWith(visible) : visible.sortedChronologically()
+            if let affectedId, !visible.contains(where: { $0.id == affectedId }),
+               let index = messages.firstIndex(where: { $0.id == affectedId }),
+               index + 1 < messages.count {
+                let next = messages[index + 1]
+                let cursor = "\(next.createdAt):\(next.id)"
+                let req = try apiClient.buildRequest(path: "/api/channels/\(channelId)/messages?before=\(cursor)&limit=50")
+                let older: [ChatMessage] = try await apiClient.send(req)
+                guard channelSelection == selection, latestMessagesRequest == request, !Task.isCancelled else { return }
+                messages = messages.mergedWith(older.filter { $0.id == affectedId && !deletedMessages.contains($0.id) })
+            }
+            if let root = activeThread, let refreshed = messages.first(where: { $0.id == root.id }) {
+                activeThread = refreshed
+            }
         } catch {
-            bannerMessage = error.localizedDescription
+            if channelSelection == selection, latestMessagesRequest == request, !Task.isCancelled {
+                bannerMessage = error.localizedDescription
+            }
         }
     }
 
     public func loadOlderMessages() async {
         guard let apiClient, let active = activeChannel, let oldest = messages.first,
               hasOlderMessages, !isLoadingOlder else { return }
+        let selection = channelSelection
         isLoadingOlder = true
-        defer { isLoadingOlder = false }
+        defer { if channelSelection == selection { isLoadingOlder = false } }
         do {
             let cursor = "\(oldest.createdAt):\(oldest.id)"
             let req = try apiClient.buildRequest(path: "/api/channels/\(active.id)/messages?before=\(cursor)&limit=50")
             let older: [ChatMessage] = try await apiClient.send(req)
-            self.messages = self.messages.mergedWith(older)
+            guard channelSelection == selection, !Task.isCancelled else { return }
+            self.messages = self.messages.mergedWith(older.filter { !deletedMessages.contains($0.id) })
             self.hasOlderMessages = older.count >= 50
         } catch {
-            bannerMessage = error.localizedDescription
+            if channelSelection == selection, !Task.isCancelled { bannerMessage = error.localizedDescription }
         }
     }
 
     public func loadChannelMembers(channelId: String) async {
-        guard let apiClient else { return }
+        guard let apiClient, activeChannel?.id == channelId else { return }
+        let selection = channelSelection
         do {
             let req = try apiClient.buildRequest(path: "/api/channels/\(channelId)/members")
             let members: [ChatMember] = try await apiClient.send(req)
+            guard channelSelection == selection, !Task.isCancelled else { return }
             self.channelMembers = members
         } catch {
-            bannerMessage = error.localizedDescription
+            if channelSelection == selection, !Task.isCancelled { bannerMessage = error.localizedDescription }
         }
     }
 
@@ -138,14 +192,18 @@ public final class ChatStore {
         guard let apiClient, let active = activeChannel else {
             throw HarnessAPIError.invalidURL("No active channel")
         }
+        let selection = channelSelection
         let payload = PostMessageRequest(body: body, threadRootId: threadRootId)
         let bodyData = try JSONEncoder().encode(payload)
         let req = try apiClient.buildRequest(path: "/api/channels/\(active.id)/messages", method: "POST", body: bodyData)
         let created: ChatMessage = try await apiClient.send(req)
+        guard channelSelection == selection, !deletedMessages.contains(created.id) else { return created }
         if threadRootId == nil {
             messages = messages.mergedWith([created])
         } else {
-            threadMessages = threadMessages.mergedWith([created])
+            if activeThread?.id == threadRootId {
+                threadMessages = threadMessages.mergedWith([created])
+            }
             if let rootIdx = messages.firstIndex(where: { $0.id == threadRootId }) {
                 let r = messages[rootIdx]
                 messages[rootIdx] = ChatMessage(id: r.id, channelId: r.channelId, threadRootId: r.threadRootId,
@@ -178,36 +236,59 @@ public final class ChatStore {
     }
 
     public func openThread(_ message: ChatMessage) async {
+        guard activeChannel?.id == message.channelId, !deletedMessages.contains(message.id) else { return }
+        closeThread()
         activeThread = message
         await loadThreadMessages(rootId: message.id)
     }
 
     public func closeThread() {
+        threadSelection = UUID()
         activeThread = nil
         threadMessages = []
+        isLoadingThread = false
     }
 
     public func loadThreadMessages(rootId: String) async {
-        guard let apiClient, let active = activeChannel else { return }
+        guard let apiClient, let active = activeChannel, activeThread?.id == rootId else { return }
+        let selection = threadSelection
         isLoadingThread = true
-        defer { isLoadingThread = false }
+        defer { if threadSelection == selection { isLoadingThread = false } }
         do {
             let req = try apiClient.buildRequest(path: "/api/channels/\(active.id)/messages?thread=\(rootId)&limit=100")
             let loaded: [ChatMessage] = try await apiClient.send(req)
-            self.threadMessages = loaded.sortedChronologically()
+            guard threadSelection == selection, !Task.isCancelled else { return }
+            self.threadMessages = loaded.filter { !deletedMessages.contains($0.id) }.sortedChronologically()
         } catch {
-            bannerMessage = error.localizedDescription
+            if threadSelection == selection, !Task.isCancelled { bannerMessage = error.localizedDescription }
         }
     }
 
-    public func handleWsChat(channelId: String, messageId: String, threadRootId: String?) async {
+    public func handleWsChat(channelId: String, messageId: String, threadRootId: String?, deleted: Bool = false) async {
         if channelId == activeChannel?.id {
+            let selection = channelSelection
+            if deleted {
+                deletedMessages.insert(messageId)
+                messages.removeAll { $0.id == messageId }
+                threadMessages.removeAll { $0.id == messageId }
+                if activeThread?.id == messageId { closeThread() }
+            } else {
+                deletedMessages.remove(messageId)
+            }
             if let root = threadRootId, activeThread?.id == root {
                 await loadThreadMessages(rootId: root)
             }
-            await loadInitialMessages(channelId: channelId)
-            await markChannelRead(channelId: channelId)
+            if channelSelection == selection {
+                await loadLatestMessages(channelId: channelId, keepingHistory: true, affectedId: threadRootId ?? messageId)
+                if !deleted, channelSelection == selection {
+                    await markChannelRead(channelId: channelId)
+                }
+            }
         }
+        await handleWsChatChannels()
+    }
+
+    public func handleWsChatChannels() async {
         if let slug = currentSlug { await loadChannels(slug: slug) }
     }
 
@@ -240,10 +321,22 @@ public final class ChatStore {
             let stream = ws.connect()
             for await message in stream {
                 guard let self else { break }
-                if case .chat(let channelId, let messageId, let threadRootId) = message {
-                    await self.handleWsChat(channelId: channelId, messageId: messageId, threadRootId: threadRootId)
-                }
+                await self.handleRealtimeMessage(message)
             }
+        }
+    }
+
+    func handleRealtimeMessage(_ message: WsMessage) async {
+        guard !Task.isCancelled else { return }
+        switch message {
+        case .chat(let channelId, let messageId, let threadRootId):
+            await handleWsChat(channelId: channelId, messageId: messageId, threadRootId: threadRootId)
+        case .chatDeleted(let channelId, let messageId, let threadRootId):
+            await handleWsChat(channelId: channelId, messageId: messageId, threadRootId: threadRootId, deleted: true)
+        case .chatChannels:
+            await handleWsChatChannels()
+        default:
+            break
         }
     }
 

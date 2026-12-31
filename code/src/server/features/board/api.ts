@@ -1,12 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { onMemberRemoved } from "../orgs/api";
-import { checkout, moveTask, release, releaseHeldBy } from "./moves";
+import { checkout, moveTask, moveTaskWithChange, release, releaseHeldBy } from "./moves";
 import { checkoutTask, releaseTask, setRemoteTasks } from "./remote";
 import {
   addComment,
   addDependency,
   BoardError,
   createTask,
+  createTaskWithChange,
   emit,
   getComment,
   getTask,
@@ -32,6 +33,7 @@ export {
   checkout,
   checkoutTask,
   createTask,
+  createTaskWithChange,
   emit as emitTaskChange,
   getComment,
   getTask,
@@ -39,6 +41,7 @@ export {
   listDeps,
   listTasks,
   moveTask,
+  moveTaskWithChange,
   onTaskChange,
   release,
   releaseHeldBy,

@@ -21,7 +21,7 @@ import { Composer } from "./composer";
 import "./chat.css";
 import { createHistory, PAGE_SIZE } from "./history";
 import { type MessageContext, MessageList } from "./messages";
-import { ThreadPanel } from "./thread-panel";
+import { ThreadPanel, type ThreadRefresh } from "./thread-panel";
 import { WorkingStrip } from "./working-strip";
 
 interface ChatEvent {
@@ -29,6 +29,9 @@ interface ChatEvent {
   // null: the socket just (re)opened, so everything may be stale.
   channelId: string | null;
   threadRootId: string | null;
+  messageId: string | null;
+  deleted: boolean;
+  reconnect: boolean;
 }
 
 const markRead = (channelId: string): Promise<unknown> =>
@@ -50,23 +53,87 @@ function Conversation(props: {
   const base = `/api/channels/${id}/messages`;
   const messages = createLoad(`${base}?limit=${PAGE_SIZE}`, messageListSchema);
   const members = createLoad(`/api/channels/${id}/members`, chatMembersSchema);
+  const [deleted, setDeleted] = createSignal<ReadonlySet<string>>(new Set());
+  const fetchOlder = (cursor: string, limit: number) =>
+    api(`${base}?before=${cursor}&limit=${limit}`, messageListSchema);
   const history = createHistory(
     () => messages.data()?.filter((m) => m.channelId === id && m.threadRootId === null),
-    (cursor) => api(`${base}?before=${cursor}&limit=${PAGE_SIZE}`, messageListSchema),
+    fetchOlder,
+    deleted,
   );
   const [thread, setThread] = createSignal<MessageView | null>(null);
-  const [threadNudge, setThreadNudge] = createSignal(0);
+  const [threadNudge, setThreadNudge] = createSignal<ThreadRefresh | null>(null);
   const others = (): ChatMember[] =>
     (members.data() ?? []).filter((m) => m.handle !== props.myHandle);
+
+  let threadRequest = 0;
+  const checkThread = async (root: MessageView): Promise<void> => {
+    const request = ++threadRequest;
+    let cursor = String(root.createdAt + 1);
+    try {
+      while (thread() === root) {
+        const page = await fetchOlder(cursor, PAGE_SIZE);
+        if (thread() !== root || request !== threadRequest) return;
+        const refreshed = page.find((row) => row.id === root.id);
+        if (refreshed) {
+          setThread(refreshed);
+          return;
+        }
+        const oldest = page[0];
+        if (
+          !oldest ||
+          page.length < PAGE_SIZE ||
+          oldest.createdAt < root.createdAt ||
+          oldest.id < root.id
+        ) {
+          setThread(null);
+          return;
+        }
+        cursor = `${oldest.createdAt}:${oldest.id}`;
+      }
+    } catch (error) {
+      console.error("cannot check the thread root", error);
+    }
+  };
 
   createEffect(
     on(
       props.event,
       (e) => {
         if (!e) return;
-        if (e.channelId === null || e.channelId === id) void messages.reload();
-        if (e.channelId === null || (e.threadRootId && e.threadRootId === thread()?.id)) {
-          setThreadNudge((n) => n + 1);
+        if (e.channelId === null) {
+          if (e.reconnect) history.reset();
+          setThreadNudge({ reconnect: e.reconnect, messageId: null });
+          const root = thread();
+          void messages.reload().then(() => {
+            if (
+              e.reconnect &&
+              root &&
+              !messages.error() &&
+              !messages.data()?.some((row) => row.id === root.id)
+            ) {
+              void checkThread(root);
+            }
+          });
+          return;
+        }
+        if (e.channelId !== id) return;
+        const messageId = e.messageId;
+        if (e.deleted && messageId !== null) {
+          setDeleted((items) => new Set(items).add(messageId));
+          if (thread()?.id === messageId) setThread(null);
+        }
+        const refreshId = e.threadRootId ?? (e.deleted ? null : messageId);
+        void messages.reload().then(() => {
+          if (refreshId === null) return;
+          const root = thread();
+          if (root?.id === refreshId && !history.messages().some((row) => row.id === refreshId)) {
+            return checkThread(root);
+          }
+          return history.refreshKnown(refreshId);
+        });
+        if (e.threadRootId && e.threadRootId === thread()?.id) {
+          setThreadNudge({ reconnect: false, messageId: e.deleted ? null : messageId });
         }
       },
       { defer: true },
@@ -147,17 +214,24 @@ function Conversation(props: {
         </div>
         <Composer members={others()} label="Message" onSend={send} />
       </section>
-      <Show when={thread()} keyed>
-        {(root) => (
-          <ThreadPanel
-            root={root}
-            ctx={props.ctx}
-            members={others()}
-            nudge={threadNudge}
-            onClose={() => setThread(null)}
-            onPosted={() => void messages.reload()}
-          />
-        )}
+      <Show when={thread()?.id} keyed>
+        {(rootId) => {
+          const initial = thread();
+          if (!initial) return null;
+          return (
+            <ThreadPanel
+              root={
+                history.messages().find((message) => message.id === rootId) ?? thread() ?? initial
+              }
+              ctx={props.ctx}
+              members={others()}
+              nudge={threadNudge}
+              deleted={deleted}
+              onClose={() => setThread(null)}
+              onPosted={() => void messages.reload()}
+            />
+          );
+        }}
       </Show>
     </>
   );
@@ -179,14 +253,23 @@ function ChatView(props: { slug: string; orgId: string }): JSX.Element {
     void markRead(channelId).then(channels.reload);
   };
   createEffect(on(activeId, (id) => id && readAndReload(id)));
+  let hasConnected = false;
   createTopic(`org:${props.orgId}`, (m) => {
+    if (m?.type === "chatChannels") {
+      void channels.reload();
+      return;
+    }
     if (m && m.type !== "chat") return;
     const channelId = m ? text(m.channelId) : null;
     setEvent((e) => ({
       seq: (e?.seq ?? 0) + 1,
       channelId,
       threadRootId: m ? text(m.threadRootId) : null,
+      messageId: m ? text(m.messageId) : null,
+      deleted: m?.deleted === true,
+      reconnect: m === null && hasConnected,
     }));
+    if (m === null) hasConnected = true;
     if (channelId !== null && channelId === activeId()) readAndReload(channelId);
     else void channels.reload();
   });

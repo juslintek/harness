@@ -6,6 +6,7 @@ const std = @import("std");
 const access = @import("access.zig");
 const body_mod = @import("body.zig");
 const codes = @import("../auth/codes.zig");
+const grant_effects = @import("grant_effects.zig");
 const guard = @import("guard.zig");
 const repo = @import("repo.zig");
 const sqlite = @import("../db/sqlite.zig");
@@ -106,19 +107,21 @@ fn grantTarget(db: sqlite.Db, ctx: guard.Ctx, project_id: []const u8) Error!Gran
     return .{ .project = project, .by = acting.member };
 }
 
-pub fn grant(db: sqlite.Db, a: Args(body_mod.Grant)) Error!Ok {
+pub fn grant(db: sqlite.Db, a: Args(body_mod.Grant)) Error!grant_effects.Effects {
     const target = try grantTarget(db, a.ctx, a.id);
     const b = try bodyOf(body_mod.Grant, a);
     if (std.mem.eql(u8, b.org_id, target.project.orgId) or try repo.orgById(db, a.ctx.arena, b.org_id) == null) return error.InvalidOrg;
     try repo.grantProject(db, a.ctx.io, target.project.id, b.org_id, b.permission, target.by.id);
-    return .{};
+    return if (b.permission == .read) grant_effects.restrict(db, a.ctx.arena, target.project.id, b.org_id, a.ctx.now) else .{};
 }
 
-pub fn revoke(db: sqlite.Db, a: Args(body_mod.Revoke)) Error!Ok {
+pub fn revoke(db: sqlite.Db, a: Args(body_mod.Revoke)) Error!grant_effects.Effects {
     const target = try grantTarget(db, a.ctx, a.id);
     const b = try bodyOf(body_mod.Revoke, a);
+    if (!try codes.exists(db, "SELECT 1 FROM grants WHERE project_id = ? AND org_id = ?", &.{ .{ .text = target.project.id }, .{ .text = b.org_id } })) return .{};
     try repo.revokeGrant(db, target.project.id, b.org_id);
-    return .{};
+    if (std.mem.eql(u8, b.org_id, target.project.orgId)) return .{};
+    return grant_effects.restrict(db, a.ctx.arena, target.project.id, b.org_id, a.ctx.now);
 }
 
 // ---- positions ----

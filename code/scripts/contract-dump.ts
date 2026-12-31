@@ -11,6 +11,7 @@ import {
   MAX_REQUEST_CHARS,
   MIN_COMMAND_CHARS,
 } from "../src/server/features/guard/l2";
+import { buildInstallGuides } from "../src/server/features/onboarding/guides";
 import { FILES as PWA_FILES } from "../src/server/pwa";
 import { bootApi } from "../src/server/test-support/api-kit";
 import { byText, pretty } from "./contract-lib";
@@ -199,6 +200,7 @@ export async function buildContract(): Promise<Record<string, string>> {
     "routes.json": pretty(main),
     "routes-extra.json": pretty(extra),
     "mcp-tools.json": await mcpTools(),
+    "onboarding-guides.json": pretty(buildInstallGuides()),
     "errors.json": errorCodes(),
     "l2-thresholds.json": l2Thresholds(),
     ...(await schemas()),

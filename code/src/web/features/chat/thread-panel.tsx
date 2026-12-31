@@ -1,7 +1,6 @@
-import type { ChatMember } from "../../../shared/chat";
-import { type MessageView, messageListSchema, messageViewSchema } from "../../../shared/chat";
-import { api, useLoad } from "../../api";
-import { PAGE_SIZE, useHistory } from "./chat-history";
+import { type ChatMember, type MessageView, messageViewSchema } from "../../../shared/chat";
+import { api } from "../../api";
+import type { ChatData } from "./chat-data";
 import { Composer } from "./composer";
 import { LoadOlder, type MessageContext, MessageItem } from "./message-list";
 
@@ -9,26 +8,17 @@ export function ThreadPanel(props: {
   root: MessageView;
   ctx: MessageContext;
   members: ChatMember[];
-  refresh: number;
+  history: ChatData["replies"];
   onClose: () => void;
   onPosted: () => void;
 }): preact.JSX.Element {
-  const { root } = props;
-  const replies = useLoad(
-    () =>
-      api(
-        `/api/channels/${root.channelId}/messages?thread=${root.id}&limit=${PAGE_SIZE}`,
-        messageListSchema,
-      ),
-    [root.id, props.refresh],
-  );
-  const history = useHistory(root.channelId, replies.data, root.id);
+  const { root, history } = props;
   const send = async (body: string): Promise<void> => {
     await api(`/api/channels/${root.channelId}/messages`, messageViewSchema, {
       method: "POST",
       body: { body, threadRootId: root.id },
     });
-    replies.reload();
+    history.reload();
     props.onPosted();
   };
   return (
@@ -46,9 +36,9 @@ export function ThreadPanel(props: {
           <MessageItem key={m.id} message={m} ctx={props.ctx} />
         ))}
       </ul>
-      {replies.error && (
+      {history.error && (
         <p class="error" role="alert">
-          {replies.error}
+          {history.error}
         </p>
       )}
       <Composer members={props.members} label="Reply in thread" onSend={send} />

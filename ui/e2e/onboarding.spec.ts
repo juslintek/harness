@@ -11,12 +11,22 @@ test("onboarding wizard shows all 5 server platforms before login and generates 
   for (const label of [
     "macOS Service (launchd)",
     "Linux Service (systemd)",
-    "Windows Service (PowerShell)",
+    "Windows (WSL2)",
     "Android APK (Control-Plane Hub)",
     "iOS App (Remote Setup + Foreground Hub)",
   ]) {
     await page.getByRole("button", { name: new RegExp(label.replace(/[()+]/g, "\\$&")) }).click();
   }
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 900 });
+    const command = page.locator(".code-block").first();
+    const text = await command.locator("pre").boundingBox();
+    const copy = await command.getByRole("button").boundingBox();
+    if (!text || !copy) throw new Error("Missing command or copy button");
+    expect(text.x + text.width <= copy.x || text.y + text.height <= copy.y).toBe(true);
+    expect(copy.x + copy.width).toBeLessThanOrEqual(width);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
   await expect(page.getByText(/iOS suspends background TCP servers/i)).toBeVisible();
 
   await signIn(page, stack, { email: "admin-onb@example.com", name: "Admin", admin: true });

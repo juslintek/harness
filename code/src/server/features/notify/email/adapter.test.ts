@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,9 +44,9 @@ async function setup(opts: SmtpFakeOpts = {}): Promise<{ db: Database; home: str
   return { db, home };
 }
 
-function configure(db: Database, home: string, password = PASSWORD): void {
+function configure(db: Database, home: string, password = PASSWORD, host = "127.0.0.1"): void {
   saveSmtpConfig(db, {
-    host: "127.0.0.1",
+    host,
     port: fake?.port ?? 0,
     security: "none",
     user: "mailer",
@@ -165,6 +165,24 @@ test("code delivery logs a fixed error when SMTP rejects the message", async () 
     console.error = originalError;
   }
   expect(logged).toEqual(["email code delivery failed"]);
+});
+
+test("the localhost exception connects directly to the IPv4 loopback address", async () => {
+  const { db, home } = await setup();
+  configure(db, home, PASSWORD, "localhost");
+  const send = emailCodeSender(db, home);
+  if (!send) throw new Error("sender missing after configuration");
+  const connect = spyOn(Bun, "connect");
+  try {
+    await send("ada@example.test", "123456");
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(connect).toHaveBeenCalledWith(
+      expect.objectContaining({ hostname: "127.0.0.1", port: fake?.port }),
+    );
+    expect(fake?.mails[0]?.data).toContain("Your harness sign-in code is 123456.");
+  } finally {
+    connect.mockRestore();
+  }
 });
 
 test("code delivery catches secret-store read failures without exposing their contents", async () => {

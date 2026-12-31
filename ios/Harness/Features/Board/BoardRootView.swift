@@ -197,6 +197,7 @@ public struct BoardRootView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("board.status.\(status.rawValue)")
                 }
             }
             .padding(.horizontal, 16)

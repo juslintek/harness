@@ -1,16 +1,27 @@
 import type { Database } from "bun:sqlite";
-import { checkout, getTask, type MoveResult, release } from "../board/api";
+import {
+  checkout,
+  emitTaskChange,
+  getTask,
+  type MoveResult,
+  release,
+  type TaskChange,
+} from "../board/api";
 import { MemoryError, type RemoteNoteEdit, updateNote, type Viewer } from "../memory/api";
 import { getMember, projectAccess } from "../orgs/api";
+import { getPeer } from "./peers-repo";
 
 const MAX_TTL_MS: number = 10 * 60_000;
 
 type Forbidden = { ok: false; reason: "forbidden" };
+type Unauthorized = { ok: false; reason: "unauthorized" };
 const forbidden: Forbidden = { ok: false, reason: "forbidden" };
+const unauthorized: Unauthorized = { ok: false, reason: "unauthorized" };
 
 export type LeaseAnswer =
   | { ok: true; expiresAt: number }
   | Forbidden
+  | Unauthorized
   | Exclude<MoveResult, { ok: true }>;
 
 export interface LeaseRequest {
@@ -25,6 +36,15 @@ interface LeaseRow {
   holder_instance: string;
   holder_member: string;
   expires_at: number;
+}
+
+type Notify = (change: TaskChange) => void;
+
+function withLeaseChanges<T>(db: Database, mutate: (notify: Notify) => T): T {
+  const changes: TaskChange[] = [];
+  const result = db.transaction(() => mutate((change) => changes.push(change))).immediate();
+  for (const change of changes) emitTaskChange(change);
+  return result;
 }
 
 // A peer acts through one of the stub members of its own org that holds a write grant here. The
@@ -57,19 +77,28 @@ function homeProjectOfTask(db: Database, taskId: string): string | null {
 
 // An expired lease gives the task back, but only when it still sits with the member the lease
 // named: the home may have released or reassigned it by hand since.
-export function sweepLeases(db: Database, now: number = Date.now()): number {
+function expireLeases(
+  db: Database,
+  now: number,
+  notify: Notify,
+  taskId: string | null = null,
+): number {
   const expired = db
-    .query<{ task_id: string; holder_member: string }, [number]>(
+    .query<{ task_id: string; holder_member: string }, [number, string | null]>(
       `SELECT l.task_id, l.holder_member FROM fed_leases l
        JOIN tasks t ON t.id = l.task_id JOIN projects p ON p.id = t.project_id
-       WHERE l.expires_at <= ? AND p.home_instance IS NULL`,
+       WHERE l.expires_at <= ?1 AND (?2 IS NULL OR l.task_id = ?2) AND p.home_instance IS NULL`,
     )
-    .all(now);
+    .all(now, taskId);
   for (const { task_id, holder_member } of expired) {
-    release(db, task_id, holder_member);
+    release(db, task_id, holder_member, notify);
     db.run("DELETE FROM fed_leases WHERE task_id = ?", [task_id]);
   }
   return expired.length;
+}
+
+export function sweepLeases(db: Database, now: number = Date.now()): number {
+  return withLeaseChanges(db, (notify) => expireLeases(db, now, notify));
 }
 
 export function writeLease(
@@ -95,36 +124,42 @@ export function grantLease(
   req: LeaseRequest,
   now: number = Date.now(),
 ): LeaseAnswer {
-  sweepLeases(db, now);
-  const projectId = homeProjectOfTask(db, req.taskId);
-  if (projectId === null || !peerMayWrite(db, peerId, projectId, req.memberId)) return forbidden;
-  const row = db
-    .query<LeaseRow, [string]>("SELECT * FROM fed_leases WHERE task_id = ?")
-    .get(req.taskId);
-  const renewing =
-    row?.holder_instance === peerId &&
-    row.holder_member === req.memberId &&
-    getTask(db, req.taskId)?.holderId === req.memberId;
-  if (req.renew === true && !renewing) return { ok: false, reason: "not_found" };
-  if (!renewing) {
-    const claimed = checkout(db, req.taskId, req.memberId);
-    if (!claimed.ok) return claimed;
-  }
-  const expiresAt = now + Math.min(Math.max(req.ttlMs, 1), MAX_TTL_MS);
-  writeLease(db, req.taskId, peerId, req.memberId, expiresAt);
-  return { ok: true, expiresAt };
+  return withLeaseChanges(db, (notify): LeaseAnswer => {
+    if (getPeer(db, peerId)?.revokedAt !== null) return unauthorized;
+    const projectId = homeProjectOfTask(db, req.taskId);
+    if (projectId === null || !peerMayWrite(db, peerId, projectId, req.memberId)) return forbidden;
+    expireLeases(db, now, notify, req.taskId);
+    const row = db
+      .query<LeaseRow, [string]>("SELECT * FROM fed_leases WHERE task_id = ?")
+      .get(req.taskId);
+    const renewing =
+      row?.holder_instance === peerId &&
+      row.holder_member === req.memberId &&
+      getTask(db, req.taskId)?.holderId === req.memberId;
+    if (req.renew === true && !renewing) return { ok: false, reason: "not_found" };
+    if (!renewing) {
+      const claimed = checkout(db, req.taskId, req.memberId, notify);
+      if (!claimed.ok) return claimed;
+    }
+    const expiresAt = now + Math.min(Math.max(req.ttlMs, 1), MAX_TTL_MS);
+    writeLease(db, req.taskId, peerId, req.memberId, expiresAt);
+    return { ok: true, expiresAt };
+  });
 }
 
 export function releaseLease(
   db: Database,
   peerId: string,
   req: { taskId: string; memberId: string },
-): MoveResult | Forbidden {
-  const projectId = homeProjectOfTask(db, req.taskId);
-  if (projectId === null || !peerMayWrite(db, peerId, projectId, req.memberId)) return forbidden;
-  const done = release(db, req.taskId, req.memberId);
-  if (done.ok) db.run("DELETE FROM fed_leases WHERE task_id = ?", [req.taskId]);
-  return done;
+): MoveResult | Forbidden | Unauthorized {
+  return withLeaseChanges(db, (notify) => {
+    if (getPeer(db, peerId)?.revokedAt !== null) return unauthorized;
+    const projectId = homeProjectOfTask(db, req.taskId);
+    if (projectId === null || !peerMayWrite(db, peerId, projectId, req.memberId)) return forbidden;
+    const done = release(db, req.taskId, req.memberId, notify);
+    if (done.ok) db.run("DELETE FROM fed_leases WHERE task_id = ?", [req.taskId]);
+    return done;
+  });
 }
 
 export type NoteAnswer = { hash: string } | "forbidden" | "conflict";

@@ -3,6 +3,7 @@ import type { LessonView } from "../../../shared/memory";
 import { type NoteRow, toIndexed } from "./index-repo";
 import { getLesson } from "./lessons";
 import { dirOf, writeNote } from "./lessons-decide";
+import { hasPendingPromotion } from "./note-reservations";
 
 // The note a half-finished accept already wrote. The lesson id tag is unique to this lesson, and
 // the directory pins the scope and project the accept path would have used, so a similar lesson
@@ -31,7 +32,7 @@ export async function finishAcceptedLessons(db: Database, home: string): Promise
     .all();
   for (const { id } of ids) {
     const lesson = getLesson(db, id);
-    if (lesson === null) continue;
+    if (lesson === null || hasPendingPromotion(db, id)) continue;
     try {
       const found = existingNote(db, lesson);
       const noteId = found?.id ?? (await writeNote(db, home, lesson, lesson.body));

@@ -76,6 +76,42 @@ public struct Project: Codable, Sendable, Equatable, Identifiable, Hashable {
     public let repo: String?
 }
 
+public struct OrgDetail: Decodable, Sendable {
+    public let org: Org
+    public let me: OrgMember
+    public let teams: [OrgTeam]
+    public let members: [OrgMember]
+    public let positions: [OrgPosition]
+    public let projects: [Project]
+}
+
+public struct OrgMember: Decodable, Sendable, Identifiable {
+    public enum Role: String, Decodable, Sendable {
+        case owner, admin, member, viewer
+
+        public var canCreateTeam: Bool { self == .owner || self == .admin }
+    }
+
+    public let id: String
+    public let handle: String
+    public let displayName: String
+    public let kind: String
+    public let role: Role
+}
+
+public struct OrgTeam: Decodable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+}
+
+public struct OrgPosition: Decodable, Sendable, Identifiable {
+    public let id: String
+    public let teamId: String?
+    public let title: String
+    public let memberId: String?
+    public let isManager: Bool
+}
+
 public enum TaskStatus: String, Codable, Sendable, CaseIterable, Identifiable {
     case backlog, todo
     case inProgress = "in_progress"
@@ -142,6 +178,17 @@ public struct TaskDetail: Codable, Sendable, Equatable {
     public let comments: [TaskComment]
 }
 
+public struct ChatMember: Decodable, Sendable, Identifiable {
+    public let id: String
+    public let handle: String
+    public let displayName: String
+}
+
+public struct OrgChatMembers: Decodable, Sendable {
+    public let me: ChatMember
+    public let members: [ChatMember]
+}
+
 public struct Channel: Codable, Sendable, Equatable, Identifiable, Hashable {
     public let id: String
     public let orgId: String
@@ -163,6 +210,7 @@ public struct Message: Codable, Sendable, Equatable, Identifiable {
     public let createdAt: Int
     public let editedAt: Int?
     public let replyCount: Int
+    public let mentions: [String]
 
     public var created: Date { Date(timeIntervalSince1970: Double(createdAt) / 1000) }
     /// The paging cursor for "messages before this one"; the id breaks ties inside one millisecond.
@@ -180,6 +228,19 @@ public struct SessionInfo: Codable, Sendable, Equatable, Identifiable {
 
     public var created: Date { Date(timeIntervalSince1970: Double(createdAt) / 1000) }
     public var lastSeen: Date { Date(timeIntervalSince1970: Double(lastSeenAt) / 1000) }
+}
+
+public struct RunAgent: Decodable, Sendable, Identifiable {
+    public struct Model: Decodable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+    }
+
+    public let id: String
+    public let name: String
+    public let installed: Bool
+    public let enabled: Bool
+    public let models: [Model]
 }
 
 /// `state` stays a string: the server's set of states can grow, and a new word must not break the list.
@@ -231,6 +292,166 @@ public struct RunDetail: Codable, Sendable, Equatable {
     public let events: [RunEvent]
 }
 
+public struct HiringRequestSummary: Decodable, Sendable, Identifiable {
+    public struct Role: Decodable, Sendable {
+        public let title: String
+        public let specialty: String
+        public let summary: String
+        public let mustHave: [String]
+        public let taskTypes: [String]
+    }
+
+    public let id: String
+    public let orgId: String
+    public let spec: Role
+    public let status: String
+}
+
+public struct HiringRequest: Decodable, Sendable {
+    public struct Candidate: Decodable, Sendable, Identifiable {
+        public struct Profile: Decodable, Sendable {
+            public struct Card: Decodable, Sendable {
+                public let summary: String
+                public let strengths: [String]
+                public let limits: [String]
+            }
+
+            public let runtime: String
+            public let model: String?
+            public let card: Card?
+        }
+
+        public struct Answer: Decodable, Sendable {
+            public let questionId: String
+            public let body: String
+        }
+
+        public struct Scorecard: Decodable, Sendable {
+            public let scorerId: String
+            public let fit: Int
+            public let depth: Int
+            public let honesty: Int
+            public let notes: String
+        }
+
+        public let id: String
+        public let status: String
+        public let systemScore: Double?
+        public let total: Double?
+        public let profile: Profile
+        public let answers: [Answer]
+        public let scorecards: [Scorecard]
+    }
+
+    public struct Question: Decodable, Sendable, Identifiable {
+        public let id: String
+        public let candidateId: String?
+        public let body: String
+    }
+
+    public struct Reviewer: Decodable, Sendable {
+        public let memberId: String
+        public let asked: Bool
+    }
+
+    public let id: String
+    public let orgId: String
+    public let spec: HiringRequestSummary.Role
+    public let status: String
+    public let decisionReason: String?
+    public let onboarding: String?
+    public let candidates: [Candidate]
+    public let questions: [Question]
+    public let reviewers: [Reviewer]
+}
+
+public struct MemoryNoteSummary: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let path: String
+    public let snippet: String?
+}
+
+public struct MemoryNote: Decodable, Equatable, Sendable {
+    public let title: String
+    public let path: String
+    public let body: String
+}
+
+public struct PolicyProposal: Decodable, Equatable, Sendable, Identifiable {
+    public enum Status: String, CaseIterable, Decodable, Sendable {
+        case open, approved, rejected, withdrawn
+    }
+
+    public enum Value: Decodable, Equatable, Sendable {
+        case text(String), number(Double), flag(Bool), list([String]), unsupported
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let text = try? value.decode(String.self) {
+                self = .text(text)
+            } else if let flag = try? value.decode(Bool.self) {
+                self = .flag(flag)
+            } else if let number = try? value.decode(Double.self) {
+                self = .number(number)
+            } else if let list = try? value.decode([String].self) {
+                self = .list(list)
+            } else {
+                self = .unsupported
+            }
+        }
+    }
+
+    public let id: String
+    public let targetId: String
+    public let key: String
+    public let value: Value?
+    public let reason: String
+    public let status: Status
+    public let decisionReason: String?
+    public let createdAt: Int64
+}
+
+public struct Wakeup: Decodable, Equatable, Sendable, Identifiable {
+    public enum Status: String, Decodable, Sendable {
+        case pending, started, done, failed, skipped
+    }
+
+    public let id: String
+    public let reason: String
+    public let taskNumber: Int?
+    public let channelName: String?
+    public let status: Status
+    public let createdAt: Int64
+    public let startedAt: Int64?
+    public let endedAt: Int64?
+}
+
+public struct LogSearchHit: Decodable, Equatable, Sendable, Identifiable {
+    public let rowid: Int
+    public let runId: String?
+    public let kind: String
+    public let ts: Int
+    public let snippet: String
+
+    public var id: Int { rowid }
+    public var time: Date { Date(timeIntervalSince1970: Double(ts) / 1000) }
+}
+
+public enum UsageGrouping: String, CaseIterable, Sendable {
+    case agent, model, run
+}
+
+public struct UsageSummary: Decodable, Equatable, Sendable {
+    public let key: String
+    public let inputTokens: Int
+    public let outputTokens: Int
+    public let cacheReadTokens: Int
+    public let cacheWriteTokens: Int
+    public let reportedCostUsd: Double?
+    public let events: Int
+}
+
 public struct Approval: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let runId: String
@@ -258,6 +479,9 @@ public struct Health: Codable, Sendable, Equatable {
 public final class APIClient: Sendable {
     public let origin: String
     private let session: URLSession
+    private let cookieStorage: HTTPCookieStorage?
+
+    private let desktopAuthorizationGate = DesktopAuthorizationGate()
 
     public convenience init(port: Int) {
         // The server only accepts a localhost Origin/Host pair, not 127.0.0.1.
@@ -268,6 +492,8 @@ public final class APIClient: Sendable {
         self.origin = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
+        configuration.httpShouldSetCookies = true
+        cookieStorage = configuration.httpCookieStorage
         session = URLSession(configuration: configuration)
     }
 
@@ -313,6 +539,39 @@ public final class APIClient: Sendable {
         _ = try await send("POST", "/api/auth/logout")
     }
 
+    public static func browserLogin(port: Int, openBrowser: @escaping @Sendable (URL) throws -> Void) async throws -> APIClient? {
+        try await browserLogin(origin: "http://localhost:\(port)", openBrowser: openBrowser)
+    }
+
+    public static func browserLogin(origin: String, openBrowser: @escaping @Sendable (URL) throws -> Void) async throws -> APIClient? {
+        let candidate = APIClient(origin: origin)
+        return try await candidate.authorizeInBrowser(purpose: "login", openBrowser: openBrowser) ? candidate : nil
+    }
+
+    public func browserStepUp(openBrowser: @escaping @Sendable (URL) throws -> Void) async throws -> Bool {
+        try await authorizeInBrowser(purpose: "step_up", openBrowser: openBrowser)
+    }
+
+    private func authorizeInBrowser(purpose: String, openBrowser: @escaping @Sendable (URL) throws -> Void) async throws -> Bool {
+        guard desktopAuthorizationGate.begin() else { throw APIError.transport("browser authorization is already in progress") }
+        defer { desktopAuthorizationGate.end() }
+        try Task.checkCancellation()
+        let issuer = try DesktopAuthorization.validateIssuer(origin)
+        let cookies = cookieStorage?.cookies(for: issuer) ?? []
+        let sessionCookie = cookies.first(where: { $0.name == "harness_session" })
+        if purpose == "step_up", sessionCookie == nil { throw APIError.unauthorized }
+        return try await DesktopAuthorization.run(origin: origin, purpose: purpose, sessionCookie: sessionCookie?.value, openBrowser: openBrowser, validateSession: {
+            let current = self.cookieStorage?.cookies(for: issuer)?.first(where: { $0.name == "harness_session" })?.value
+            guard current == sessionCookie?.value else { throw APIError.unauthorized }
+        }) { cookie in
+            guard let cookie else { return }
+            var properties: [HTTPCookiePropertyKey: Any] = [.name: "harness_session", .value: cookie, .domain: issuer.host ?? "localhost", .path: "/", HTTPCookiePropertyKey("HttpOnly"): "TRUE"]
+            if issuer.scheme == "https" { properties[.secure] = true }
+            guard let parsed = HTTPCookie(properties: properties) else { throw APIError.decoding("invalid native session cookie") }
+            self.cookieStorage?.setCookie(parsed)
+        }
+    }
+
     /// Puts a `name=value` session cookie into this client's cookie store. For tests that start from a
     /// seeded session; the app itself signs in through the email code flow.
     public func installSessionCookie(_ pair: String) {
@@ -321,7 +580,7 @@ public final class APIClient: Sendable {
         guard parts.count == 2,
               let cookie = HTTPCookie(properties: [.name: parts[0], .value: parts[1], .domain: domain, .path: "/"])
         else { return }
-        session.configuration.httpCookieStorage?.setCookie(cookie)
+        cookieStorage?.setCookie(cookie)
     }
 
     public func orgs() async throws -> [Org] {
@@ -332,11 +591,52 @@ public final class APIClient: Sendable {
         try decode(await send("POST", "/api/orgs", body: ["name": name, "slug": slug]))
     }
 
+    public func orgDetail(orgSlug: String) async throws -> OrgDetail {
+        try decode(await send("GET", "/api/orgs/\(seg(orgSlug))"))
+    }
+
+    public func createTeam(orgSlug: String, name: String) async throws -> OrgTeam {
+        try decode(await send("POST", "/api/orgs/\(seg(orgSlug))/teams", body: ["name": name]))
+    }
+
+    public func addTeamMember(orgSlug: String, teamId: String, memberId: String) async throws {
+        struct Response: Decodable { let ok: Bool }
+        let _: Response = try decode(await send(
+            "POST",
+            "/api/orgs/\(seg(orgSlug))/teams/\(seg(teamId))/members",
+            body: ["memberId": memberId]
+        ))
+    }
+
     /// Projects come with the org detail; there is no separate list route.
     public func projects(orgSlug: String) async throws -> [Project] {
         struct Detail: Decodable { let projects: [Project] }
         let detail: Detail = try decode(await send("GET", "/api/orgs/\(seg(orgSlug))"))
         return detail.projects
+    }
+
+    public func wakeups(orgSlug: String) async throws -> [Wakeup] {
+        try decode(await send("GET", "/api/orgs/\(seg(orgSlug))/wakeups?limit=200"))
+    }
+
+    public func memoryNotes(orgSlug: String, query: String = "") async throws -> [MemoryNoteSummary] {
+        try decode(await send("GET", "/api/orgs/\(seg(orgSlug))/memory/notes?limit=100&q=\(seg(query))"))
+    }
+
+    public func memoryNote(orgSlug: String, id: String) async throws -> MemoryNote {
+        try decode(await send("GET", "/api/orgs/\(seg(orgSlug))/memory/notes/\(seg(id))"))
+    }
+
+    public func hiringRequests(orgSlug: String) async throws -> [HiringRequestSummary] {
+        try decode(await send("GET", "/api/orgs/\(seg(orgSlug))/hires"))
+    }
+
+    public func hiringRequest(orgSlug: String, id: String) async throws -> HiringRequest {
+        try decode(await send("GET", "/api/orgs/\(seg(orgSlug))/hires/\(seg(id))"))
+    }
+
+    public func policyProposals(orgSlug: String, status: PolicyProposal.Status) async throws -> [PolicyProposal] {
+        try decode(await send("GET", "/api/orgs/\(seg(orgSlug))/policy-proposals?status=\(status.rawValue)"))
     }
 
     public func createProject(orgSlug: String, key: String, name: String) async throws -> Project {
@@ -373,6 +673,18 @@ public final class APIClient: Sendable {
         try decode(await send("GET", "/api/orgs/\(seg(orgSlug))/channels"))
     }
 
+    public func orgChatMembers(orgSlug: String) async throws -> OrgChatMembers {
+        try decode(await send("GET", "/api/orgs/\(seg(orgSlug))"))
+    }
+
+    public func channelMembers(channelId: String) async throws -> [ChatMember] {
+        try decode(await send("GET", "/api/channels/\(seg(channelId))/members"))
+    }
+
+    public func openDirectMessage(orgSlug: String, memberId: String) async throws -> Channel {
+        try decode(await send("POST", "/api/orgs/\(seg(orgSlug))/dms", body: ["memberId": memberId]))
+    }
+
     /// The contract has no plain "create channel"; a group is the user-made kind, and the creator is a member.
     public func createGroup(orgSlug: String, name: String, memberIds: [String] = []) async throws -> Channel {
         struct Body: Encodable { let name: String; let memberIds: [String] }
@@ -392,8 +704,23 @@ public final class APIClient: Sendable {
         return try decode(await send("POST", "/api/channels/\(seg(channelId))/messages", body: Body(body: body, threadRootId: threadRootId)))
     }
 
+    public func editMessage(channelId: String, messageId: String, body: String) async throws -> Message {
+        try decode(await send("PATCH", "/api/channels/\(seg(channelId))/messages/\(seg(messageId))", body: ["body": body]))
+    }
+
     public func markRead(channelId: String) async throws {
         _ = try await send("POST", "/api/channels/\(seg(channelId))/read")
+    }
+
+    /// Instance-wide log snippets for admins, capped by the server.
+    public func searchLogs(_ query: String) async throws -> [LogSearchHit] {
+        try decode(await send("GET", "/api/search?q=\(seg(query))"))
+    }
+
+    /// Instance-wide usage for admins. The server expects the lower bound in Unix milliseconds.
+    public func usage(by grouping: UsageGrouping, since: Date? = nil) async throws -> [UsageSummary] {
+        let sinceMs = since.map { Int($0.timeIntervalSince1970 * 1000) } ?? 0
+        return try decode(await send("GET", "/api/usage?by=\(grouping.rawValue)&since=\(sinceMs)"))
     }
 
     /// Instance admins only. The server returns the latest 50, newest first.
@@ -406,7 +733,16 @@ public final class APIClient: Sendable {
         try decode(await send("GET", "/api/runs/\(seg(id))?after=\(after)"))
     }
 
-    /// Needs a fresh step-up, so an email-code session gets `.stepUpRequired`.
+    public func runAgents() async throws -> [RunAgent] {
+        let agents: [RunAgent] = try decode(await send("GET", "/api/agents"))
+        guard Set(agents.map(\.id)).count == agents.count,
+              agents.allSatisfy({ !$0.id.isEmpty && !$0.name.isEmpty }) else {
+            throw APIError.decoding("invalid run agent list")
+        }
+        return agents
+    }
+
+    /// The server can require fresh verification of this session before creating the run.
     public func startRun(agentId: String, repo: String, prompt: String, model: String? = nil, accountId: String? = nil) async throws -> String {
         struct Body: Encodable {
             let agentId: String
@@ -418,6 +754,11 @@ public final class APIClient: Sendable {
         struct Reply: Decodable { let id: String }
         let body = Body(agentId: agentId, repo: repo, prompt: prompt, model: model, accountId: accountId)
         let reply: Reply = try decode(await send("POST", "/api/runs", body: body))
+        guard !reply.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              reply.id != ".", reply.id != "..", !reply.id.contains("/"), !reply.id.contains("\\"),
+              reply.id.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw APIError.decoding("invalid run creation receipt")
+        }
         return reply.id
     }
 
@@ -475,7 +816,8 @@ public final class APIClient: Sendable {
     /// A pong proves the upgrade went through, which URLSessionWebSocketTask otherwise only reports on the first receive.
     private func ping(_ socket: URLSessionWebSocketTask) async -> Bool {
         await withCheckedContinuation { continuation in
-            socket.sendPing { continuation.resume(returning: $0 == nil) }
+            let completion = PingCompletion(continuation)
+            socket.sendPing { completion.finish($0 == nil) }
         }
     }
 
@@ -501,6 +843,7 @@ public final class APIClient: Sendable {
         let data: Data
         let response: URLResponse
         do {
+            try Task.checkCancellation()
             (data, response) = try await session.data(for: request)
         } catch {
             throw APIError.transport(error.localizedDescription)
@@ -531,5 +874,28 @@ public final class APIClient: Sendable {
         } catch {
             throw APIError.decoding("\(error)")
         }
+    }
+}
+
+private final class DesktopAuthorizationGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = false
+    func begin() -> Bool { lock.lock(); defer { lock.unlock() }; guard !running else { return false }; running = true; return true }
+    func end() { lock.lock(); running = false; lock.unlock() }
+}
+
+private final class PingCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private let continuation: CheckedContinuation<Bool, Never>
+    private var finished = false
+
+    init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
+
+    func finish(_ result: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return }
+        finished = true
+        continuation.resume(returning: result)
     }
 }

@@ -1,9 +1,8 @@
+import { onProposalChange, type ProposalChange, setProposalWakeWriter } from "./proposal-events";
 import {
   decideProposal,
   getProposal,
   listProposals,
-  onProposalChange,
-  type ProposalChange,
   type ProposalView,
   propose,
   review,
@@ -23,4 +22,5 @@ export {
   propose,
   review,
   setPolicy,
+  setProposalWakeWriter,
 };

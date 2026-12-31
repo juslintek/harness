@@ -51,6 +51,13 @@ class HarnessWsClientTest {
         val chatMsg = client.decodeMessage(chatJson)
         assertTrue(chatMsg is WsMessage.Chat)
         assertEquals("chn_1", (chatMsg as WsMessage.Chat).channelId)
+        assertFalse(chatMsg.deleted)
+
+        val deletedChatJson = """{"type":"chat","channelId":"chn_1","messageId":"msg_2","threadRootId":"msg_1","deleted":true}"""
+        assertEquals(WsMessage.Chat("chn_1", "msg_2", "msg_1", deleted = true), client.decodeMessage(deletedChatJson))
+
+        val channelsJson = """{"type":"chatChannels"}"""
+        assertEquals(WsMessage.ChatChannels, client.decodeMessage(channelsJson))
 
         val dashJson = """{"type":"dashboard"}"""
         val dashMsg = client.decodeMessage(dashJson)

@@ -35,6 +35,8 @@ const Answer = struct {
     status: u16,
     body: []const u8,
     set_cookie: ?[]const u8,
+    location: ?[]const u8,
+    retry_after: ?[]const u8,
 
     fn json(self: Answer, arena: std.mem.Allocator) !Value {
         return std.json.parseFromSliceLeaky(Value, arena, self.body, .{});
@@ -55,6 +57,8 @@ const Req = struct {
     cookie: ?[]const u8 = null,
     body: ?[]const u8 = null,
     user_agent: ?[]const u8 = null,
+    origin: ?[]const u8 = null,
+    extra_headers: []const [2][]const u8 = &.{},
     /// Makes the handler's allocator fail at this allocation (counted from zero).
     fail_index: ?usize = null,
 };
@@ -115,19 +119,27 @@ const Rig = struct {
         web.url(r.url orelse r.pattern);
         for (r.params) |pair| web.param(pair[0], pair[1]);
         web.header("host", rig.host);
-        if (r.method != .GET) web.header("origin", rig.origin);
+        if (r.method != .GET or r.origin != null) web.header("origin", r.origin orelse rig.origin);
+        for (r.extra_headers) |pair| web.header(pair[0], pair[1]);
         if (r.cookie) |cookie| web.header("cookie", cookie);
         if (r.user_agent) |agent| web.header("user-agent", agent);
         if (r.body) |body| web.body(body);
         var failing = std.testing.FailingAllocator.init(rig.alloc(), .{ .fail_index = r.fail_index orelse std.math.maxInt(usize) });
         if (r.fail_index != null) web.res.arena = failing.allocator();
+        web.req.address = .{ .ip4 = .loopback(0) };
         rig.server.chain(web.req, web.res, routeFor(r)) catch |err| rig.server.uncaughtError(web.req, web.res, err);
         rig.induced = failing.has_induced_failure;
         rig.allocations = failing.allocations;
         // Only the handler is meant to fail; reading the answer back must not.
         failing.fail_index = std.math.maxInt(usize);
         const parsed = try web.parseResponse();
+        if (std.mem.startsWith(u8, r.pattern, "/api/auth/desktop/")) {
+            try testing.expectEqualStrings("no-store", parsed.headers.get("cache-control") orelse "");
+            try testing.expectEqualStrings("no-referrer", parsed.headers.get("Referrer-Policy") orelse "");
+        }
         return .{
+            .location = if (parsed.headers.get("location")) |value| try rig.alloc().dupe(u8, value) else null,
+            .retry_after = if (parsed.headers.get("retry-after")) |value| try rig.alloc().dupe(u8, value) else null,
             .status = parsed.status,
             .body = try rig.alloc().dupe(u8, parsed.body),
             .set_cookie = if (parsed.headers.get("set-cookie")) |header| try rig.alloc().dupe(u8, header) else null,
@@ -689,6 +701,7 @@ test "auth routes: public routes answer on the browser host only and need the ex
     web.url("/api/auth/login/options");
     web.header("host", rig.host);
     web.header("origin", "http://evil.test");
+    web.req.address = .{ .ip4 = .loopback(0) };
     try rig.server.chain(web.req, web.res, Rig.routeFor(.{ .pattern = "/api/auth/login/options" }));
     try web.expectStatus(403);
     try web.expectBody("{\"error\":\"forbidden origin\"}");
@@ -767,6 +780,98 @@ test "auth routes: a blocked sink and a flood of requests stay inside the worker
     // Two in flight and 64 queued were kept; the rest were dropped, never queued without bound.
     try testing.expect(BlockedSink.received.load(.acquire) <= 66);
     try testing.expect(BlockedSink.received.load(.acquire) >= 2);
+}
+
+test "auth routes: instance delivery copies normalized mail and cancels in-flight jobs on shutdown" {
+    const Capture = struct {
+        release: std.Io.Event = .unset,
+        started: std.atomic.Value(usize) = .init(0),
+        cancelled: std.atomic.Value(usize) = .init(0),
+        invalid: std.atomic.Value(usize) = .init(0),
+
+        fn isCode(code: []const u8) bool {
+            if (code.len != 6) return false;
+            for (code) |digit| if (!std.ascii.isDigit(digit)) return false;
+            return true;
+        }
+
+        fn releaseAfterTimeout(capture: *@This(), io: std.Io) void {
+            io.sleep(.fromSeconds(2), .awake) catch return;
+            capture.release.set(io);
+        }
+
+        fn send(ctx: *anyopaque, io: std.Io, email: []const u8, code: []const u8) void {
+            const capture: *@This() = @ptrCast(@alignCast(ctx));
+            _ = capture.started.fetchAdd(1, .release);
+            capture.release.wait(io) catch {
+                _ = capture.cancelled.fetchAdd(1, .monotonic);
+            };
+            if (!std.mem.eql(u8, email, "a@example.com") or !isCode(code)) {
+                _ = capture.invalid.fetchAdd(1, .monotonic);
+            }
+        }
+    };
+    var capture: Capture = .{};
+    const rig = try Rig.create(null);
+    defer rig.destroy();
+    var queue: routes.EmailQueue = .init(.{ .ctx = &capture, .send_fn = Capture.send });
+    defer {
+        capture.release.set(testing.io);
+        queue.shutdown(testing.io);
+    }
+    rig.server.services.email_delivery = &queue;
+    _ = try rig.ctx.user("a@example.com", false);
+    const known = try rig.send(.{ .pattern = "/api/auth/email/request", .body = "{\"email\":\" A@Example.COM \"}" });
+    const unknown = try rig.send(.{ .pattern = "/api/auth/email/request", .body = "{\"email\":\"ghost@example.com\"}" });
+    _ = try rig.send(.{ .pattern = "/api/auth/email/request", .body = "{\"email\":\"a@example.com\"}" });
+    try testing.expectEqual(@as(u16, 200), known.status);
+    try testing.expectEqual(known.status, unknown.status);
+    try testing.expectEqualStrings(known.body, unknown.body);
+    for (0..3) |_| {
+        const reply = try rig.send(.{ .pattern = "/api/auth/email/request", .body = "{\"email\":\"limited@example.com\"}" });
+        try testing.expectEqual(@as(u16, 200), reply.status);
+    }
+
+    const deadline = std.Io.Clock.awake.now(testing.io).toMilliseconds() + 2000;
+    while (capture.started.load(.acquire) < 2 and std.Io.Clock.awake.now(testing.io).toMilliseconds() < deadline) {
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    try testing.expectEqual(@as(usize, 2), capture.started.load(.acquire));
+    for (0..65) |i| {
+        const email = try rig.fmt("queued{d}@example.com", .{i});
+        _ = try rig.ctx.user(email, false);
+        const reply = try rig.send(.{ .pattern = "/api/auth/email/request", .body = try rig.fmt("{{\"email\":\"{s}\"}}", .{email}) });
+        try testing.expectEqualStrings(known.body, reply.body);
+    }
+    {
+        queue.mutex.lockUncancelable(testing.io);
+        defer queue.mutex.unlock(testing.io);
+        try testing.expectEqual(@as(usize, 64), queue.len);
+    }
+    const resend = try rig.send(.{ .pattern = "/api/auth/email/request", .body = "{\"email\":\"a@example.com\"}" });
+    const unknown_full = try rig.send(.{ .pattern = "/api/auth/email/request", .body = "{\"email\":\"ghost@example.com\"}" });
+    try testing.expectEqual(known.status, resend.status);
+    try testing.expectEqual(resend.status, unknown_full.status);
+    try testing.expectEqualStrings(resend.body, unknown_full.body);
+    const limited = try rig.send(.{ .pattern = "/api/auth/email/request", .body = "{\"email\":\"limited@example.com\"}" });
+    try testing.expectEqual(@as(u16, 429), limited.status);
+    const codes_at_capacity = try rig.ctx.fx.db.prepare(
+        "SELECT count(*), count(*) FILTER (WHERE used_at IS NULL) FROM email_codes WHERE email = 'a@example.com'",
+    );
+    defer codes_at_capacity.finalize();
+    try testing.expect(try codes_at_capacity.step());
+    try testing.expectEqual(@as(i64, 2), codes_at_capacity.int(0));
+    try testing.expectEqual(@as(i64, 1), codes_at_capacity.int(1));
+    var watchdog = try testing.io.concurrent(Capture.releaseAfterTimeout, .{ &capture, testing.io });
+    defer watchdog.cancel(testing.io);
+    queue.shutdown(testing.io);
+    try testing.expectEqual(@as(usize, 0), queue.len);
+    try testing.expectEqual(@as(usize, 2), capture.started.load(.acquire));
+    try testing.expectEqual(@as(usize, 2), capture.cancelled.load(.monotonic));
+    try testing.expectEqual(@as(usize, 0), capture.invalid.load(.monotonic));
+    const closed = try rig.send(.{ .pattern = "/api/auth/email/request", .body = "{\"email\":\"a@example.com\"}" });
+    try testing.expectEqualStrings(known.body, closed.body);
+    try testing.expectEqual(@as(usize, 0), queue.len);
 }
 
 const QuickSink = struct {
@@ -985,4 +1090,123 @@ test "auth routes: a wrong code costs the same and answers the same for a known 
         try testing.expectEqual(known_down.status, unknown_down.status);
         try testing.expectEqualStrings(known_down.body, unknown_down.body);
     }
+}
+
+test "desktop HTTP: login, WebAuthn step-up and denial bind the right browser and native sessions" {
+    const rig = try Rig.create(null);
+    defer rig.destroy();
+    const browser = try rig.enrollOwner();
+    const verifier = "1234567890123456789012345678901234567890123";
+    const state = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA";
+    const callback = "http://127.0.0.1:49153/desktop/callback";
+    const create_path = "/api/auth/desktop/requests";
+    const approve_path = "/api/auth/desktop/requests/:id/approve";
+    const redeem_path = "/api/auth/desktop/redeem";
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(verifier, &hash, .{});
+    var challenge: [43]u8 = undefined;
+    _ = std.base64.url_safe_no_pad.Encoder.encode(&challenge, &hash);
+    const request_body = try rig.fmt("{{\"purpose\":\"login\",\"codeChallengeMethod\":\"S256\",\"state\":\"{s}\",\"callbackUri\":\"{s}\",\"codeChallenge\":\"{s}\"}}", .{ state, callback, &challenge });
+    try expectError(try rig.send(.{ .pattern = create_path, .origin = "https://other.invalid", .body = request_body }), 403, "forbidden");
+    try expectError(try rig.send(.{ .pattern = create_path, .extra_headers = &.{.{ "authorization", "Bearer hmob_opaque" }}, .body = request_body }), 403, "forbidden");
+    try expectError(try rig.send(.{ .pattern = create_path, .cookie = "harness_session", .body = request_body }), 403, "forbidden");
+    const created = try rig.post(create_path, request_body, null);
+    try testing.expectEqual(@as(u16, 201), created.status);
+    const id = (try created.json(rig.alloc())).object.get("requestId").?.string;
+    const url = try rig.fmt("{s}/{s}", .{ create_path, id });
+    const describe_path = "/api/auth/desktop/requests/:id";
+    const params: []const [2][]const u8 = &.{.{ "id", id }};
+    try expectError(try rig.send(.{ .method = .GET, .pattern = describe_path, .url = url, .params = params, .origin = "https://other.invalid" }), 404, "not_found");
+    const described = try rig.send(.{ .method = .GET, .pattern = describe_path, .url = url, .params = params });
+    try testing.expectEqual(@as(u16, 200), described.status);
+    try testing.expectEqual(@as(usize, 2), (try described.json(rig.alloc())).object.count());
+    const approve_url = try rig.fmt("{s}/approve", .{url});
+    var approval: Req = .{ .pattern = approve_path, .url = approve_url, .params = params, .body = "{}" };
+    try expectError(try rig.send(approval), 401, "unauthorized");
+    approval.cookie = browser.cookie();
+    approval.extra_headers = &.{.{ "accept", "application/json" }};
+    try expectError(try rig.send(approval), 403, "forbidden");
+    const me = try rig.get("/api/auth/me", browser.cookie());
+    const session_id = (try me.json(rig.alloc())).object.get("session").?.object.get("id").?.string;
+    approval.extra_headers = &.{ .{ "accept", "application/json" }, .{ "x-harness-browser-session", session_id } };
+    approval.body = "{\"proof\":true}";
+    try expectError(try rig.send(approval), 400, "invalid_body");
+    approval.body = "{}";
+    const decided = try rig.send(approval);
+    try testing.expectEqual(@as(u16, 200), decided.status);
+    try testing.expectEqual(@as(?[]const u8, null), decided.location);
+    const redirect_url = (try decided.json(rig.alloc())).object.get("redirect").?.string;
+    const code_start = callback.len + "?code=".len;
+    try testing.expect(std.mem.startsWith(u8, redirect_url, callback ++ "?code="));
+    const code = redirect_url[code_start..][0..43];
+    try testing.expectEqualStrings("&state=" ++ state, redirect_url[code_start + 43 ..]);
+    const grant = try rig.fmt("{{\"code\":\"{s}\",\"codeVerifier\":\"{s}\",\"state\":\"{s}\",\"callbackUri\":\"{s}\"}}", .{ code, verifier, state, callback });
+    const redemption = try rig.post(redeem_path, grant, null);
+    try testing.expectEqual(@as(u16, 200), redemption.status);
+    try testing.expect(redemption.set_cookie != null);
+    try expectError(try rig.post(redeem_path, grant, null), 400, "invalid_grant");
+
+    const step_body = try rig.fmt("{{\"purpose\":\"step_up\",\"codeChallengeMethod\":\"S256\",\"state\":\"{s}\",\"callbackUri\":\"{s}\",\"codeChallenge\":\"{s}\"}}", .{ state, callback, &challenge });
+    const native_token = redemption.cookie()["harness_session=".len..];
+    const native_before = (try sessions.lookup(&rig.ctx.fx.app, rig.alloc(), native_token, @import("../ids.zig").nowMs(testing.io))).?;
+    try testing.expectEqual(@as(?i64, null), native_before.step_up_at);
+    const step = try rig.post(create_path, step_body, redemption.cookie());
+    try testing.expectEqual(@as(u16, 201), step.status);
+    const step_id = (try step.json(rig.alloc())).object.get("requestId").?.string;
+    const step_params: []const [2][]const u8 = &.{.{ "id", step_id }};
+    const options_path = "/api/auth/desktop/requests/:id/passkey-options";
+    const choices = try rig.send(.{
+        .pattern = options_path,
+        .url = try rig.fmt("{s}/{s}/passkey-options", .{ create_path, step_id }),
+        .params = step_params,
+        .body = "{}",
+        .cookie = browser.cookie(),
+        .extra_headers = approval.extra_headers,
+    });
+    try testing.expectEqual(@as(u16, 200), choices.status);
+    const challenge_id = (try choices.json(rig.alloc())).object.get("challengeId").?.string;
+    const recorded = try rig.vector("es256: step-up with UV required, counter 2");
+    try rig.swapChallenge(challenge_id, recorded.input.challenge);
+    approval.params = step_params;
+    approval.url = try rig.fmt("{s}/{s}/approve", .{ create_path, step_id });
+    approval.body = try rig.assertion(recorded, challenge_id);
+    const step_decided = try rig.send(approval);
+    try testing.expectEqual(@as(u16, 200), step_decided.status);
+    const step_redirect = (try step_decided.json(rig.alloc())).object.get("redirect").?.string;
+    const step_grant = try rig.fmt("{{\"code\":\"{s}\",\"codeVerifier\":\"{s}\",\"state\":\"{s}\",\"callbackUri\":\"{s}\"}}", .{ step_redirect[code_start..][0..43], verifier, state, callback });
+    try expectError(try rig.post(redeem_path, step_grant, browser.cookie()), 400, "invalid_grant");
+    const step_redemption = try rig.post(redeem_path, step_grant, redemption.cookie());
+    try testing.expectEqual(@as(u16, 200), step_redemption.status);
+    try testing.expectEqual(@as(?[]const u8, null), step_redemption.set_cookie);
+    const native_after = (try sessions.lookup(&rig.ctx.fx.app, rig.alloc(), native_token, @import("../ids.zig").nowMs(testing.io))).?;
+    try testing.expectEqualStrings(native_before.id, native_after.id);
+    try testing.expect(native_after.step_up_at != null);
+
+    const to_deny = try rig.post(create_path, request_body, null);
+    try testing.expectEqual(@as(u16, 201), to_deny.status);
+    const denied_id = (try to_deny.json(rig.alloc())).object.get("requestId").?.string;
+    const denied = try rig.send(.{
+        .pattern = "/api/auth/desktop/requests/:id/deny",
+        .url = try rig.fmt("{s}/{s}/deny", .{ create_path, denied_id }),
+        .params = &.{.{ "id", denied_id }},
+        .cookie = browser.cookie(),
+        .body = "{}",
+    });
+    try testing.expectEqual(@as(u16, 302), denied.status);
+    try testing.expectEqualStrings(callback ++ "?error=access_denied&state=" ++ state, denied.location.?);
+}
+
+test "desktop HTTP: malformed create requests exhaust only their rate bucket" {
+    const rig = try Rig.create(null);
+    defer rig.destroy();
+    var limiter = middleware.RateLimiter.init(testing.allocator, &rig.ctx.fx.app, false);
+    defer limiter.deinit();
+    rig.server.throttle = limiter.throttle();
+    for (0..10) |_| {
+        try expectError(try rig.post("/api/auth/desktop/requests", "{}", null), 400, "invalid_body");
+    }
+    const limited = try rig.post("/api/auth/desktop/requests", "{}", null);
+    try expectError(limited, 429, "rate_limited");
+    try testing.expect(limited.retry_after != null);
+    try expectError(try rig.post("/api/auth/desktop/redeem", "{}", null), 400, "invalid_grant");
 }

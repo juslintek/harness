@@ -17,6 +17,7 @@ class MemoryViewModel(
 
     private val _state = MutableStateFlow(MemoryState())
     val state: StateFlow<MemoryState> = _state.asStateFlow()
+    private var facetsGeneration = 0L
 
     init {
         wsFlow?.let { flow ->
@@ -52,9 +53,19 @@ class MemoryViewModel(
     fun updateEditorDraft(body: String, title: String? = null) { _state.value = _state.value.copy(editorDraftBody = body, editorTitle = title ?: _state.value.editorTitle) }
 
     fun loadFacets(orgSlug: String = _state.value.orgSlug) {
+        val generation = ++facetsGeneration
         viewModelScope.launch {
-            try { _state.value = _state.value.copy(facets = repository.getFacets(orgSlug)) }
-            catch (e: Exception) { if (e is CancellationException) throw e; _state.value = _state.value.copy(error = e.message) }
+            try {
+                val facets = repository.getFacets(orgSlug)
+                if (generation == facetsGeneration && _state.value.orgSlug == orgSlug) {
+                    _state.value = _state.value.copy(facets = facets)
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (generation == facetsGeneration && _state.value.orgSlug == orgSlug) {
+                    _state.value = _state.value.copy(error = e.message)
+                }
+            }
         }
     }
 

@@ -45,16 +45,34 @@ struct Notice: View {
     }
 }
 
-/// Deciding, starting and stopping need a passkey check this app cannot do, so the browser has to.
 struct StepUpNotice: View {
+    @Environment(AppModel.self) private var app
+    let client: APIClient
     let url: URL
+    let canActNow: () -> Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Notice(title: "This needs a passkey check",
-                   message: "The app cannot ask for a passkey. Open it in the browser, sign in there and do it from that page.",
+                   message: "Verify this session in the browser, then return and choose the action again.",
                    isError: true)
-            Button("Open in Browser") { NSWorkspace.shared.open(url) }
+            HStack {
+                Button("Verify in Browser") {
+                    Task {
+                        await app.verifyMonitorAction(client: client, canActNow: canActNow,
+                                                      openBrowser: openSystemBrowser)
+                    }
+                }
+                .disabled(app.authorizingInBrowser || !canActNow())
+                Button("Open in Browser") { NSWorkspace.shared.open(url) }
+            }
+            if app.authorizingInBrowser {
+                ProgressView("Waiting for browser verification").controlSize(.small)
+                Button("Cancel Browser Verification") { app.cancelBrowserAuthorization() }
+            }
+            if let message = app.errorMessage {
+                Notice(title: "Browser verification", message: message, isError: true)
+            }
         }
     }
 }

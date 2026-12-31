@@ -1,0 +1,62 @@
+[
+  {
+    "installCommand": "curl -fsSL https://github.com/juslintek/harness/releases/latest/download/install.sh | sh",
+    "label": "macOS Service (launchd)",
+    "notes": [
+      "Built-in macOS sandbox-exec (srt) isolates every agent worktree.",
+      "Installs ~/Library/LaunchAgents/dev.harness.server.plist."
+    ],
+    "platform": "macos",
+    "role": "full_server",
+    "serviceCommand": "harness service install --port 4100",
+    "summary": "Runs the full Harness control plane and sandbox-exec agent workers as a LaunchAgent."
+  },
+  {
+    "installCommand": "curl -fsSL https://github.com/juslintek/harness/releases/latest/download/install.sh | sh",
+    "label": "Linux Service (systemd)",
+    "notes": [
+      "Requires bubblewrap (bwrap), socat, and ripgrep (rg) for sandboxed agent runs.",
+      "Installs ~/.config/systemd/user/harness.service."
+    ],
+    "platform": "linux",
+    "role": "full_server",
+    "serviceCommand": "harness service install --port 4100",
+    "summary": "Runs the full Harness control plane and bubblewrap agent workers as a systemd user unit."
+  },
+  {
+    "installCommand": "curl -fsSL https://github.com/juslintek/harness/releases/latest/download/install.sh | sh",
+    "label": "Windows (WSL2)",
+    "notes": [
+      "Use the Linux installer inside WSL2. There is no native Windows server download.",
+      "Use a paired Linux or macOS worker for sandboxed agent runs."
+    ],
+    "platform": "windows",
+    "role": "control_plane",
+    "serviceCommand": "~/.local/bin/harness service install --port 4100",
+    "summary": "Run both commands inside a WSL2 Linux distribution with systemd enabled."
+  },
+  {
+    "installCommand": "Download harness-android-debug.apk from https://github.com/juslintek/harness/releases/latest",
+    "label": "Android APK (Control-Plane Hub)",
+    "notes": [
+      "Serves board, chat, memory, and client pairing over LAN or Tailscale.",
+      "Coding agent CLIs execute on paired macOS/Linux peers (Android has no bubblewrap)."
+    ],
+    "platform": "android",
+    "role": "control_plane",
+    "serviceCommand": "Open Harness app -> Host server on this Android device",
+    "summary": "Hosts the Harness control-plane hub inside an Android Foreground Service."
+  },
+  {
+    "installCommand": "On a Mac, run xcodegen generate in the ios directory. Open Harness.xcodeproj in Xcode, select your signing team and run on your device. The release IPA is unsigned.",
+    "label": "iOS App (Remote Setup + Foreground Hub)",
+    "notes": [
+      "iOS suspends background TCP servers and forbids local claude/codex subprocesses.",
+      "Recommended: use the iOS wizard to set up a Mac, Linux, Windows, or Android host and scan its QR code."
+    ],
+    "platform": "ios",
+    "role": "foreground_hub",
+    "serviceCommand": "Open Harness app -> Onboarding Wizard -> Start Local Hub or Set Up Remote Host",
+    "summary": "Provisions/connects to a remote server, or runs a foreground-only local hub on iPhone/iPad."
+  }
+]

@@ -625,7 +625,7 @@ public sealed class BoardView : UserControl, IDisposable
         if (error is ApiException { Kind: ApiErrorKind.Transport or ApiErrorKind.Decoding } || IsAmbiguousWriteError(error))
             return "The write result is unknown. Refresh the board and inspect the task before resubmitting.";
         if (error is ApiException { Status: 403, Error: "step_up_required" })
-            return "This action needs passkey confirmation. Native confirmation is not available yet.";
+            return "This action needs passkey confirmation. Open Account, choose Verify identity in browser, then return to the board and retry this action.";
         if (error is ApiException { Status: 403, HolderId: not null } checkout)
             return checkout.HolderId.Length == 0
                 ? "The server refused this action because the task is not currently held. Refreshing task state."

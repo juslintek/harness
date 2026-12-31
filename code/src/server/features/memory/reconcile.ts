@@ -3,6 +3,7 @@ import { lstatSync, readdirSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { hashText } from "./frontmatter";
 import { getIndexedByDisk, removeIndexed } from "./index-repo";
+import { hasReservedDisk } from "./note-reservations";
 import { syncOutside } from "./outside";
 import { diskToLocated } from "./paths";
 import { readNoteFile, vaultDir } from "./vault";
@@ -56,7 +57,7 @@ function stillMissing(home: string, disk: string): boolean {
 function dropMissing(db: Database, home: string, seen: Set<string>): number {
   let removed = 0;
   for (const { disk } of db.query<{ disk: string }, []>("SELECT disk FROM notes").all()) {
-    if (seen.has(disk)) continue;
+    if (seen.has(disk) || hasReservedDisk(db, disk)) continue;
     // The shared path leaves the outside delete audit row; a row it cannot map is dropped as before.
     syncSafely(db, home, disk);
     // Recreated since the snapshot: syncOutside just indexed it, so the row must stay.
@@ -86,6 +87,7 @@ export function reconcile(
     if (loc === null || (loc.orgId !== null && !orgs.has(loc.orgId))) continue;
     // Seen before reading: a file deleted mid-walk keeps its row until the next reconcile.
     seen.add(disk);
+    if (hasReservedDisk(db, disk)) continue;
     const text = readNoteFile(home, disk);
     // Unreadable (mode 000, swapped for a FIFO): treated as gone, so the row and audit entry go too.
     if (text === null) {

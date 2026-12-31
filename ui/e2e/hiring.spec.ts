@@ -143,6 +143,17 @@ test("an admin scores a candidate while the request is scoring", async ({ page, 
   await first.getByLabel("honesty (1 to 5)").selectOption("3");
   await expect(save).toBeEnabled();
   await first.getByLabel("Notes (optional)").fill("Strong on queues");
+  stack.sql(
+    "UPDATE scorecards SET notes = ? WHERE candidate_id = ? AND scorer_id = ?",
+    "clear about limits and assumptions",
+    "cd2",
+    seeded.meId,
+  );
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText(/fit 4, depth 3, honesty 5/)).toContainText(
+    "clear about limits and assumptions",
+  );
+  await expect(first.getByLabel("Notes (optional)")).toHaveValue("Strong on queues");
   await save.click();
   await expect(first.getByText(/fit 5, depth 2, honesty 3/)).toContainText("Strong on queues");
 });

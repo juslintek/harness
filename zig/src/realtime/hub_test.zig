@@ -339,6 +339,72 @@ test "realtime: a nudge reaches the subscribed topic and nobody else" {
     try testing.expectEqualStrings("{\"type\":\"dashboard\"}", (try runs.readText(2000)).text());
 }
 
+test "run listener publishes chat and task changes to the existing WebSocket audiences" {
+    const auth_fixture = @import("../auth/fixture.zig");
+    const requests = @import("../http/run_listener_test.zig");
+    const Listener = @import("../http/run_listener.zig").Listener;
+    const tokens = @import("../mcp/tokens.zig");
+
+    const db = try auth_fixture.Fixture.create(testing.allocator, testing.io);
+    defer db.destroy();
+    try db.addUser("u-admin", true);
+    try db.addUser("u-member", false);
+    try db.run(
+        \\INSERT INTO orgs (id, slug, name, created_at) VALUES ('0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', 'fixture', 'Fixture', 1);
+        \\INSERT INTO members (id, org_id, kind, user_id, handle, display_name, role, created_at) VALUES
+        \\('writer', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', 'human', 'u-admin', 'writer', 'Writer', 'owner', 1),
+        \\('observer', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', 'human', 'u-member', 'observer', 'Observer', 'member', 1);
+        \\INSERT INTO projects (id, org_id, key, name, created_at) VALUES ('project', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', 'P', 'Project', 1);
+        \\INSERT INTO tasks (id, org_id, project_id, number, title, status, rank, created_by, created_at, updated_at)
+        \\VALUES ('task', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', 'project', 1, 'Task', 'todo', 1, 'writer', 1, 1);
+        \\INSERT INTO channels (id, org_id, kind, name, created_at) VALUES ('private', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', 'group', 'Private', 1);
+        \\INSERT INTO channel_members (channel_id, member_id) VALUES ('private', 'writer');
+    );
+    const token = try tokens.mint(&db.app, "fixture", &.{ .chat, .board }, .{
+        .member = .{ .member_id = "writer", .org_id = uuid_a },
+    }, 1);
+
+    const fixture = try Fixture.start(.{ .tick_ms = 20 });
+    defer fixture.stop();
+    const callback_token = try @import("../auth/sessions.zig").newToken(testing.io);
+    const listener = try Listener.start(testing.allocator, testing.io, .{ .app = &db.app, .deps = .{}, .hub = &fixture.hub }, &callback_token, &token);
+    defer listener.deinit();
+
+    var writer = try Peer.connect(fixture.port);
+    defer writer.close();
+    try writer.subscribe("?topic=org:" ++ uuid_a, "s-admin");
+    var observer = try Peer.connect(fixture.port);
+    defer observer.close();
+    try observer.subscribe("?topic=org:" ++ uuid_a, "s-member");
+    var runs = try Peer.connect(fixture.port);
+    defer runs.close();
+    try runs.subscribe("?topic=runs", "s-admin");
+    try fixture.waitForConnections(3);
+
+    try requests.expectResponse(listener.port(), .{
+        .path = "/mcp",
+        .token = &callback_token,
+        .body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"chat_post\",\"arguments\":{\"channel\":\"private\",\"body\":\"fixture chat\"}}}",
+    }, 200, "\"text\":\"{\\\"id\\\":\\\"");
+    const chat = try writer.readText(2000);
+    try testing.expect(std.mem.startsWith(u8, chat.text(), "{\"type\":\"chat\",\"channelId\":\"private\",\"messageId\":\""));
+
+    try requests.expectResponse(listener.port(), .{
+        .path = "/mcp",
+        .token = &callback_token,
+        .body = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"task_comment\",\"arguments\":{\"task\":\"task\",\"body\":\"fixture comment\"}}}",
+    }, 200, "\"text\":\"ok\"");
+    const task = "{\"type\":\"task\",\"projectId\":\"project\",\"taskId\":\"task\",\"kind\":\"commented\"}";
+    try testing.expectEqualStrings(task, (try writer.readText(2000)).text());
+    try testing.expectEqualStrings(task, (try observer.readText(2000)).text());
+
+    _ = try fixture.hub.registry.publish("org:" ++ uuid_a, .dashboard);
+    _ = try fixture.hub.registry.publish("runs", .dashboard);
+    for ([_]*Peer{ &writer, &observer, &runs }) |peer| {
+        try testing.expectEqualStrings("{\"type\":\"dashboard\"}", (try peer.readText(2000)).text());
+    }
+}
+
 test "realtime: the upgrade is refused with the TS status and body" {
     const fixture = try Fixture.start(.{ .tick_ms = 20 });
     defer fixture.stop();

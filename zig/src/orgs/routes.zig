@@ -6,6 +6,7 @@ const agent_specs = @import("../agents/specs.zig");
 const body_mod = @import("body.zig");
 const codes = @import("../auth/codes.zig");
 const fail = @import("fail.zig");
+const grant_effects = @import("grant_effects.zig");
 const gitcheck = @import("gitcheck.zig");
 const guard = @import("guard.zig");
 const headers = @import("../http/headers.zig");
@@ -14,6 +15,7 @@ const members = @import("members.zig");
 const ops = @import("ops.zig");
 const repo = @import("repo.zig");
 const routes = @import("../http/routes.zig");
+const sqlite = @import("../db/sqlite.zig");
 
 const Args = guard.Args;
 
@@ -91,12 +93,23 @@ pub fn createProject(call: *routes.Call) anyerror!void {
 
 pub fn grant(call: *routes.Call) anyerror!void {
     const args = try argsFor(body_mod.Grant, call, try body_mod.grant(call.req.arena, bodyText(call)));
-    try respond(call, 200, fail.inTx(call.services.app, args, ops.grant));
+    try applyGrant(call, args, ops.grant);
 }
 
 pub fn revoke(call: *routes.Call) anyerror!void {
     const args = try argsFor(body_mod.Revoke, call, try body_mod.revoke(call.req.arena, bodyText(call)));
-    try respond(call, 200, fail.inTx(call.services.app, args, ops.revoke));
+    try applyGrant(call, args, ops.revoke);
+}
+
+fn applyGrant(call: *routes.Call, args: anytype, comptime mutate: anytype) !void {
+    const Classify = struct {
+        fn apply(db: sqlite.Db, input: @TypeOf(args)) !grant_effects.Effects {
+            return mutate(db, input) catch |err| return fail.classify(db, err);
+        }
+    };
+    const effects = grant_effects.commit(call.services, args, Classify.apply) catch |err| return fail.send(call.res, err);
+    grant_effects.publish(call, args.id, effects);
+    try headers.sendJson(call.res, .{ .ok = true });
 }
 
 pub fn addHuman(call: *routes.Call) anyerror!void {

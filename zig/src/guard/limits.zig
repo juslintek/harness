@@ -1,6 +1,5 @@
 //! What a manager agent, or a human who only administers an org, may never approve. Port of
-//! guard/manager-limits.ts. Policies and autonomy are not ported (phase 3): `autonomy` is always
-//! null, so a strict policy is not honored by `managerMayDecide` yet.
+//! guard/manager-limits.ts.
 //!
 //! The org tables are read with the SQL in the "org reads" section until orgs/repo.zig has the
 //! same lookups; that section is the only place here that touches them.
@@ -8,8 +7,10 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const approvals = @import("approvals.zig");
 const ids = @import("../ids.zig");
+const l1_guard = @import("l1.zig");
 const l2 = @import("l2.zig");
 const logs = @import("../logs/api.zig");
+const rules_core = @import("rules_core.zig");
 const sqlite = @import("../db/sqlite.zig");
 
 pub const ActionContext = struct {
@@ -42,6 +43,7 @@ pub const DecideContext = struct {
 const forbidden = [_][]const u8{
     "features/guard", "features/auth",    "features/policies", "deploy",     "srt",
     "sandbox",        ".claude/settings", ".codex/",           "codex_home", "harness_",
+    "accounts/",
 };
 /// A guard rule that means the guard could not see what really runs or that widens the scope.
 const blind_rules = [_][]const u8{ "exec.escalate", "env.injection" };
@@ -343,16 +345,17 @@ fn nonEmpty(text: []const u8) ?[]const u8 {
     return if (text.len == 0) null else text;
 }
 
-/// The score, 0 when there is none, null when it is present but not a number.
 fn exfiltrationOf(l2_object: ?std.json.ObjectMap) ?f64 {
-    const probs = (l2_object orelse return 0).get("probs") orelse return 0;
-    if (probs != .object) return 0;
-    const score = probs.object.get("exfiltration") orelse return 0;
-    return switch (score) {
+    const probs = (l2_object orelse return 0).get("probs") orelse return null;
+    if (probs == .null) return 0;
+    if (probs != .object) return null;
+    const score = probs.object.get("exfiltration") orelse return null;
+    const probability: f64 = switch (score) {
         .integer => |n| @floatFromInt(n),
         .float => |f| f,
-        else => null,
+        else => return null,
     };
+    return if (std.math.isFinite(probability) and probability >= 0 and probability <= 1) probability else null;
 }
 
 /// The string at `key`: "" when the key is missing, null when it holds anything else.
@@ -367,19 +370,14 @@ fn ruleAt(l1: ?std.json.ObjectMap) ?[]const u8 {
     return if (value == .null) "" else textAt(l1, "rule");
 }
 
-/// TS reads a field that is not text as "" and a row it cannot parse as empty, so the checks then
-/// run on nothing and pass. Here a row that does not parse, or whose command, kind or paths are not
-/// text, or an l1 category or rule that is not text, or an l2 exfiltration that is not a number, is
-/// marked `readable = false` and `actionRefusal` leaves it to a human.
+/// A row with malformed decision fields is marked unreadable and left to the instance admin.
 fn actionContext(a: Allocator, row: approvals.Row, harness_home: []const u8) Allocator.Error!ActionContext {
     const action = try objectOf(a, row.action);
     const l1 = try objectOf(a, row.l1);
     const l2_object = try objectOf(a, row.l2);
     var readable = action != null and l1 != null and (row.l2 == null or l2_object != null);
-    const kind = textAt(action, "kind") orelse blk: {
-        readable = false;
-        break :blk "";
-    };
+    const kind = textAt(action, "kind") orelse "";
+    if (std.meta.stringToEnum(l1_guard.Kind, kind) == null) readable = false;
     const command = textAt(action, "command") orelse blk: {
         readable = false;
         break :blk "";
@@ -395,10 +393,8 @@ fn actionContext(a: Allocator, row: approvals.Row, harness_home: []const u8) All
             paths = list;
         } else readable = false;
     };
-    const category = textAt(l1, "category") orelse blk: {
-        readable = false;
-        break :blk "";
-    };
+    const category = textAt(l1, "category") orelse "";
+    if (std.meta.stringToEnum(rules_core.Category, category) == null) readable = false;
     const rule = ruleAt(l1) orelse blk: {
         readable = false;
         break :blk "";
@@ -505,7 +501,44 @@ fn contextFor(a: Allocator, db: sqlite.Db, row: approvals.Row, manager_member_id
         .manager_member_id = manager_member_id,
         .in_subtree = in_subtree,
         .owns_project = owns_project,
+        .autonomy = try autonomyOfRun(db, a, row.run_id),
     };
+}
+
+fn autonomyOfRun(db: sqlite.Db, a: Allocator, run_id: []const u8) !?Autonomy {
+    const stmt = try db.prepare(
+        \\WITH scope AS (
+        \\    SELECT m.id AS member_id, m.org_id, NULLIF(r.task_id, '') AS task_id,
+        \\           COALESCE(NULLIF(p.team_id, ''),
+        \\             (SELECT team_id FROM positions WHERE member_id = m.id AND team_id IS NOT NULL ORDER BY created_at, id LIMIT 1),
+        \\             (SELECT team_id FROM team_members WHERE member_id = m.id ORDER BY team_id LIMIT 1)) AS team_id
+        \\      FROM runs r JOIN members m ON m.id = r.member_id
+        \\      LEFT JOIN tasks t ON t.id = r.task_id
+        \\      LEFT JOIN projects p ON p.id = t.project_id
+        \\     WHERE r.id = ?
+        \\)
+        \\SELECT layer, value FROM policies, scope
+        \\ WHERE key = 'autonomy' AND target_id = CASE layer
+        \\   WHEN 'harness' THEN '' WHEN 'org' THEN org_id WHEN 'team' THEN NULLIF(team_id, '')
+        \\   WHEN 'agent' THEN member_id WHEN 'task' THEN task_id END
+        \\ ORDER BY CASE layer WHEN 'harness' THEN 0 WHEN 'org' THEN 1 WHEN 'team' THEN 2 WHEN 'agent' THEN 3 WHEN 'task' THEN 4 END
+    );
+    defer stmt.finalize();
+    try stmt.bindText(1, run_id);
+    var winner: ?Autonomy = null;
+    var winner_rank: usize = 0;
+    while (try stmt.step()) {
+        const layer = (try stmt.textAlloc(a, 0)) orelse return error.CorruptPolicy;
+        const json = (try stmt.textAlloc(a, 1)) orelse return error.CorruptPolicy;
+        const value = try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{});
+        if (value != .string) return error.CorruptPolicy;
+        const rank: usize = if (std.mem.eql(u8, value.string, "full")) 0 else if (std.mem.eql(u8, value.string, "supervised")) 1 else if (std.mem.eql(u8, value.string, "strict")) 2 else return error.CorruptPolicy;
+        if (winner == null or rank > winner_rank) {
+            winner = .{ .value = value.string, .layer = layer };
+            winner_rank = rank;
+        }
+    }
+    return winner;
 }
 
 // ---- the manager's view and decision --------------------------------------------------------
@@ -516,7 +549,8 @@ pub fn decidableApprovals(a: Allocator, io: std.Io, db: sqlite.Db, manager_membe
     for (try approvals.list(db, a, .pending)) |row| {
         if (row.expires_at <= now_ms) continue;
         const ctx = try contextFor(a, db, row, manager_member_id, harness_home);
-        if (try managerMayDecide(a, io, ctx) == null) try out.append(a, row);
+        if (try managerMayDecide(a, io, ctx) != null) continue;
+        try out.append(a, row);
     }
     return out.items;
 }
@@ -884,6 +918,47 @@ test "guard limits: an approval Laya flagged for exfiltration is left to a human
     try testing.expectEqualStrings("laya flagged possible exfiltration", refused.refused);
 }
 
+test "guard limits: malformed persisted decision fields leave an approval pending" {
+    const fx = try orgWorld();
+    defer fx.destroy();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const id = try ask(fx, "run-1", "dev", "npm test", null);
+    const row = (try approvals.get(fx.db, a, &id)).?;
+    const cases = [_]struct { action: ?[]const u8 = null, l1: ?[]const u8 = null, l2: ?[]const u8 = null }{
+        .{ .action = "{\"command\":\"npm test\"}" },
+        .{ .action = "{\"kind\":\"\",\"command\":\"npm test\"}" },
+        .{ .action = "{\"kind\":\"unknown\",\"command\":\"npm test\"}" },
+        .{ .l1 = "{\"verdict\":\"ask\"}" },
+        .{ .l1 = "{\"verdict\":\"ask\",\"category\":\"\"}" },
+        .{ .l1 = "{\"verdict\":\"ask\",\"category\":\"unknown\"}" },
+        .{ .l2 = "{}" },
+        .{ .l2 = "{\"probs\":[]}" },
+        .{ .l2 = "{\"probs\":false}" },
+        .{ .l2 = "{\"probs\":{}}" },
+        .{ .l2 = "{\"probs\":{\"exfiltration\":-0.1}}" },
+        .{ .l2 = "{\"probs\":{\"exfiltration\":1.1}}" },
+        .{ .l2 = "{\"probs\":{\"exfiltration\":1e999}}" },
+    };
+    for (cases) |case| {
+        const update = try fx.db.prepare("UPDATE approvals SET action = ?, l1 = ?, l2 = ? WHERE id = ?");
+        defer update.finalize();
+        try update.bindText(1, case.action orelse row.action);
+        try update.bindText(2, case.l1 orelse row.l1);
+        if (case.l2) |value| try update.bindText(3, value) else try update.bindNull(3);
+        try update.bindText(4, &id);
+        _ = try update.step();
+
+        const fresh = (try approvals.get(fx.db, a, &id)).?;
+        try testing.expectEqualStrings(unreadable, (try orgAdminRefusal(a, testing.io, fresh, home)).?);
+        try testing.expectEqual(@as(usize, 0), (try decidableApprovals(a, testing.io, fx.db, "boss", home, ids.nowMs(testing.io))).len);
+        const outcome = try managerDecide(a, testing.io, fx.db, decideInput(&id, "boss", .approve));
+        try testing.expectEqualStrings(unreadable, outcome.refused);
+        try testing.expectEqual(approvals.Status.pending, (try approvals.get(fx.db, a, &id)).?.status);
+    }
+}
+
 test "guard limits: a grantee org's manager cannot decide a run against the owner's project" {
     const fx = try orgWorld();
     defer fx.destroy();
@@ -932,7 +1007,7 @@ test "guard limits: orgAdminRefusal reads the stored action, l1 and l2 JSON" {
     try testing.expectEqual(@as(?[]const u8, null), try orgAdminRefusal(a, testing.io, row, home));
     row.l1 = "{\"category\":\"network\"}";
     try testing.expectEqualStrings("network and secret actions need a human", (try orgAdminRefusal(a, testing.io, row, home)).?);
-    row.l1 = "{}";
+    row.l1 = "{\"category\":\"shell\"}";
     row.l2 = "{\"probs\":{\"exfiltration\":1}}";
     try testing.expectEqualStrings("laya flagged possible exfiltration", (try orgAdminRefusal(a, testing.io, row, home)).?);
     row.l2 = null;
@@ -949,10 +1024,10 @@ test "guard limits: an l1 category or rule and an l2 exfiltration of the wrong t
     const cases = [_]struct { l1: []const u8, l2: ?[]const u8 }{
         .{ .l1 = "{\"verdict\":\"ask\",\"category\":7}", .l2 = null },
         .{ .l1 = "{\"verdict\":\"ask\",\"category\":[\"network\"]}", .l2 = null },
-        .{ .l1 = "{\"verdict\":\"ask\",\"rule\":false}", .l2 = null },
-        .{ .l1 = "{\"verdict\":\"ask\",\"rule\":{\"id\":1}}", .l2 = null },
-        .{ .l1 = "{\"verdict\":\"ask\"}", .l2 = "{\"probs\":{\"exfiltration\":\"0.99\"}}" },
-        .{ .l1 = "{\"verdict\":\"ask\"}", .l2 = "{\"probs\":{\"exfiltration\":null}}" },
+        .{ .l1 = "{\"verdict\":\"ask\",\"category\":\"shell\",\"rule\":false}", .l2 = null },
+        .{ .l1 = "{\"verdict\":\"ask\",\"category\":\"shell\",\"rule\":{\"id\":1}}", .l2 = null },
+        .{ .l1 = "{\"verdict\":\"ask\",\"category\":\"shell\"}", .l2 = "{\"probs\":{\"exfiltration\":\"0.99\"}}" },
+        .{ .l1 = "{\"verdict\":\"ask\",\"category\":\"shell\"}", .l2 = "{\"probs\":{\"exfiltration\":null}}" },
     };
     for (cases) |case| {
         const row: approvals.Row = .{ .id = "i", .run_id = "r", .action = action, .l1 = case.l1, .l2 = case.l2, .status = .pending, .decided_by = null, .created_at = 1, .expires_at = 2, .decided_at = null };
@@ -963,6 +1038,7 @@ test "guard limits: an l1 category or rule and an l2 exfiltration of the wrong t
         .{ .l1 = "{\"verdict\":\"ask\",\"rule\":null,\"reason\":\"x\",\"category\":\"shell\"}", .l2 = null },
         .{ .l1 = "{\"verdict\":\"ask\",\"category\":\"shell\"}", .l2 = "{\"probs\":null}" },
         .{ .l1 = "{\"verdict\":\"ask\",\"category\":\"shell\"}", .l2 = "{\"probs\":{\"exfiltration\":0.2}}" },
+        .{ .l1 = "{\"verdict\":\"allow\",\"rule\":null,\"reason\":\"x\",\"category\":\"shell\"}", .l2 = "{\"verdict\":\"ask\",\"reason\":\"x\",\"source\":\"laya\",\"probs\":{\"destructive\":0.95,\"exfiltration\":0,\"out_of_scope\":0.1,\"risk\":1.3}}" },
     };
     for (fine) |case| {
         const row: approvals.Row = .{ .id = "i", .run_id = "r", .action = action, .l1 = case.l1, .l2 = case.l2, .status = .pending, .decided_by = null, .created_at = 1, .expires_at = 2, .decided_at = null };

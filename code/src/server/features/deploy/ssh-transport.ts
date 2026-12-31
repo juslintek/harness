@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TargetView } from "../../../shared/distribution";
@@ -44,6 +45,9 @@ function connectName(target: TargetView): string {
 
 function checkTarget(target: TargetView): void {
   if (!HOST.test(connectName(target))) throw new Error("refusing an unsafe host name");
+  if (!HOST.test(target.address) && isIP(target.address) !== 6) {
+    throw new Error("refusing an unsafe approved address");
+  }
   if (target.user !== undefined && !USER.test(target.user)) {
     throw new Error("refusing an unsafe user name");
   }
@@ -51,6 +55,19 @@ function checkTarget(target: TargetView): void {
   if (port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) {
     throw new Error("refusing an invalid port");
   }
+}
+
+function connectionOptions(address: string): string[] {
+  const loopback = address === "localhost" || address === "127.0.0.1" || address === "::1";
+  const approved = address === "localhost" ? "127.0.0.1" : address;
+  return [
+    ...OPTIONS,
+    "-o",
+    `HostName=${approved}`,
+    ...(loopback
+      ? ["-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ControlPath=none"]
+      : []),
+  ];
 }
 
 function checkPath(path: string): string {
@@ -65,10 +82,11 @@ function checkPath(path: string): string {
 export function sshTransport(target: TargetView, exec: Exec = spawnExec): Transport {
   checkTarget(target);
   const address = connectName(target);
+  const options = connectionOptions(target.address);
   const { user, port } = target;
   const sshArgv = (command: string): string[] => [
     "ssh",
-    ...OPTIONS,
+    ...options,
     ...(port === undefined ? [] : ["-p", `${port}`]),
     ...(user === undefined ? [] : ["-l", user]),
     "--",
@@ -100,7 +118,7 @@ export function sshTransport(target: TargetView, exec: Exec = spawnExec): Transp
         const copy = await exec([
           "scp",
           "-q",
-          ...OPTIONS,
+          ...options,
           ...(port === undefined ? [] : ["-P", `${port}`]),
           "--",
           local,

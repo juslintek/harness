@@ -113,9 +113,10 @@ test(
         }),
       });
       expect(reuse.status).toBe(403);
+      await kit.transport.stop();
       noSecretCopied(kit, invite);
     } finally {
-      kit.transport.stop();
+      await kit.transport.stop();
     }
   },
   BUILD_TIMEOUT_MS,

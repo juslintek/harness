@@ -648,6 +648,7 @@ test("a delayed desktop 401 cannot redirect a newer SPA route to sign-in", async
   const callback = await callbackListener(randomBytes(32).toString("base64url"));
   try {
     await signIn(page, stack, { email: "stale-401@example.com", name: "Stale 401 user" });
+    await page.waitForLoadState("networkidle");
     await observeMeJsonProcessing(page);
     const url = await createLoginRequest(
       stack,
@@ -675,6 +676,9 @@ test("a delayed desktop 401 cannot redirect a newer SPA route to sign-in", async
     );
     await page.evaluate(() => (location.hash = "#/desktop/authorize/not-a-canonical-request-id"));
     await expect(page).toHaveURL(/#\/desktop\/authorize\/not-a-canonical-request-id$/);
+    await expect(
+      page.getByText("This authorization request is unavailable.").first(),
+    ).toBeVisible();
     const responseFinished = page.waitForEvent("requestfinished", {
       predicate: (request) => new URL(request.url()).pathname === "/api/auth/me",
     });

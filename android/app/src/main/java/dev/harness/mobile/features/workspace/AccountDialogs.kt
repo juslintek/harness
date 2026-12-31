@@ -7,6 +7,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.harness.mobile.theme.ActionPill
 import dev.harness.mobile.theme.StudioNorthTheme
@@ -59,11 +60,12 @@ fun AddInstanceDialog(
 @Composable
 fun RegisterPushDialog(
     onDismiss: () -> Unit,
-    onConfirm: (String, String) -> Unit
+    onConfirm: (String, String, String?) -> Unit
 ) {
     val colors = StudioNorthTheme.colors
     var relayUrl by remember { mutableStateOf("https://relay.example.com") }
     var pushToken by remember { mutableStateOf("") }
+    var relaySecret by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -83,12 +85,20 @@ fun RegisterPushDialog(
                     label = { Text("Device Push Token") },
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = relaySecret,
+                    onValueChange = { relaySecret = it },
+                    label = { Text("Relay signing key (optional)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
             ActionPill(
                 text = "Register",
-                onClick = { onConfirm(relayUrl, pushToken) }
+                onClick = { onConfirm(relayUrl, pushToken, relaySecret.ifEmpty { null }) }
             )
         },
         dismissButton = {

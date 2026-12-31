@@ -8,6 +8,8 @@
 //! Everything goes through the home directory handle, so the checks and the opens name the same
 //! directory even if a path component is swapped afterwards.
 const std = @import("std");
+const fs_identity = @import("../fs_identity.zig");
+const home_transfer = @import("../auth/home_transfer.zig");
 
 const Dir = std.Io.Dir;
 const Pid = std.c.pid_t;
@@ -35,6 +37,42 @@ pub const HomeLock = struct {
     pid: u64,
     released: bool = false,
 
+    pub fn assertHeld(owner: *const HomeLock) !void {
+        if (owner.released) return error.LockReleased;
+        const pid = std.math.cast(u64, std.c.getpid()) orelse return error.InvalidPid;
+        if (owner.pid != pid) return error.LockNotOwned;
+        try takeMutex(owner.io, owner.home, takeover_attempts, takeover_delay_ms);
+        defer dropMutex(owner.io, owner.home);
+        if ((try lockPid(owner.io, owner.home)) != owner.pid) return error.LockNotOwned;
+    }
+
+    pub fn assertDirectory(owner: *const HomeLock, directory: Dir) !void {
+        try owner.assertHeld();
+        const source = fs_identity.descriptorIdentity(owner.home) catch return error.HomeIdentityUnknown;
+        const destination = fs_identity.descriptorIdentity(directory) catch return error.HomeIdentityUnknown;
+        if (source.device != destination.device or source.inode != destination.inode) return error.HomeIdentityMismatch;
+    }
+
+    pub fn moveToDirectory(owner: *HomeLock, directory: Dir) !HomeLock {
+        try owner.assertDirectory(directory);
+        var moved = owner.*;
+        moved.home = directory;
+        owner.released = true;
+        return moved;
+    }
+
+    pub fn transferVerified(owner: *HomeLock, authorization: *home_transfer.Authorization) !void {
+        if (owner.released) return error.LockReleased;
+        const pid = std.math.cast(u64, std.c.getpid()) orelse return error.InvalidPid;
+        if (owner.pid != pid) return error.LockNotOwned;
+        try takeMutex(owner.io, owner.home, takeover_attempts, takeover_delay_ms);
+        defer dropMutex(owner.io, owner.home);
+        if ((try lockPid(owner.io, owner.home)) != owner.pid) return error.LockNotOwned;
+        const recipient = try authorization.consumePublication(owner.home);
+        owner.released = true;
+        try writeLock(owner.io, owner.home, recipient);
+    }
+
     /// Idempotent. Only removes a lock that still holds our pid: after a release another server
     /// may own the file, and a late shutdown path must not delete its lock.
     pub fn release(lock: *HomeLock) void {
@@ -57,6 +95,14 @@ pub const HomeLock = struct {
 /// two seconds, remove it if no server is starting), plus I/O errors.
 pub fn acquire(io: std.Io, home: Dir, held: *Held) !HomeLock {
     return acquireWith(io, home, held, takeover_attempts, takeover_delay_ms);
+}
+
+pub fn adoptVerified(io: std.Io, home: Dir, authorization: *home_transfer.Authorization) !HomeLock {
+    try takeMutex(io, home, takeover_attempts, takeover_delay_ms);
+    defer dropMutex(io, home);
+    const recipient = try authorization.consumeAdoption(home);
+    if ((try lockPid(io, home)) != recipient) return error.LockNotOwned;
+    return .{ .io = io, .home = home, .pid = recipient };
 }
 
 fn acquireWith(io: std.Io, home: Dir, held: *Held, attempts: usize, delay_ms: i64) !HomeLock {
@@ -352,4 +398,52 @@ test "lock: racing threads in one process produce exactly one owner" {
     try std.testing.expectEqual(@as(u32, 7), race.refused.load(.monotonic));
     try std.testing.expectEqual(@as(u32, 0), race.failed.load(.monotonic));
     try expectAbsent(tmp.dir, mutex_name);
+}
+
+test "lock: local owner moves only to the same directory once" {
+    const io = std.testing.io;
+    var home = std.testing.tmpDir(.{});
+    defer home.cleanup();
+    var other = std.testing.tmpDir(.{});
+    defer other.cleanup();
+    var held: Held = .{};
+    var owner = try acquire(io, home.dir, &held);
+    defer owner.release();
+    try owner.assertHeld();
+    try std.testing.expectError(error.HomeIdentityMismatch, owner.moveToDirectory(other.dir));
+    try owner.assertHeld();
+    const duplicate = try home.dir.openDir(io, ".", .{});
+    defer duplicate.close(io);
+    var moved = try owner.moveToDirectory(duplicate);
+    defer moved.release();
+    try std.testing.expectError(error.LockReleased, owner.assertHeld());
+    try std.testing.expectError(error.LockReleased, owner.moveToDirectory(duplicate));
+    owner.release();
+    try moved.assertHeld();
+    moved.release();
+    try expectAbsent(home.dir, lock_name);
+}
+
+test "lock: held validation rejects altered pid missing and unreadable locks" {
+    const io = std.testing.io;
+    var home = std.testing.tmpDir(.{});
+    defer home.cleanup();
+    var held: Held = .{};
+    var owner = try acquire(io, home.dir, &held);
+    defer owner.release();
+    const pid = owner.pid;
+    owner.pid = pid + 1;
+    try std.testing.expectError(error.LockNotOwned, owner.assertHeld());
+    owner.pid = pid;
+    try home.dir.writeFile(io, .{ .sub_path = lock_name, .data = "1\n" });
+    try std.testing.expectError(error.LockNotOwned, owner.assertHeld());
+    try home.dir.deleteFile(io, lock_name);
+    try std.testing.expectError(error.LockNotOwned, owner.assertHeld());
+    try home.dir.symLink(io, "missing", lock_name, .{});
+    try std.testing.expectError(error.NotRegularFile, owner.assertHeld());
+    try home.dir.deleteFile(io, lock_name);
+}
+
+test {
+    _ = @import("../auth/home_transfer_test.zig");
 }

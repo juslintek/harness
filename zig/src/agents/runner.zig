@@ -7,6 +7,7 @@
 //! reader of the ACP lane does the same), and stderr is its last 2000 bytes.
 const std = @import("std");
 const process_mod = @import("../runtimes/process.zig");
+const raw_process = @import("../runtimes/raw_process.zig");
 const specs = @import("specs.zig");
 
 const Io = std.Io;
@@ -70,6 +71,19 @@ pub const Runner = struct {
     }
 };
 
+pub const LogoutCleanup = struct {
+    failure: ?raw_process.Failure = null,
+
+    pub fn retry(self: *LogoutCleanup) error{LogoutExitUnconfirmed}!bool {
+        if (self.failure) |*failure| {
+            if (failure.survivor != null) _ = failure.retryCleanup();
+            if (failure.survivor != null or failure.cleanup_error != null) return error.LogoutExitUnconfirmed;
+        } else return false;
+        self.failure = null;
+        return true;
+    }
+};
+
 /// The real thing: spawns the command with `base_env` plus the extras.
 pub const ProcessRunner = struct {
     gpa: std.mem.Allocator,
@@ -80,6 +94,44 @@ pub const ProcessRunner = struct {
 
     pub fn runner(self: *ProcessRunner) Runner {
         return .{ .ctx = self, .run_fn = runOne, .run_raw_fn = runRawOne };
+    }
+
+    pub fn runLogout(
+        self: *ProcessRunner,
+        arena: std.mem.Allocator,
+        argv: []const []const u8,
+        timeout_ms: i64,
+        extra: []const specs.EnvPair,
+        cleanup: *LogoutCleanup,
+    ) error{LogoutExitUnconfirmed}!bool {
+        std.debug.assert(cleanup.failure == null);
+        if (argv.len == 0) return false;
+        var env = self.base_env.clone(self.gpa) catch return false;
+        defer env.deinit();
+        for (extra) |pair| env.put(pair.name, pair.value) catch return false;
+        const quiet = [_][]const u8{ "/bin/sh", "-c", "exec \"$@\" >/dev/null 2>&1", "account-logout" };
+        const command = arena.alloc([]const u8, quiet.len + argv.len) catch return false;
+        @memcpy(command[0..quiet.len], &quiet);
+        @memcpy(command[quiet.len..], argv);
+        switch (raw_process.run(self.gpa, self.io, .{
+            .argv = command,
+            .cwd = ".",
+            .env = &env,
+            .stdout_limit = 0,
+            .stderr_limit = 0,
+            .timeout = .{ .raw = .fromMilliseconds(timeout_ms), .clock = .awake },
+        })) {
+            .completed => |outcome| {
+                self.gpa.free(outcome.stdout);
+                self.gpa.free(outcome.stderr);
+                return outcome.term == .exited and outcome.term.exited == 0;
+            },
+            .failed => |failure| {
+                if (failure.survivor == null and failure.cleanup_error == null) return false;
+                cleanup.failure = failure;
+                return error.LogoutExitUnconfirmed;
+            },
+        }
     }
 
     fn runRawOne(ctx: *anyopaque, arena: std.mem.Allocator, argv: []const []const u8, timeout_ms: i64, extra: []const specs.EnvPair) Error!Out {

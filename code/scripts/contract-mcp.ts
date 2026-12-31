@@ -1,4 +1,7 @@
-import { mcpHandler, mintRunToken } from "../src/server/features/mcp/api";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { populateTools } from "../src/server/features/mcp/server";
 import { registerApprovalTools } from "../src/server/features/mcp/tools-approvals";
 import { registerBoardTools } from "../src/server/features/mcp/tools-board";
 import { registerChatTools } from "../src/server/features/mcp/tools-chat";
@@ -55,30 +58,25 @@ async function toolScopes(): Promise<Map<string, string>> {
   return scopes;
 }
 
-async function listTools(): Promise<{
-  tools: { name: string; description?: string; inputSchema: unknown }[];
-}> {
-  const kit = bootApi();
-  const token = mintRunToken(kit.db, "dump-run", ["report"]);
-  const handler = mcpHandler(
-    kit.db,
+async function listTools() {
+  const server = new McpServer({ name: "harness", version: "1.0.0" });
+  populateTools(
+    server,
+    bootApi().db,
+    { runId: "dump-run", scopes: [], memberId: null, orgId: null, candidateId: null },
     { onReport: () => {}, harnessHome: "/unused", tracking: {} as never },
-    1,
+    new Set(),
   );
-  const res = await handler(
-    new Request("http://127.0.0.1:1/", {
-      method: "POST",
-      headers: {
-        host: "127.0.0.1:1",
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-    }),
-  );
-  const body = (await res.json()) as { result: Awaited<ReturnType<typeof listTools>> };
-  return body.result;
+  const client = new Client({ name: "contract", version: "1" });
+  const [reader, writer] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(writer);
+    await client.connect(reader);
+    return await client.listTools();
+  } finally {
+    await client.close();
+    await server.close();
+  }
 }
 
 export async function mcpTools(): Promise<string> {

@@ -1,7 +1,9 @@
 package dev.harness.mobile
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -124,10 +126,12 @@ class HarnessEndToEndTest {
 
         // Wait for authenticated shell
         composeRule.waitUntil(timeoutMillis = 10_000) {
-            runCatching {
-                composeRule.onNodeWithTag("tab.approvals").assertIsDisplayed()
-            }.isSuccess
+            val pairingErrors = composeRule.onAllNodes(hasTestTag("pair.error")).fetchSemanticsNodes()
+            pairingErrors.firstOrNull()?.let { throw AssertionError(it.config[SemanticsProperties.Text].joinToString()) }
+            composeRule.onAllNodes(hasTestTag("tab.approvals")).fetchSemanticsNodes().isNotEmpty()
         }
+
+        composeRule.onNodeWithTag("tab.approvals").assertIsDisplayed()
 
         // 2. Approvals step-up
         if (isLiveServer && darkTheme) {
@@ -157,6 +161,11 @@ class HarnessEndToEndTest {
 
         // 3. Board columns & task sheet
         composeRule.onNodeWithTag("tab.board").performClick()
+        if (!isLiveServer) {
+            val inProgressTab = "In Progress (1)"
+            composeRule.waitUntilExactlyOneExists(hasText(inProgressTab), timeoutMillis = 8_000)
+            composeRule.onNodeWithText(inProgressTab).performClick()
+        }
         val boardTitle = if (isLiveServer) "Verify offline approval banner" else "Setup Mobile Fixtures"
         val boardDesc = if (isLiveServer) "Show expiry countdown for Guard approvals." else "Create deterministic fixtures for mobile client"
         composeRule.waitUntilExactlyOneExists(hasText(boardTitle), timeoutMillis = 8_000)

@@ -15,6 +15,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
@@ -29,7 +30,7 @@ class MockHarnessServer {
     private var approvalDecided = false
     private val extraChatMessages = mutableListOf<JsonObject>()
 
-    private lateinit var meRaw: String
+    private lateinit var me: JsonObject
     private lateinit var approvalsArr: JsonArray
     private lateinit var boardObj: JsonObject
     private lateinit var runDetailObj: JsonObject
@@ -56,7 +57,7 @@ class MockHarnessServer {
     }
 
     private fun loadFixtures() {
-        meRaw = loadAsset("me.json")
+        me = json.parseToJsonElement(loadAsset("me.json")).jsonObject
         approvalsArr = json.parseToJsonElement(loadAsset("approvals.json")).jsonArray
         boardObj = json.parseToJsonElement(loadAsset("board-tasks.json")).jsonObject
         runDetailObj = json.parseToJsonElement(loadAsset("run-detail.json")).jsonObject
@@ -67,13 +68,18 @@ class MockHarnessServer {
 
     private fun verifyEcdsaP256(spkiBase64: String, canonicalPayload: String, signatureBase64: String): Boolean {
         return try {
-            val spkiBytes = Base64.getDecoder().decode(spkiBase64)
+            val spkiBytes = Base64.getUrlDecoder().decode(spkiBase64)
             val pubKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(spkiBytes))
-            val sigBytes = Base64.getDecoder().decode(signatureBase64)
+            val sigBytes = Base64.getUrlDecoder().decode(signatureBase64)
+            if (sigBytes.size != 64) return false
+            val r = BigInteger(1, sigBytes.copyOfRange(0, 32)).toByteArray()
+            val s = BigInteger(1, sigBytes.copyOfRange(32, 64)).toByteArray()
+            val der = byteArrayOf(0x30, (r.size + s.size + 4).toByte(), 0x02, r.size.toByte()) +
+                r + byteArrayOf(0x02, s.size.toByte()) + s
             val sig = Signature.getInstance("SHA256withECDSA")
             sig.initVerify(pubKey)
             sig.update(canonicalPayload.toByteArray(Charsets.UTF_8))
-            sig.verify(sigBytes)
+            sig.verify(der)
         } catch (_: Exception) {
             false
         }
@@ -99,9 +105,10 @@ class MockHarnessServer {
                     """{"challengeId":"chg_step_1","nonce":"nonce_step_1"}"""
                 )
                 path == "/api/auth/mobile/step-up/verify" && method == "POST" -> handleStepUpVerify(bodyStr)
-                path == "/api/auth/me" -> okJson(meRaw)
+                path == "/api/auth/me" -> okJson(me.toString())
                 path == "/api/halt" -> okJson("""{"halted":true}""")
-                path == "/api/approvals" -> okJson(buildLiveApprovals())
+                path == "/api/approvals" ->
+                    okJson(buildLiveApprovals(request.requestUrl?.queryParameter("status")))
                 path.startsWith("/api/approvals/") && method == "POST" ->
                     handleApprovalDecision()
                 path == "/api/orgs/alice" -> okJson(buildOrgDetail())
@@ -113,6 +120,8 @@ class MockHarnessServer {
                 path == "/api/runs" -> okJson(buildJsonArray { add(runDetailObj["run"]!!) }.toString())
                 path.startsWith("/api/runs/") -> okJson(runDetailObj.toString())
                 path == "/api/orgs/alice/channels" -> okJson(chatObj["channels"]!!.toString())
+                path.startsWith("/api/channels/") && path.endsWith("/members") && method == "GET" ->
+                    okJson(chatObj.getValue("members").toString())
                 path.startsWith("/api/channels/") && path.endsWith("/messages") && method == "GET" ->
                     okJson(buildChatMessages())
                 path.startsWith("/api/channels/") && path.endsWith("/messages") && method == "POST" ->
@@ -136,12 +145,16 @@ class MockHarnessServer {
         val spki = obj["publicKeySpki"]?.jsonPrimitive?.content ?: ""
         val sig = obj["signature"]?.jsonPrimitive?.content ?: ""
         val challengeId = obj["challengeId"]?.jsonPrimitive?.content ?: ""
-        val payload = "Harness|pair|1|$baseUrl|$challengeId|nonce_pair_1"
+        val payload = "harness-mobile-pair-v1|$baseUrl|$challengeId|nonce_pair_1"
         if (!verifyEcdsaP256(spki, payload, sig)) {
             return MockResponse().setResponseCode(401).setBody("""{"error":"invalid_signature"}""")
         }
         devicePublicKeySpki = spki
-        return okJson("""{"token":"tok_e2e_mobile"}""")
+        return okJson(buildJsonObject {
+            put("token", "tok_e2e_mobile")
+            put("deviceId", me.getValue("devices").jsonArray.first().jsonObject.getValue("id"))
+            put("user", me.getValue("user"))
+        }.toString())
     }
 
     private fun handleStepUpVerify(bodyStr: String): MockResponse {
@@ -149,7 +162,8 @@ class MockHarnessServer {
         val sig = obj["signature"]?.jsonPrimitive?.content ?: ""
         val challengeId = obj["challengeId"]?.jsonPrimitive?.content ?: ""
         val spki = devicePublicKeySpki ?: ""
-        val payload = "Harness|step-up|1|$baseUrl|tok_e2e_mobile|$challengeId|nonce_step_1"
+        val sessionId = me.getValue("session").jsonObject.getValue("id").jsonPrimitive.content
+        val payload = "harness-mobile-stepup-v1|$baseUrl|$sessionId|$challengeId|nonce_step_1"
         if (!verifyEcdsaP256(spki, payload, sig)) {
             return MockResponse().setResponseCode(401).setBody("""{"error":"invalid_step_up_signature"}""")
         }
@@ -168,7 +182,7 @@ class MockHarnessServer {
         return okJson("""{"ok":true}""")
     }
 
-    private fun buildLiveApprovals(): String {
+    private fun buildLiveApprovals(status: String?): String {
         val futureExpiry = System.currentTimeMillis() + 300_000L
         val updated = buildJsonArray {
             approvalsArr.forEach { el ->
@@ -179,19 +193,21 @@ class MockHarnessServer {
                 if (approvalDecided && id == "app_019318894978701388bb69b7f5256011") {
                     nextMap["status"] = JsonPrimitive("approved")
                 }
-                add(JsonObject(nextMap))
+                if (status == null || nextMap["status"]?.jsonPrimitive?.content == status) {
+                    add(JsonObject(nextMap))
+                }
             }
         }
         return updated.toString()
     }
 
     private fun buildOrgDetail(): String = buildJsonObject {
-        put("org", json.parseToJsonElement(meRaw).jsonObject["orgs"]!!.jsonArray[0])
+        put("org", me["orgs"]!!.jsonArray[0])
         put("projects", buildJsonArray {
             add(buildJsonObject {
                 put("id", "prj_019318894978701388bb69b7f5256006")
                 put("orgId", "org_019318894978701388bb69b7f5256003")
-                put("slug", "mobile")
+                put("key", "mobile")
                 put("name", "Mobile Harness")
             })
         })

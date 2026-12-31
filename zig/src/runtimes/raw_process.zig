@@ -18,8 +18,10 @@ pub const Options = struct {
     cwd: []const u8,
     env: *const std.process.Environ.Map,
     stdout_limit: usize,
+    truncate_stdout: bool = false,
     stderr_limit: usize,
     timeout: Io.Clock.Duration,
+    stdin: ?Io.File = null,
     abort: ?*Io.Event = null,
     reader_gate: ?*ReaderGate = null,
 };
@@ -341,7 +343,27 @@ const kill_wait_ms: i64 = 2000;
 
 pub fn run(gpa: std.mem.Allocator, io: Io, options: Options) Outcome {
     if (options.timeout.clock != .awake or options.timeout.raw.nanoseconds <= 0) return .{ .failed = .{ .cause = error.InvalidTimeout } };
-    const stdout_size = std.math.add(usize, options.stdout_limit, 1) catch return .{ .failed = .{ .cause = error.OutputLimitTooLarge } };
+    var stdin = options.stdin;
+    var owned_stdin: ?Io.File = null;
+    defer if (owned_stdin) |file| file.close(io);
+    if (stdin) |file| {
+        // dup2(fd, fd) leaves CLOEXEC set, and child setup can overwrite the stdio slots.
+        if (file.handle <= std.posix.STDERR_FILENO) {
+            var handle: std.posix.fd_t = undefined;
+            while (true) {
+                handle = std.c.fcntl(file.handle, std.c.F.DUPFD_CLOEXEC, @as(c_int, 3));
+                switch (std.posix.errno(handle)) {
+                    .SUCCESS => break,
+                    .INTR => continue,
+                    else => return .{ .failed = .{ .cause = error.StdinDuplicateFailed } },
+                }
+            }
+            owned_stdin = .{ .handle = handle, .flags = file.flags };
+            stdin = owned_stdin;
+        }
+    }
+    const stdout_overflow_probe: usize = if (options.truncate_stdout) 0 else 1;
+    const stdout_size = std.math.add(usize, options.stdout_limit, stdout_overflow_probe) catch return .{ .failed = .{ .cause = error.OutputLimitTooLarge } };
     const stderr_size = std.math.add(usize, options.stderr_limit, 1) catch return .{ .failed = .{ .cause = error.OutputLimitTooLarge } };
     const start = Io.Clock.Timestamp.now(io, .awake);
     const deadline_ns = std.math.add(i96, start.raw.nanoseconds, options.timeout.raw.nanoseconds) catch return .{ .failed = .{ .cause = error.InvalidTimeout } };
@@ -371,7 +393,7 @@ pub fn run(gpa: std.mem.Allocator, io: Io, options: Options) Outcome {
         .argv = options.argv,
         .cwd = .{ .path = options.cwd },
         .environ_map = options.env,
-        .stdin = .ignore,
+        .stdin = if (stdin) |file| .{ .file = file } else .ignore,
         .stdout = .pipe,
         .stderr = .pipe,
         .pgid = 0,
@@ -543,7 +565,7 @@ fn pump(command: *Command, capture: *Capture, file: Io.File) anyerror!void {
         }
         const available = capture.bytes.len - capture.used;
         const amount = @min(available, bytes.len);
-        const first_bytes = capture.used == 0;
+        const first_bytes = capture.used == 0 and amount != 0;
         @memcpy(capture.bytes[capture.used..][0..amount], bytes[0..amount]);
         capture.used += amount;
         if (first_bytes) {
@@ -557,6 +579,91 @@ fn pump(command: *Command, capture: *Capture, file: Io.File) anyerror!void {
             capture.failure = if (capture.bytes.ptr == command.stdout.bytes.ptr) error.StdoutTooLong else error.StderrTooLong;
             return;
         }
+    }
+}
+
+test "raw process: passes borrowed fd zero through exec" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env = std.process.Environ.Map.init(allocator);
+    defer env.deinit();
+    const marker = "HARNESS_RAW_PROCESS_CLOSED_STDIN_TEST";
+    const payload = "descriptor zero reached the child";
+    if (std.c.getenv(marker) != null) {
+        try tmp.dir.writeFile(io, .{ .sub_path = "stdin", .data = payload });
+        const runner_stdin = Io.File.stdin();
+        const backup_handle = std.c.fcntl(runner_stdin.handle, std.c.F.DUPFD_CLOEXEC, @as(c_int, 3));
+        if (backup_handle < 0) return error.TestStdinBackupFailed;
+        const backup = Io.File{ .handle = backup_handle, .flags = runner_stdin.flags };
+        defer backup.close(io);
+        defer if (std.c.dup2(backup.handle, runner_stdin.handle) < 0) {
+            std.process.exit(1);
+        };
+        runner_stdin.close(io);
+        const input = try tmp.dir.openFile(io, "stdin", .{});
+        defer input.close(io);
+        try std.testing.expectEqual(std.posix.STDIN_FILENO, input.handle);
+        try std.testing.expectEqual(@as(c_int, std.posix.FD_CLOEXEC), std.c.fcntl(input.handle, std.c.F.GETFD));
+        const outcome = run(allocator, io, .{
+            .argv = &.{"/bin/cat"},
+            .cwd = "/",
+            .env = &env,
+            .stdin = input,
+            .stdout_limit = payload.len,
+            .stderr_limit = 512,
+            .timeout = .{ .raw = .fromSeconds(2), .clock = .awake },
+        });
+        switch (outcome) {
+            .completed => |child| {
+                defer allocator.free(child.stdout);
+                defer allocator.free(child.stderr);
+                try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, child.term);
+                try std.testing.expectEqualStrings(payload, child.stdout);
+            },
+            .failed => |failure| return failure.cause,
+        }
+        try std.testing.expectEqual(@as(c_int, std.posix.FD_CLOEXEC), std.c.fcntl(input.handle, std.c.F.GETFD));
+        try Io.File.stdout().writeStreamingAll(io, payload);
+        return;
+    }
+
+    // Run only this test in a disposable copy of the test runner before closing fd zero.
+    const index = for (builtin.test_functions, 0..) |test_function, index| {
+        if (std.mem.endsWith(u8, test_function.name, "raw process: passes borrowed fd zero through exec")) break index;
+    } else return error.MissingTestEntrypoint;
+    {
+        const input = try tmp.dir.createFile(io, "request", .{});
+        defer input.close(io);
+        var buffer: [64]u8 = undefined;
+        var writer = input.writerStreaming(io, &buffer);
+        const client = std.zig.Client{ .in = Io.Reader.ending, .out = &writer.interface };
+        try client.serveRunTest(@intCast(index));
+        try client.serveBodylessMessage(.exit);
+    }
+    const input = try tmp.dir.openFile(io, "request", .{});
+    defer input.close(io);
+    const executable = try std.process.executablePathAlloc(io, allocator);
+    defer allocator.free(executable);
+    try env.put(marker, "1");
+    switch (run(allocator, io, .{
+        .argv = &.{ executable, "--listen=-" },
+        .cwd = ".",
+        .env = &env,
+        .stdin = input,
+        .stdout_limit = 1024,
+        .stderr_limit = 4096,
+        .timeout = .{ .raw = .fromSeconds(5), .clock = .awake },
+    })) {
+        .completed => |child| {
+            defer allocator.free(child.stdout);
+            defer allocator.free(child.stderr);
+            try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, child.term);
+            try std.testing.expectEqualStrings("", child.stderr);
+            try std.testing.expect(std.mem.find(u8, child.stdout, payload) != null);
+        },
+        .failed => |failure| return failure.cause,
     }
 }
 
@@ -591,6 +698,31 @@ test "raw process: rejects one byte beyond each stream limit" {
     defer allocator.free(stderr_script);
     try expectFailure(runShell(stderr_script, 2, 2, .fromSeconds(2), null), error.StderrTooLong);
     try expectPidFileGone(tmp.dir, "descendant.pid");
+}
+
+test "raw process: bounded stdout prefix drains excess and preserves exit status" {
+    const allocator = std.testing.allocator;
+    var env = std.process.Environ.Map.init(allocator);
+    defer env.deinit();
+    const outcome = run(allocator, std.testing.io, .{
+        .argv = &.{ "/bin/sh", "-c", "printf abc; /bin/dd if=/dev/zero bs=16384 count=16 2>/dev/null; printf done >&2; exit 7" },
+        .cwd = "/",
+        .env = &env,
+        .stdout_limit = 2,
+        .truncate_stdout = true,
+        .stderr_limit = 4,
+        .timeout = .{ .raw = .fromSeconds(2), .clock = .awake },
+    });
+    switch (outcome) {
+        .completed => |result| {
+            defer allocator.free(result.stdout);
+            defer allocator.free(result.stderr);
+            try std.testing.expectEqualStrings("ab", result.stdout);
+            try std.testing.expectEqualStrings("done", result.stderr);
+            try std.testing.expectEqual(std.process.Child.Term{ .exited = 7 }, result.term);
+        },
+        .failed => |failure| return failure.cause,
+    }
 }
 
 test "raw process: natural exit drains delayed stdout through the overflow byte" {

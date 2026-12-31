@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { getCandidate, interviewOpen, recordCardAnswer } from "../hiring/api";
+import { interviewOpen, recordCardAnswer } from "../hiring/api";
 import { findMemberByHandle, getMember } from "../orgs/api";
 import { ensureProfile, profileOfMember, submitCard } from "../profiles/api";
 import { defineCandidateTool, defineTool, fail, type ToolEnv } from "./tools-kit";
@@ -46,11 +46,25 @@ function registerCandidateSubmit(server: McpServer, env: ToolEnv): void {
     env,
     { name: "profile_card_submit", description: CARD_DESCRIPTION, shape: cardShape },
     (ctx, a) => {
-      const cand = getCandidate(ctx.db, ctx.candidateId);
-      if (!cand || !interviewOpen(ctx.db, cand.id)) return fail("interview is closed");
-      const out = submit(ctx.db, cand.profileId, a.card);
-      recordCardAnswer(ctx.db, cand.id, ctx.runId);
-      return out;
+      return ctx.db
+        .transaction(() => {
+          const candidate = ctx.db
+            .query<{ profile_id: string }, [string, string]>(`
+          SELECT p.id AS profile_id FROM hire_candidates c
+          JOIN hire_requests h ON h.id = c.request_id
+          JOIN profiles p ON p.id = c.profile_id AND p.org_id = h.org_id
+          WHERE c.id = ? AND h.org_id = ?
+            AND NOT EXISTS (SELECT 1 FROM members m WHERE m.profile_id = p.id)
+            AND NOT EXISTS (SELECT 1 FROM hire_candidates other WHERE other.profile_id = p.id AND other.id != c.id)
+        `)
+            .get(ctx.candidateId, ctx.orgId);
+          if (!candidate || !interviewOpen(ctx.db, ctx.candidateId))
+            return fail("interview is closed");
+          const out = submit(ctx.db, candidate.profile_id, a.card);
+          recordCardAnswer(ctx.db, ctx.candidateId, ctx.runId);
+          return out;
+        })
+        .immediate();
     },
   );
 }

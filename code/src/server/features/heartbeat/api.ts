@@ -7,11 +7,11 @@ import { triageWake } from "../laya/api";
 import { appendEvent } from "../logs/api";
 import { startRetro } from "../memory/api";
 import { projectAccess } from "../orgs/api";
-import { onProposalChange } from "../policies/api";
+import { setProposalWakeWriter } from "../policies/api";
 import { isHalted, onRunEvent, type RunDeps } from "../runtimes/api";
 import { onApprovalResolved } from "./approval-wakes";
 import { runPending, sweepEnded } from "./executor";
-import { onPolicyChange } from "./policy-wakes";
+import { recordPolicyWakes } from "./policy-wakes";
 import {
   endedStartedRuns,
   failStartedWakes,
@@ -49,12 +49,18 @@ function listenForWakes(
     onRunEvent((_runId, event) => {
       if (event.kind === "run") kick();
     }),
-    onProposalChange((change) => {
-      try {
-        if (onPolicyChange(db, change)) kick();
-      } catch (err) {
-        report("policy trigger", err);
-      }
+    setProposalWakeWriter(db, (change) => {
+      const capLogs: Array<() => void> = [];
+      if (!recordPolicyWakes(db, change, capLogs)) return;
+      return () => {
+        try {
+          for (const log of capLogs) log();
+        } catch (err) {
+          report("policy wake diagnostics", err);
+        } finally {
+          kick();
+        }
+      };
     }),
     onApprovalChange((approval) => {
       try {

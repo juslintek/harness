@@ -91,11 +91,15 @@ const Step = enum { initialize, session_new, set_config, prompt, finished };
 
 const ConfigOption = struct { config_id: []const u8, value: []const u8 };
 
+const FrameKind = enum { control, session_request, permission_grant, permission_denial };
+
 const Run = struct {
     gpa: Allocator,
     io: Io,
     cfg: types.RunConfig,
     hooks: *const types.Hooks,
+    admit_write: ?Admission.Write,
+    abort: *Io.Event,
     process: *process_mod.Process,
     sink: updates.Sink,
     /// Everything the final outcome points at.
@@ -109,6 +113,7 @@ const Run = struct {
     option_index: usize = 0,
     deciding: usize = 0,
     last_touch_ms: i64,
+    init_deadline_ms: i64 = 0,
     fault: ?[]const u8 = null,
     /// The message of a JSON-RPC error response to a request of ours.
     agent_error: ?[]const u8 = null,
@@ -134,9 +139,16 @@ const Run = struct {
         run.sink.emit(event) catch |err| run.raise(err);
     }
 
-    fn send(run: *Run, value: anytype) !void {
+    fn send(run: *Run, value: anytype, kind: FrameKind) !void {
         const bytes = try std.json.Stringify.valueAlloc(run.gpa, value, .{});
         defer run.gpa.free(bytes);
+        if (run.admit_write != null or kind == .permission_grant or kind == .permission_denial) {
+            const write = switch (kind) {
+                .session_request, .permission_grant => run.admit_write,
+                .control, .permission_denial => null,
+            };
+            return run.writeWakeFrame(bytes, write, kind == .permission_grant);
+        }
         run.process.writeLine(bytes) catch |err| {
             // The child is gone; the stdout reader reports it and ends the conversation.
             if (!run.write_failure_logged) run.logError("write to agent failed: {t}", .{err});
@@ -144,18 +156,44 @@ const Run = struct {
         };
     }
 
-    fn request(run: *Run, method: []const u8, params: anytype) !void {
+    fn writeWakeFrame(run: *Run, bytes: []const u8, write: ?Admission.Write, granting: bool) !void {
+        const flags = try run.process.setNonblockingInput();
+        errdefer run.process.setInputFlags(flags) catch |err| run.logError("restore agent input flags failed: {t}", .{err});
+        const requires_active_run = write != null or granting;
+        const timeout = if (requires_active_run) run.cfg.idle_timeout_ms else @min(run.cfg.idle_timeout_ms, cancel_grace_ms);
+        const started = run.nowMs();
+        var written: usize = 0;
+        while (written <= bytes.len) {
+            const remaining = bytes[written..];
+            const ready = try run.process.inputReady();
+            if (requires_active_run and run.abort.isSet()) return error.RunAborted;
+            const count = if (!ready) 0 else if (write) |approved|
+                try approved(run.hooks.ctx, run.process, remaining)
+            else
+                try run.process.writeLinePart(remaining);
+            written += count;
+            if (written > bytes.len) break;
+            if (run.nowMs() - started >= timeout) return error.AgentInputTimeout;
+            if (count == 0) {
+                try run.io.sleep(.fromMilliseconds(15), .awake);
+            }
+        }
+        try run.process.setInputFlags(flags);
+    }
+
+    fn request(run: *Run, comptime method: []const u8, params: anytype) !void {
         const id = run.next_id;
         run.next_id += 1;
         run.pending_id = id;
-        try run.send(.{ .jsonrpc = "2.0", .id = id, .method = method, .params = params });
+        try run.send(.{ .jsonrpc = "2.0", .id = id, .method = method, .params = params }, if (comptime std.mem.startsWith(u8, method, "session/")) .session_request else .control);
     }
 
     fn notify(run: *Run, method: []const u8, params: anytype) !void {
-        try run.send(.{ .jsonrpc = "2.0", .method = method, .params = params });
+        try run.send(.{ .jsonrpc = "2.0", .method = method, .params = params }, .control);
     }
 
     fn startConversation(run: *Run) !void {
+        run.init_deadline_ms = run.nowMs() + run.cfg.idle_timeout_ms;
         try run.request("initialize", .{
             .protocolVersion = 1,
             .clientCapabilities = .{ .fs = .{ .readTextFile = false, .writeTextFile = false }, .terminal = false },
@@ -167,6 +205,11 @@ const Run = struct {
     fn advance(run: *Run, result: Value) !void {
         switch (run.step) {
             .initialize => {
+                if (run.hooks.on_initialize) |ready| {
+                    const version = updates.get(result, "protocolVersion");
+                    if (version != .integer or version.integer != 1) return error.InvalidAcpProtocolVersion;
+                    try ready(run.hooks.ctx);
+                }
                 if (run.cfg.spec.mode_option == null) {
                     run.emitOrLog(.{
                         .kind = .guard,
@@ -224,27 +267,65 @@ const Run = struct {
     }
 
     fn idleExpired(run: *Run) bool {
-        return run.deciding == 0 and run.nowMs() - run.last_touch_ms >= run.cfg.idle_timeout_ms;
+        return idleExpiredAt(run.step == .initialize, run.nowMs(), run.init_deadline_ms, run.deciding, run.last_touch_ms, run.cfg.idle_timeout_ms);
     }
 };
+
+fn newSessionServer(a: Allocator, mcp: types.RunConfig.Mcp) Allocator.Error!Value {
+    var server = std.json.ObjectMap.empty;
+    switch (mcp) {
+        .http => |http| {
+            try server.put(a, "type", .{ .string = "http" });
+            try server.put(a, "name", .{ .string = "harness" });
+            try server.put(a, "url", .{ .string = http.url });
+            var header = std.json.ObjectMap.empty;
+            try header.put(a, "name", .{ .string = "Authorization" });
+            try header.put(a, "value", .{ .string = try std.fmt.allocPrint(a, "Bearer {s}", .{http.token}) });
+            var headers = std.json.Array.init(a);
+            try headers.append(.{ .object = header });
+            try server.put(a, "headers", .{ .array = headers });
+        },
+        .stdio => |stdio| {
+            try server.put(a, "name", .{ .string = "harness" });
+            try server.put(a, "command", .{ .string = stdio.command });
+            var args = std.json.Array.init(a);
+            for (stdio.args) |arg| try args.append(.{ .string = arg });
+            try server.put(a, "args", .{ .array = args });
+            var env = std.json.Array.init(a);
+            for (stdio.env) |variable| {
+                var entry = std.json.ObjectMap.empty;
+                try entry.put(a, "name", .{ .string = variable.name });
+                try entry.put(a, "value", .{ .string = variable.value });
+                try env.append(.{ .object = entry });
+            }
+            try server.put(a, "env", .{ .array = env });
+        },
+    }
+    return .{ .object = server };
+}
+
+fn initDeadlineExpired(step: Step, now_ms: i64, deadline_ms: i64, cancellation_pending: bool) bool {
+    return step == .initialize and !cancellation_pending and now_ms >= deadline_ms;
+}
+
+fn initResponseAllowed(step: Step, cancellation_pending: bool) bool {
+    return step != .initialize or !cancellation_pending;
+}
+
+fn sessionActivityAllowed(step: Step) bool {
+    return step != .initialize;
+}
+
+fn idleExpiredAt(initializing: bool, now_ms: i64, init_deadline_ms: i64, deciding: usize, last_touch_ms: i64, timeout_ms: i64) bool {
+    if (initializing) return now_ms >= init_deadline_ms;
+    return deciding == 0 and now_ms - last_touch_ms >= timeout_ms;
+}
 
 fn newSessionParams(a: Allocator, cfg: types.RunConfig) Allocator.Error!Value {
     var params = std.json.ObjectMap.empty;
     try params.put(a, "cwd", .{ .string = cfg.cwd });
     var servers = std.json.Array.init(a);
-    if (cfg.mcp) |mcp| {
-        var server = std.json.ObjectMap.empty;
-        try server.put(a, "type", .{ .string = "http" });
-        try server.put(a, "name", .{ .string = "harness" });
-        try server.put(a, "url", .{ .string = mcp.url });
-        var header = std.json.ObjectMap.empty;
-        try header.put(a, "name", .{ .string = "Authorization" });
-        try header.put(a, "value", .{ .string = try std.fmt.allocPrint(a, "Bearer {s}", .{mcp.token}) });
-        var headers = std.json.Array.init(a);
-        try headers.append(.{ .object = header });
-        try server.put(a, "headers", .{ .array = headers });
-        try servers.append(.{ .object = server });
-    }
+    if (cfg.mcp) |mcp| try servers.append(try newSessionServer(a, mcp));
     try params.put(a, "mcpServers", .{ .array = servers });
     if (cfg.spec.claude_meta) {
         var env = std.json.ObjectMap.empty;
@@ -270,13 +351,30 @@ fn newSessionParams(a: Allocator, cfg: types.RunConfig) Allocator.Error!Value {
 /// Runs one prompt against a freshly spawned agent and returns how it ended. Whatever the way
 /// out, the agent's process group is gone and reaped when this returns.
 pub fn execute(gpa: Allocator, io: Io, cfg: types.RunConfig, hooks: *const types.Hooks, abort: *Io.Event) !types.Outcome {
+    return executeWithAdmission(gpa, io, cfg, hooks, abort, null);
+}
+
+pub const Admission = struct {
+    pub const Write = *const fn (*anyopaque, *process_mod.Process, []const u8) anyerror!usize;
+
+    spawn: ?process_mod.SpawnGate = null,
+    write: Write,
+};
+
+pub fn executeWithAdmission(gpa: Allocator, io: Io, cfg: types.RunConfig, hooks: *const types.Hooks, abort: *Io.Event, admission: ?Admission) !types.Outcome {
+    const gated_argv = if (cfg.gated_start) try std.mem.concat(gpa, []const u8, &.{
+        &.{ "/bin/sh", "-c", "IFS= read -r gate && [ \"$gate\" = harness-start ] || exit 1; exec \"$@\"", "harness-start-gate" },
+        cfg.argv,
+    }) else null;
+    defer if (gated_argv) |args| gpa.free(args);
     const process = try process_mod.Process.spawn(gpa, io, .{
-        .argv = cfg.argv,
+        .argv = gated_argv orelse cfg.argv,
         .cwd = cfg.cwd,
         .env = cfg.env,
         .tee_path = cfg.tee_path,
         .max_line = cfg.max_line,
         .inject_terminate_failures = cfg.inject_terminate_failures,
+        .spawn_gate = if (admission) |gate| gate.spawn else null,
     });
     var keep_process = false;
     defer if (!keep_process) process.destroy();
@@ -286,6 +384,8 @@ pub fn execute(gpa: Allocator, io: Io, cfg: types.RunConfig, hooks: *const types
         .io = io,
         .cfg = cfg,
         .hooks = hooks,
+        .admit_write = if (admission) |gate| gate.write else null,
+        .abort = abort,
         .process = process,
         .sink = .init(gpa, io, cfg.run_id, cfg.spec.id, hooks),
         .arena = .init(gpa),
@@ -298,20 +398,23 @@ pub fn execute(gpa: Allocator, io: Io, cfg: types.RunConfig, hooks: *const types
     defer if (ended.response_owner) |owned| owned.deinit();
     // The final error event is emitted before the process is torn down, as in the TS finally.
     if (ended.error_text) |text| state.emitOrLog(.{ .kind = .@"error", .body = text });
-    var terminated = true;
-    if (process.terminate(kill_grace_ms)) |_| {} else |err| {
-        // The group may still be alive: the run fails, and the caller keeps the process to retry.
+    if (hooks.on_terminating) |cleanup| cleanup(hooks.ctx);
+    _ = process.terminate(kill_grace_ms) catch |err| {
         state.logError("terminate failed: {t}", .{err});
-        terminated = false;
         keep_process = true;
-        const text = std.fmt.allocPrint(state.arena.allocator(), "internal error: agent process group {d} survived termination", .{process.pgid}) catch "internal error: agent process group survived termination";
-        ended.stop_reason = .@"error";
-        ended.error_text = text;
-        state.emitOrLog(.{ .kind = .@"error", .body = text });
-    }
-    var outcome = try finishOutcome(&state, &ended);
-    if (!terminated) outcome.survivor = process;
-    return outcome;
+        const reason = "internal error: agent process group survived termination";
+        state.emitOrLog(.{ .kind = .@"error", .body = reason });
+        return .{
+            .arena = state.arena,
+            .stop_reason = .@"error",
+            .text = "",
+            .usage = &.{},
+            .error_text = reason,
+            .session_id = state.session_id,
+            .survivor = process,
+        };
+    };
+    return finishOutcome(&state, &ended);
 }
 
 const Ended = struct {
@@ -355,6 +458,10 @@ fn converse(state: *Run, abort: *Io.Event) !Ended {
     state.hooks.on_spawn(state.hooks.ctx, state.process.pgid) catch |err| {
         return failed(state, @errorName(err));
     };
+    if (state.cfg.gated_start) {
+        if (abort.isSet()) return stopped(state, .cancelled, null);
+        state.writeWakeFrame("harness-start", state.admit_write, false) catch |err| return failed(state, @errorName(err));
+    }
     try select.concurrent(.line, lineTask, .{state.process});
     try select.concurrent(.tick, tickTask, .{io});
     try select.concurrent(.abort, abortTask, .{ io, abort });
@@ -388,15 +495,18 @@ fn converse(state: *Run, abort: *Io.Event) !Ended {
             .abort => {
                 if (cancel_deadline_ms == null) {
                     const session: ?[]const u8 = state.session_id;
-                    state.notify("session/cancel", .{ .sessionId = session }) catch |err| state.raise(err);
                     cancel_deadline_ms = state.nowMs() + cancel_grace_ms;
+                    state.notify("session/cancel", .{ .sessionId = session }) catch |err| state.raise(err);
                 }
             },
             .decided => |decided| {
                 defer destroyPending(state, decided.pending);
                 state.deciding -= 1;
                 state.touch();
-                answerPermission(state, decided) catch |err| state.raise(err);
+                answerPermission(state, decided) catch |err| switch (err) {
+                    error.RunAborted => return stopped(state, .cancelled, null),
+                    else => state.raise(err),
+                };
             },
             .line => |maybe_line| {
                 const line = maybe_line catch |err| switch (err) {
@@ -407,7 +517,11 @@ fn converse(state: *Run, abort: *Io.Event) !Ended {
                     .failed => |err| return if (err == error.LineTooLong) lineTooLong(state) else exited(state),
                     .text => |text| {
                         defer state.gpa.free(text);
-                        handleLine(state, &select, text, &response_owner) catch |err| switch (err) {
+                        if (initDeadlineExpired(state.step, state.nowMs(), state.init_deadline_ms, cancel_deadline_ms != null or abort.isSet())) {
+                            const message = try std.fmt.allocPrint(state.arena.allocator(), "no update for {d} ms", .{state.cfg.idle_timeout_ms});
+                            return stopped(state, .timeout, message);
+                        }
+                        handleLine(state, &select, text, cancel_deadline_ms != null or abort.isSet(), &response_owner) catch |err| switch (err) {
                             error.AgentError => return failed(state, state.agent_error.?),
                             error.NoSessionId => return failed(state, "session/new returned no sessionId"),
                             else => |other| return other,
@@ -481,6 +595,7 @@ fn handleLine(
     state: *Run,
     select: *Io.Select(Event),
     text: []const u8,
+    cancellation_pending: bool,
     response_owner: *?std.json.Parsed(Value),
 ) !void {
     const parsed = std.json.parseFromSlice(Value, state.gpa, text, line_parse_options) catch |err| switch (err) {
@@ -497,6 +612,7 @@ fn handleLine(
         // A response: only the request in flight has a waiter.
         const id = message.object.get("id") orelse return;
         if (id != .integer or id.integer != state.pending_id) return;
+        if (!initResponseAllowed(state.step, cancellation_pending)) return;
         if (message.object.contains("error")) {
             const text_message = updates.str(updates.get(updates.get(message, "error"), "message")) orelse "agent error";
             state.agent_error = try state.arena.allocator().dupe(u8, text_message);
@@ -509,13 +625,18 @@ fn handleLine(
         try state.advance(updates.get(message, "result"));
         return;
     }
-    state.touch();
+    const initialized = sessionActivityAllowed(state.step);
+    if (initialized) state.touch();
     const method = updates.str(method_value) orelse "";
     if (std.mem.eql(u8, method, "session/update")) {
-        state.sink.handle(updates.get(updates.get(message, "params"), "update")) catch |err| state.raise(err);
+        if (initialized) state.sink.handle(updates.get(updates.get(message, "params"), "update")) catch |err| state.raise(err);
     } else if (std.mem.eql(u8, method, "session/request_permission")) {
         if (message.object.contains("id")) {
-            keep = try startPermission(state, select, parsed);
+            if (initialized) {
+                keep = try startPermission(state, select, parsed);
+            } else {
+                try refuse(state, updates.get(message, "id"), method);
+            }
         }
     } else if (message.object.get("id")) |id| {
         try refuse(state, id, method);
@@ -525,25 +646,33 @@ fn handleLine(
 fn refuse(state: *Run, id: Value, method: []const u8) !void {
     var buffer: [256]u8 = undefined;
     const message = std.fmt.bufPrint(&buffer, "{s} not supported", .{method}) catch "method not supported";
-    try state.send(.{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32601, .message = message } });
+    try state.send(.{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32601, .message = message } }, .control);
 }
 
 /// Takes ownership of `parsed` when it returns true.
 fn startPermission(state: *Run, select: *Io.Select(Event), parsed: std.json.Parsed(Value)) !bool {
-    if (state.deciding >= max_pending_permissions) {
+    if (!state.abort.isSet() and state.deciding >= max_pending_permissions) {
         // More than the loop can track: refuse the request instead of growing without bound.
         try refuse(state, updates.get(parsed.value, "id"), "session/request_permission");
         return false;
     }
     const pending = try state.gpa.create(Pending);
-    errdefer state.gpa.destroy(pending);
     pending.* = .{ .message = parsed, .arena = .init(state.gpa), .ask = undefined };
-    errdefer pending.arena.deinit();
+    var started = false;
+    defer if (!started) {
+        pending.arena.deinit();
+        state.gpa.destroy(pending);
+    };
     const params = updates.get(parsed.value, "params");
     pending.ask = try state.sink.describe(pending.arena.allocator(), updates.get(params, "toolCall"));
     state.sink.flush() catch |err| state.raise(err);
+    if (state.abort.isSet()) {
+        try respondPermission(state, pending, .deny);
+        return false;
+    }
     try select.concurrent(.decided, decideTask, .{ state.io, state.hooks, pending, state.cfg.decide_timeout_ms });
     state.deciding += 1;
+    started = true;
     return true;
 }
 
@@ -554,9 +683,6 @@ fn destroyPending(state: *Run, pending: *Pending) void {
 }
 
 fn answerPermission(state: *Run, decided: Decided) !void {
-    const pending = decided.pending;
-    const params = updates.get(pending.message.value, "params");
-    const options = updates.get(params, "options");
     var verdict: types.Verdict = .deny;
     switch (decided.result) {
         .verdict => |v| verdict = v,
@@ -573,16 +699,23 @@ fn answerPermission(state: *Run, decided: Decided) !void {
             state.emitOrLog(.{ .kind = .@"error", .body = body });
         },
     }
+    try respondPermission(state, decided.pending, if (state.abort.isSet()) .deny else verdict);
+}
+
+fn respondPermission(state: *Run, pending: *Pending, verdict: types.Verdict) !void {
+    const params = updates.get(pending.message.value, "params");
+    const options = updates.get(params, "options");
     var pick = updates.pickOption(options, verdict);
+    const granting = verdict == .allow and pick.option_id != null;
     if (pick.option_id == null and pick.allow_always_only) {
         state.emitOrLog(.{ .kind = .@"error", .body = "allow_always only: no allow_once option offered, answering reject" });
         pick = updates.pickOption(options, .deny);
     }
     const id = updates.get(pending.message.value, "id");
     if (pick.option_id) |option_id| {
-        try state.send(.{ .jsonrpc = "2.0", .id = id, .result = .{ .outcome = .{ .outcome = "selected", .optionId = option_id } } });
+        try state.send(.{ .jsonrpc = "2.0", .id = id, .result = .{ .outcome = .{ .outcome = "selected", .optionId = option_id } } }, if (granting) .permission_grant else .permission_denial);
     } else {
-        try state.send(.{ .jsonrpc = "2.0", .id = id, .result = .{ .outcome = .{ .outcome = "cancelled" } } });
+        try state.send(.{ .jsonrpc = "2.0", .id = id, .result = .{ .outcome = .{ .outcome = "cancelled" } } }, .permission_denial);
     }
     var buffer: [256]u8 = undefined;
     const body = std.fmt.bufPrint(&buffer, "{t} {s}", .{ verdict, pick.option_id orelse "cancelled" }) catch @tagName(verdict);
@@ -606,4 +739,19 @@ fn drain(state: *Run, select: *Io.Select(Event)) void {
         } else |_| {},
         .tick, .abort => {},
     };
+}
+
+test "acp: initialization deadline is absolute and session activity starts after acknowledgement" {
+    try std.testing.expect(!sessionActivityAllowed(.initialize));
+    try std.testing.expect(initDeadlineExpired(.initialize, 101, 100, false));
+    try std.testing.expect(!initDeadlineExpired(.initialize, 101, 100, true));
+    try std.testing.expect(!initResponseAllowed(.initialize, true));
+    try std.testing.expect(initResponseAllowed(.initialize, false));
+    try std.testing.expect(initResponseAllowed(.session_new, true));
+    try std.testing.expect(!initDeadlineExpired(.session_new, 101, 100, false));
+    try std.testing.expect(sessionActivityAllowed(.session_new));
+    try std.testing.expect(idleExpiredAt(true, 101, 100, 4, 99, 50));
+    try std.testing.expect(!idleExpiredAt(true, 99, 100, 0, 0, 50));
+    try std.testing.expect(!idleExpiredAt(false, 101, 100, 1, 0, 50));
+    try std.testing.expect(idleExpiredAt(false, 101, 100, 0, 51, 50));
 }

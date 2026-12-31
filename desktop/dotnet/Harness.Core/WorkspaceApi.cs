@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 
 namespace Harness.Core;
 
+public sealed record ChatChange(string ChannelId, string? MessageId, string? ThreadRootId);
 public sealed record OrgView(string Id, string Slug, string Name, long CreatedAt);
 public sealed record WorkspaceMember(string Id, string OrgId, string UserId, string Role);
 public sealed record ProjectView(string Id, string OrgId, string? TeamId, string Key, string Name, string? Repo);
@@ -210,6 +211,13 @@ public sealed partial class ApiClient
     public async IAsyncEnumerable<string?> WatchOrgChatAsync(string orgId, string orgSlug, string? selectedChannelId,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
+        await foreach (var change in WatchOrgChatChangesAsync(orgId, orgSlug, selectedChannelId, ct))
+            yield return change?.ChannelId;
+    }
+
+    public async IAsyncEnumerable<ChatChange?> WatchOrgChatChangesAsync(string orgId, string orgSlug, string? selectedChannelId,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
         Segment(orgId);
         using var socket = await ConnectOrgSocketAsync(orgId, ct);
         yield return null;
@@ -233,7 +241,9 @@ public sealed partial class ApiClient
             var root = RequireObject(document.RootElement, "chat realtime message");
             if (root.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "chat" &&
                 root.TryGetProperty("channelId", out var id) && id.ValueKind == JsonValueKind.String)
-                yield return id.GetString();
+                yield return new ChatChange(id.GetString()!,
+                    root.TryGetProperty("messageId", out var message) && message.ValueKind == JsonValueKind.String ? message.GetString() : null,
+                    root.TryGetProperty("threadRootId", out var thread) && thread.ValueKind == JsonValueKind.String ? thread.GetString() : null);
         }
     }
 

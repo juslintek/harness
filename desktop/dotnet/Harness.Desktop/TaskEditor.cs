@@ -127,6 +127,9 @@ internal sealed class TaskEditor : UserControl
         readSequence++;
         conflictUnresolved = true;
         conflict = null;
+        serverVersion.Text = "";
+        reloadServer.IsVisible = false;
+        reapplyDraft.IsVisible = false;
         status.Text = "The task changed on the server. Loading its current version…";
         UpdateControls();
     }

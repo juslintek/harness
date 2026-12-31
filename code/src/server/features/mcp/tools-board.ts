@@ -6,7 +6,8 @@ import {
   addComment,
   addDependency,
   checkoutTask,
-  createTask,
+  createTaskWithChange,
+  emitTaskChange,
   listTasks,
   type MoveResult,
   moveTask,
@@ -50,14 +51,16 @@ function compact(db: Database, t: TaskView): Record<string, unknown> {
 // matched across orgs among members who may write to it.
 function assigneeId(ctx: MemberCtx, handle: string | null, projectId: string): string | null {
   if (handle === null) return null;
-  const known = findMembersByHandle(ctx.db, handle.replace(/^@/, ""));
+  const known = findMembersByHandle(ctx.db, handle.replace(/^@/, ""))
+    .map((member) => ({
+      member,
+      access: projectAccess(ctx.db, { memberId: member.id }, projectId),
+    }))
+    .filter(({ access }) => access !== "none");
   if (known.length === 0) fail(`no member @${handle}`);
-  const writers = known.filter((m) => {
-    const access = projectAccess(ctx.db, { memberId: m.id }, projectId);
-    return access === "write" || access === "admin";
-  });
+  const writers = known.filter(({ access }) => access === "write" || access === "admin");
   if (writers.length > 1) fail(`@${handle} matches more than one member, use a unique handle`);
-  return writers[0]?.id ?? fail(`@${handle} cannot work on this project`);
+  return writers[0]?.member.id ?? fail(`@${handle} cannot work on this project`);
 }
 
 function moved(ctx: MemberCtx, r: MoveResult): unknown {
@@ -143,7 +146,7 @@ function updatePatch(
   };
 }
 
-function registerWrites(server: McpServer, env: ToolEnv): void {
+function registerCreate(server: McpServer, env: ToolEnv): void {
   defineMemberTool(
     server,
     env,
@@ -161,22 +164,34 @@ function registerWrites(server: McpServer, env: ToolEnv): void {
       },
     },
     (ctx, a) => {
-      const p = project(ctx, a.project);
-      if (!canWrite(ctx, p.id)) fail("no write access to this project");
-      const assignee = a.assignee === undefined ? null : assigneeId(ctx, a.assignee, p.id);
-      const created = createTask(ctx.db, {
-        projectId: p.id,
+      const fields = {
         title: a.title,
-        createdBy: ctx.memberId,
         ...(a.description === undefined ? {} : { description: a.description }),
-        ...(a.parent === undefined ? {} : { parentId: task(ctx, a.parent, true).id }),
-        ...(assignee === null ? {} : { assigneeId: assignee }),
         ...(a.estimateMinutes === undefined ? {} : { estimateMinutes: a.estimateMinutes }),
-      });
-      recordPlannerEstimate(env, ctx, created.id, a.estimateMinutes);
-      return compact(ctx.db, created);
+      };
+      const change = ctx.db
+        .transaction(() => {
+          const p = project(ctx, a.project);
+          if (!canWrite(ctx, p.id)) fail("no write access to this project");
+          const assignee = a.assignee === undefined ? null : assigneeId(ctx, a.assignee, p.id);
+          const change = createTaskWithChange(ctx.db, {
+            ...fields,
+            projectId: p.id,
+            createdBy: ctx.memberId,
+            ...(a.parent === undefined ? {} : { parentId: task(ctx, a.parent, true).id }),
+            ...(assignee === null ? {} : { assigneeId: assignee }),
+          });
+          recordPlannerEstimate(env, ctx, change.task.id, a.estimateMinutes);
+          return change;
+        })
+        .immediate();
+      emitTaskChange(change);
+      return compact(ctx.db, change.task);
     },
   );
+}
+
+function registerUpdate(server: McpServer, env: ToolEnv): void {
   defineMemberTool(
     server,
     env,
@@ -271,7 +286,8 @@ function registerFlow(server: McpServer, env: ToolEnv): void {
 
 export function registerBoardTools(server: McpServer, env: ToolEnv): void {
   registerReads(server, env);
-  registerWrites(server, env);
+  registerCreate(server, env);
+  registerUpdate(server, env);
   registerClaim(server, env);
   registerFlow(server, env);
 }

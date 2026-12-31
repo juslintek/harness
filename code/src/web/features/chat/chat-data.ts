@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   type ChannelView,
   type ChatMember,
@@ -7,23 +7,27 @@ import {
   chatMembersSchema,
   chatOrgSchema,
   type MessageView,
-  messageListSchema,
 } from "../../../shared/chat";
+import type { WsMessage } from "../../../shared/realtime";
 import { api, type Loaded, useLoad, useTopic } from "../../api";
 import { routeParts } from "../../route";
 import { ignored } from "../auth/me";
-import { type History, PAGE_SIZE, useHistory } from "./chat-history";
+import { type History, useHistory } from "./chat-history";
+
+interface ChatHistory extends History {
+  error: string | null;
+  reload: () => void;
+}
 
 export interface ChatData {
   org: Loaded<ChatOrgView>;
   channels: Loaded<ChannelView[]>;
   channelMembers: ChatMember[];
-  messages: Loaded<MessageView[]>;
-  history: History;
+  history: ChatHistory;
+  replies: ChatHistory;
   active: ChannelView | null;
   thread: MessageView | null;
   setThread: (m: MessageView | null) => void;
-  threadNudge: number;
 }
 
 const markRead = (channelId: string): Promise<unknown> =>
@@ -41,47 +45,69 @@ function pickActive(channels: ChannelView[] | null): ChannelView | null {
   );
 }
 
+function useConversation(orgId: string, channelId: string | null, reloadChannels: () => void) {
+  const [deleted, setDeleted] = useState<ReadonlySet<string>>(() => new Set());
+  const [selected, setThread] = useState<MessageView | null>(null);
+  const connected = useRef(false);
+  const history = useHistory(channelId, deleted);
+  const selection = selected?.channelId === channelId ? selected : null;
+  const thread = history.messages.find((m) => m.id === selection?.id) ?? selection;
+  const replies = useHistory(thread?.channelId ?? null, deleted, thread?.id);
+
+  useEffect(() => {
+    setThread(null);
+    setDeleted(new Set());
+    if (channelId) void markRead(channelId).then(reloadChannels);
+  }, [channelId]);
+
+  const onOpen = (): void => {
+    reloadChannels();
+    if (!connected.current) {
+      connected.current = true;
+      history.reload();
+      replies.reload();
+      return;
+    }
+    void history.reconnect(thread ?? undefined).then((root) => {
+      if (root !== undefined) setThread((current) => (current === selection ? root : current));
+    });
+    void replies.reconnect();
+  };
+  const onChat = (m: Extract<WsMessage, { type: "chat" }>): void => {
+    if (m.deleted) {
+      setDeleted((items) => new Set(items).add(m.messageId));
+      setThread((root) => (root?.id === m.messageId ? null : root));
+    }
+    history.reload();
+    const rootId = m.threadRootId ?? m.messageId;
+    if (!m.deleted || m.threadRootId) {
+      void history.refreshMessage(rootId).then((root) => {
+        if (root) setThread((current) => (current?.id === root.id ? root : current));
+      });
+    }
+    if (m.threadRootId && m.threadRootId === thread?.id) {
+      replies.reload();
+      if (!m.deleted) void replies.refreshMessage(m.messageId);
+    }
+    void markRead(m.channelId).then(reloadChannels);
+  };
+  useTopic(`org:${orgId}`, (m) => {
+    if (!m) onOpen();
+    else if (m.type === "chat" && m.channelId === channelId) onChat(m);
+    else if (m.type === "chat" || m.type === "chatChannels") reloadChannels();
+  });
+  return { history, replies, thread, setThread };
+}
+
 export function useChatData(slug: string, orgId: string): ChatData {
   const org = useLoad(() => api(`/api/orgs/${slug}`, chatOrgSchema), [slug]);
   const channels = useLoad(() => api(`/api/orgs/${slug}/channels`, channelListSchema), [slug]);
   const active = pickActive(channels.data);
-  const messages = useLoad(
-    () =>
-      active
-        ? api(`/api/channels/${active.id}/messages?limit=${PAGE_SIZE}`, messageListSchema)
-        : Promise.resolve([]),
-    [active?.id],
-  );
-  const history = useHistory(active?.id ?? null, messages.data);
+  const conversation = useConversation(orgId, active?.id ?? null, channels.reload);
   const channelMembers = useLoad(
     () =>
       active ? api(`/api/channels/${active.id}/members`, chatMembersSchema) : Promise.resolve([]),
     [active?.id],
   );
-  const [thread, setThread] = useState<MessageView | null>(null);
-  const [threadNudge, setThreadNudge] = useState(0);
-
-  useEffect(() => setThread(null), [active?.id]);
-  useEffect(() => {
-    if (active) markRead(active.id).then(channels.reload);
-  }, [active?.id]);
-  // A null message means the socket just (re)opened, so everything may be stale.
-  useTopic(`org:${orgId}`, (m) => {
-    if (m && m.type !== "chat") return;
-    if (!m || m.channelId === active?.id) messages.reload();
-    if (m && thread && m.threadRootId === thread.id) setThreadNudge((n) => n + 1);
-    if (m && m.channelId === active?.id) markRead(m.channelId).then(channels.reload);
-    else channels.reload();
-  });
-  return {
-    org,
-    channels,
-    channelMembers: channelMembers.data ?? [],
-    messages,
-    history,
-    active,
-    thread,
-    setThread,
-    threadNudge,
-  };
+  return { org, channels, channelMembers: channelMembers.data ?? [], active, ...conversation };
 }

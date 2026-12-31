@@ -3,17 +3,22 @@
 //! across slow I/O (spawn, git, network).
 const std = @import("std");
 const c = @import("db/c.zig");
+const oidc_pending = @import("auth/oidc_pending.zig");
 
 pub const State = struct {
     gpa: std.mem.Allocator = undefined,
     io: std.Io = undefined,
     db: ?*c.Db = null,
     cap_logged: std.StringHashMapUnmanaged(i64) = .empty,
+    oidc: oidc_pending.Store = .{},
+    oauth_register_start: i64 = 0,
+    oauth_register_count: u32 = 0,
 
     fn deinit(state: *State, gpa: std.mem.Allocator) void {
         var keys = state.cap_logged.keyIterator();
         while (keys.next()) |key| gpa.free(key.*);
         state.cap_logged.deinit(gpa);
+        state.oidc.deinit(gpa);
     }
 };
 
@@ -21,6 +26,9 @@ pub const App = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     mutex: std.Io.Mutex = .init,
+    session_revocation: std.Io.Mutex = .init,
+    registry_refresh: std.Io.Mutex = .init,
+    copy_lease_lanes: [16]std.Io.Mutex = @splat(.init),
     /// Zig has no private fields: only `withLock` in this file may touch it.
     guarded: State = .{},
 

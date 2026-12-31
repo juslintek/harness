@@ -107,8 +107,10 @@ test("shutdown only stops runs owned by its harness", async () => {
   const second = fixture();
   const third = fixture();
   try {
-    const firstId = await liveRun(first, "first");
-    const secondId = await liveRun(second, "second");
+    const [firstId, secondId] = await Promise.all([
+      liveRun(first, "first"),
+      liveRun(second, "second"),
+    ]);
 
     const firstPid = agentPid(first, firstId);
     const secondPid = agentPid(second, secondId);

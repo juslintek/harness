@@ -85,11 +85,9 @@ export function updateProfile(db: Database, id: string, patch: ProfilePatch): Pr
       Date.now(),
       id,
     );
-    db.query("UPDATE members SET agent_id = ?, model = ? WHERE profile_id = ?").run(
-      next.runtime,
-      next.model,
-      id,
-    );
+    db.query(
+      "UPDATE members SET agent_id = ?, model = ? WHERE profile_id = ?3 AND org_id = (SELECT org_id FROM profiles WHERE id = ?3)",
+    ).run(next.runtime, next.model, id);
   })();
   return getProfile(db, id) as ProfileView;
 }
@@ -97,7 +95,7 @@ export function updateProfile(db: Database, id: string, patch: ProfilePatch): Pr
 export function profileOfMember(db: Database, memberId: string): ProfileView | null {
   const row = db
     .query<ProfileRow, [string]>(
-      "SELECT p.* FROM profiles p JOIN members m ON m.profile_id = p.id WHERE m.id = ?",
+      "SELECT p.* FROM profiles p JOIN members m ON m.profile_id = p.id AND p.org_id = m.org_id WHERE m.id = ?",
     )
     .get(memberId);
   return row ? view(row) : null;
@@ -127,10 +125,9 @@ export function storeCard(db: Database, profileId: string, card: SelfCard): void
     );
     // An empty list means the agent claimed no specialty, so hand-set ones stay.
     if (card.specialties.length > 0) {
-      db.query("UPDATE members SET specialties = ? WHERE profile_id = ?").run(
-        JSON.stringify(card.specialties),
-        profileId,
-      );
+      db.query(
+        "UPDATE members SET specialties = ? WHERE profile_id = ?2 AND org_id = (SELECT org_id FROM profiles WHERE id = ?2)",
+      ).run(JSON.stringify(card.specialties), profileId);
     }
   })();
 }

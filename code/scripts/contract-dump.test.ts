@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { HARNESS_TOOL_NAMES } from "../src/shared/harness-tools";
 import { buildContract, CONTRACT_DIR } from "./contract-dump";
 
 test("contract/ is up to date; run `bun run contract:dump` after changing routes, schemas or tools", async () => {
@@ -13,6 +14,14 @@ test("contract/ is up to date; run `bun run contract:dump` after changing routes
     Object.keys(built)
       .filter((p) => p.startsWith("schemas/"))
       .sort(),
+  );
+});
+
+test("the standard MCP contract includes all scopes and excludes the code mode wrapper", async () => {
+  const built = await buildContract();
+  const tools = JSON.parse(built["mcp-tools.json"] as string) as { name: string }[];
+  expect(tools.map(({ name }) => name).sort()).toEqual(
+    HARNESS_TOOL_NAMES.filter((name) => name !== "harness_exec").sort(),
   );
 });
 

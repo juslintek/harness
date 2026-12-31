@@ -11,10 +11,19 @@ import {
   toSummary,
   upsertIndexed,
 } from "./index-repo";
+import { pendingWrite } from "./note-reservations";
 import { canRead, canWrite, diskToLocated, type Located, type Viewer } from "./paths";
 import { FileChanged, readNoteFile, removeNoteFile, writeNoteFileAtomic } from "./vault";
 
-export type MemoryErrorCode = "not_found" | "conflict" | "forbidden" | "invalid" | "exists";
+export type MemoryErrorCode =
+  | "not_found"
+  | "conflict"
+  | "forbidden"
+  | "invalid"
+  | "exists"
+  | "home_conflict"
+  | "replica_pending"
+  | "write_unconfirmed";
 
 export class MemoryError extends Error {
   readonly code: MemoryErrorCode;
@@ -117,6 +126,11 @@ export function needWrite(viewer: Viewer, loc: Located): void {
   if (!canWrite(viewer, loc)) throw new MemoryError("forbidden", "not allowed to write this note");
 }
 
+export function needUnreserved(db: Database, disk: string): void {
+  const pending = pendingWrite(db, disk);
+  if (pending !== null) throw new MemoryError("conflict", `note ${pending} is pending`);
+}
+
 export function checkBase(text: string, baseHash: string): void {
   if (hashText(text) !== baseHash) {
     throw new MemoryError("conflict", "note changed since it was read");
@@ -175,6 +189,10 @@ export function persist(
   before: string | null,
   after: string,
 ): IndexedNote {
+  needUnreserved(db, loc.disk);
+  if (op === "create" && readNoteFile(home, loc.disk) !== null) {
+    throw new MemoryError("exists", "note already exists");
+  }
   try {
     writeNoteFileAtomic(home, loc.disk, after, hashOrNull(before));
   } catch (e) {
@@ -194,6 +212,7 @@ export function drop(
   loc: Located,
   before: string,
 ): void {
+  needUnreserved(db, loc.disk);
   try {
     removeNoteFile(home, loc.disk, hashText(before));
   } catch (e) {
@@ -233,6 +252,8 @@ export function moved(
   before: string,
   after: string,
 ): IndexedNote {
+  needUnreserved(db, from.disk);
+  needUnreserved(db, to.disk);
   try {
     writeNoteFileAtomic(home, to.disk, after, null);
     undoCopyOnFailure(home, from, to, before, after);

@@ -242,6 +242,10 @@
             "channelId": {
               "type": "string"
             },
+            "deleted": {
+              "const": true,
+              "type": "boolean"
+            },
             "messageId": {
               "type": "string"
             },
@@ -261,6 +265,18 @@
             "channelId",
             "messageId",
             "threadRootId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "chatChannels",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         },
@@ -544,6 +560,10 @@
             "channelId": {
               "type": "string"
             },
+            "deleted": {
+              "const": true,
+              "type": "boolean"
+            },
             "messageId": {
               "type": "string"
             },
@@ -563,6 +583,19 @@
             "channelId",
             "messageId",
             "threadRootId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "chatChannels",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         },

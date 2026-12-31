@@ -3,7 +3,16 @@ import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = AppModel()
+    let model: AppModel
+
+    override convenience init() {
+        self.init(model: AppModel())
+    }
+
+    init(model: AppModel) {
+        self.model = model
+        super.init()
+    }
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -14,7 +23,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for signalNumber in [SIGTERM, SIGINT] {
             signal(signalNumber, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
-            source.setEventHandler { NSApp.terminate(nil) }
+            source.setEventHandler {
+                RunLoop.main.perform {
+                    MainActor.assumeIsolated { NSApp.terminate(nil) }
+                }
+            }
             source.resume()
             signalSources.append(source)
         }
@@ -22,12 +35,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        _ = model.backend.stop()
-        if let warning = model.backend.shutdownWarning {
-            NSLog("Harness backend shutdown warning: %@", warning)
-        }
+    private var terminationPending = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        prepareToTerminate { sender.reply(toApplicationShouldTerminate: $0) }
     }
+
+    func prepareToTerminate(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
+        guard !terminationPending else { return .terminateLater }
+        terminationPending = true
+        let generation = model.beginTermination()
+        Task { @MainActor in
+            let confirmed = await model.backend.stopVerified()
+            if let warning = model.backend.shutdownWarning {
+                NSLog("Harness backend shutdown warning: %@", warning)
+            }
+            model.backend.completeTermination(generation: generation, confirmed: confirmed)
+            terminationPending = false
+            reply(confirmed)
+        }
+        return .terminateLater
+    }
+
 }
 
 @main

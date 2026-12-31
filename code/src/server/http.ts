@@ -38,6 +38,7 @@ import { harnessPolicyRoutes, policiesRoutes } from "./features/policies/routes"
 import { profilesRoutes } from "./features/profiles/routes";
 import { routerRoutes } from "./features/router/routes";
 import { type RunDeps, refreshAcpModels } from "./features/runtimes/api";
+import { toolJobCallbackRoutes } from "./features/runtimes/job-callback-routes";
 import { haltRoutes, runRoutes } from "./features/runtimes/routes";
 import { selfupdateRoutes } from "./features/selfupdate/api";
 import { trackingRoutes } from "./features/tracking/routes";
@@ -180,6 +181,7 @@ export function createApp(deps: AppDeps): Hono {
     });
     return c.json(body);
   });
+  app.route("/tool-jobs", toolJobCallbackRoutes(db));
   app.get("/api/onboarding/status", (c) =>
     c.json(
       getOnboardingStatus({

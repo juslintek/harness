@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -12,29 +13,41 @@ public sealed class MainWindow : Window
 {
     readonly DesktopSession session = new();
     readonly StackPanel page = new() { Spacing = 14, Margin = new Thickness(28) };
+    readonly Func<Uri, CancellationToken, Task> openBrowser;
     TextBox? originInput;
     TextBox? emailInput;
     TextBox? codeInput;
     string serverOrigin = "";
     string email = "";
     string notice = "";
+    long? noticeGeneration;
     bool showConnection;
     bool showWizard;
     long viewGeneration;
     long actionGeneration;
     CancellationTokenSource? activeAction;
+    bool waitingForBrowser;
     WorkspaceView? workspaceView;
+    RunsView? runsView;
+    bool runsAccessDenied;
+    ApprovalsView? approvalsView;
     TextBlock? errorView;
     TextBlock? accountUserView;
     StackPanel? accountSessionsView;
     ApiClient? workspaceClient;
     long workspaceSessionGeneration = -1;
     string? workspaceUserId;
-    bool showWorkspace = true;
+    enum Destination { Workspace, Account, Runs, Approvals }
+
+    Destination destination;
+    bool lastRenderedAdmin;
     bool sessionTransition;
 
-    public MainWindow()
+    public MainWindow() : this(OpenBrowserAsync) { }
+
+    internal MainWindow(Func<Uri, CancellationToken, Task> openBrowser)
     {
+        this.openBrowser = openBrowser;
         Title = "Harness";
         Width = 1180;
         MinWidth = 760;
@@ -48,8 +61,9 @@ public sealed class MainWindow : Window
         Closing += (_, _) =>
         {
             InvalidateAction();
-            workspaceView?.Dispose();
-            workspaceView = null;
+            DisposeWorkspace();
+            DisposeRuns();
+            DisposeApprovals();
             session.Dispose();
         };
         Render();
@@ -61,6 +75,10 @@ public sealed class MainWindow : Window
         {
             sessionTransition = true;
             DisposeWorkspace();
+            DisposeRuns();
+            runsAccessDenied = false;
+            DisposeApprovals();
+            if (destination is Destination.Runs or Destination.Approvals) destination = Destination.Workspace;
             return;
         }
         if (args.PropertyName == nameof(DesktopSession.Phase)) sessionTransition = false;
@@ -76,7 +94,8 @@ public sealed class MainWindow : Window
             return;
         }
         if (args.PropertyName == nameof(DesktopSession.CurrentUser) && session.Phase == DesktopPhase.Authenticated &&
-            workspaceView is not null && session.CurrentUser?.Id == workspaceUserId)
+            workspaceView is not null && session.CurrentUser?.Id == workspaceUserId &&
+            lastRenderedAdmin == (session.CurrentUser?.InstanceAdmin == true))
         {
             if (accountUserView is not null)
                 accountUserView.Text = $"{session.CurrentUser?.Name} ({session.CurrentUser?.Email})";
@@ -96,8 +115,29 @@ public sealed class MainWindow : Window
         workspaceSessionGeneration = -1;
     }
 
+    void DisposeRuns()
+    {
+        runsView?.Dispose();
+        runsView = null;
+    }
+
+    void RunsAccessLost(RunsView view)
+    {
+        if (!ReferenceEquals(runsView, view)) return;
+        DisposeRuns();
+        runsAccessDenied = true;
+        if (destination == Destination.Runs) Render();
+    }
+
+    void DisposeApprovals()
+    {
+        approvalsView?.Dispose();
+        approvalsView = null;
+    }
+
     void Render()
     {
+        if (runsView is { } view && !view.IsCurrent()) DisposeRuns();
         SaveCurrentForm();
         originInput = null;
         emailInput = null;
@@ -120,6 +160,11 @@ public sealed class MainWindow : Window
             errorView = ErrorText(error);
             page.Children.Add(errorView);
         }
+        if (noticeGeneration is long generation && generation != session.Generation)
+        {
+            notice = "";
+            noticeGeneration = null;
+        }
         if (notice.Length > 0)
             page.Children.Add(new TextBlock { Text = notice, Foreground = Brush("#187543"), TextWrapping = TextWrapping.Wrap });
 
@@ -136,23 +181,62 @@ public sealed class MainWindow : Window
     void RenderAuthenticated()
     {
         var navigation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        navigation.Children.Add(Button("Workspace", () => { showWorkspace = true; Render(); }, enabled: true));
-        navigation.Children.Add(Button("Account", () => { showWorkspace = false; Render(); }, enabled: true));
+        lastRenderedAdmin = session.CurrentUser?.InstanceAdmin == true;
+        if (!lastRenderedAdmin && destination == Destination.Runs) destination = Destination.Workspace;
+        navigation.Children.Add(Button("Workspace", () => Navigate(Destination.Workspace), enabled: true));
+        navigation.Children.Add(Button("Account", () => Navigate(Destination.Account), enabled: true));
+        if (lastRenderedAdmin)
+            navigation.Children.Add(Button("Runs", () => Navigate(Destination.Runs), enabled: true));
+        navigation.Children.Add(Button("Approvals", () => Navigate(Destination.Approvals)));
         page.Children.Add(navigation);
-        if (!showWorkspace)
+
+        if (destination != Destination.Approvals) DisposeApprovals();
+        if (destination != Destination.Workspace) workspaceView?.Deactivate();
+        if (destination == Destination.Account)
         {
-            if (workspaceView is not null) workspaceView.Deactivate();
             RenderAccount();
             return;
         }
         navigation.Children.Add(Button("Sign out", SignOut, enabled: !IsBusy));
         navigation.Children.Add(Button("Change server", SwitchServer, availableWhileBusy: true));
+        if (destination == Destination.Runs && session.Client is { } client)
+        {
+            if (runsAccessDenied)
+            {
+                page.Children.Add(Status("This account no longer has access to runs."));
+                page.Children.Add(Button("Refresh runs", () =>
+                {
+                    runsAccessDenied = false;
+                    Render();
+                }));
+                return;
+            }
+            var openRuns = runsView is null;
+            runsView ??= new RunsView(session, client, openBrowser, RunsAccessLost);
+            page.Children.Add(runsView);
+            if (openRuns) _ = runsView.LoadAsync();
+            return;
+        }
+        if (destination == Destination.Approvals && session.Client is { } approvalsClient)
+        {
+            var openApprovals = approvalsView is null;
+            approvalsView ??= new ApprovalsView(session, approvalsClient, openBrowser);
+            page.Children.Add(approvalsView);
+            if (openApprovals) _ = approvalsView.LoadAsync();
+            return;
+        }
         EnsureWorkspace();
         if (workspaceView is not null)
         {
             page.Children.Add(workspaceView);
             workspaceView.Activate();
         }
+    }
+
+    void Navigate(Destination next)
+    {
+        destination = next;
+        Render();
     }
 
     void EnsureWorkspace()
@@ -236,53 +320,17 @@ public sealed class MainWindow : Window
             }));
     }
 
-    CloudflareStatus? cfStatus;
-    IReadOnlyList<OidcPublicProvider> oidcProviders = [];
-    string? ssoOriginLoaded;
-
-    void LoadSsoOptions(string origin, ApiClient client)
-    {
-        if (ssoOriginLoaded == origin) return;
-        ssoOriginLoaded = origin;
-        var ui = SynchronizationContext.Current;
-        _ = Task.Run(async () =>
-        {
-            CloudflareStatus? cf = null;
-            IReadOnlyList<OidcPublicProvider> oidc = [];
-            try { cf = await client.CloudflareStatusAsync(); } catch { }
-            try { oidc = await client.OidcPublicProvidersAsync(); } catch { }
-            void Apply()
-            {
-                if (ssoOriginLoaded != origin) return;
-                cfStatus = cf;
-                oidcProviders = oidc;
-                Render();
-            }
-            if (ui is not null) ui.Post(_ => Apply(), null);
-        });
-    }
-
-    void OpenBrowserUrl(string url)
-    {
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            notice = ex.Message;
-            Render();
-        }
-    }
-
     void RenderSignIn()
     {
-        if (session.Origin is { } currentOrigin && session.Client is { } activeClient)
-            LoadSsoOptions(currentOrigin, activeClient);
         page.Children.Add(Heading("Sign in"));
         var connectedServer = new TextBlock { Text = $"Connected server: {session.Origin}", TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetName(connectedServer, "Connected server");
         page.Children.Add(connectedServer);
+        page.Children.Add(Button("Sign in with browser", () =>
+        {
+            notice = "";
+            Run((_, token) => session.BrowserSignInAsync(openBrowser, token), waitForBrowser: true);
+        }, enabled: !IsBusy, primary: true));
         page.Children.Add(Label("Email"));
         emailInput = Named(new TextBox { Text = email, PlaceholderText = "you@example.com", IsEnabled = !IsBusy }, "Email address");
         page.Children.Add(emailInput);
@@ -323,27 +371,10 @@ public sealed class MainWindow : Window
                 Render();
             });
         }, enabled: !IsBusy, primary: true));
-        if (session.Origin is { } originBase && (cfStatus?.Enabled == true || oidcProviders.Count > 0))
-        {
-            if (cfStatus is { Enabled: true } cf)
-            {
-                var label = cf.Name == "Cloudflare Access" ? "Sign in with Cloudflare" : $"Sign in with {cf.Name}";
-                page.Children.Add(Button(label, () => OpenBrowserUrl($"{originBase}/api/auth/cloudflare/start"), enabled: !IsBusy));
-            }
-            foreach (var provider in oidcProviders)
-            {
-                var p = provider;
-                page.Children.Add(Button($"Sign in with {p.Name}", () => OpenBrowserUrl($"{originBase}/api/auth/oidc/{Uri.EscapeDataString(p.Id)}/start"), enabled: !IsBusy));
-            }
-        }
-        else if (session.Origin is { } fallbackOrigin)
-        {
-            page.Children.Add(Button("Sign in in browser (Cloudflare / Passkey)", () => OpenBrowserUrl($"{fallbackOrigin}/#/login"), enabled: !IsBusy));
-        }
         page.Children.Add(Button("Change server", SwitchServer, enabled: !session.SignOutPending, availableWhileBusy: !session.SignOutPending));
         if (IsBusy && !session.SignOutPending)
         {
-            page.Children.Add(Status("Signing in…"));
+            page.Children.Add(Status(waitingForBrowser ? "Continue sign-in in your browser…" : "Signing in…"));
             page.Children.Add(Button("Cancel", () => activeAction?.Cancel(), availableWhileBusy: true));
         }
         else if (session.SignOutPending)
@@ -358,6 +389,21 @@ public sealed class MainWindow : Window
         accountUserView = new TextBlock { Text = $"{user?.Name} ({user?.Email})", FontSize = 16, FontWeight = FontWeight.Medium };
         page.Children.Add(accountUserView);
         page.Children.Add(Status(user?.InstanceAdmin == true ? "Instance administrator" : "Member"));
+        page.Children.Add(Button("Verify identity in browser", () =>
+        {
+            notice = "";
+            Run(async (actionId, token) =>
+            {
+                var expectedGeneration = session.Generation;
+                var expectedClient = session.Client;
+                if (await session.BrowserStepUpAsync(openBrowser, token) && !token.IsCancellationRequested &&
+                    IsCurrent(actionId, expectedGeneration, expectedClient))
+                {
+                    notice = "Identity verified for this session.";
+                    noticeGeneration = expectedGeneration;
+                }
+            }, waitForBrowser: true);
+        }));
         page.Children.Add(Heading("Sessions"));
         accountSessionsView = new StackPanel { Spacing = 4 };
         page.Children.Add(accountSessionsView);
@@ -366,7 +412,7 @@ public sealed class MainWindow : Window
         page.Children.Add(Button("Change server", SwitchServer, availableWhileBusy: true));
         if (IsBusy)
         {
-            page.Children.Add(Status("Signing out…"));
+            page.Children.Add(Status(waitingForBrowser ? "Continue verification in your browser…" : "Signing out…"));
             page.Children.Add(Button("Cancel", () => activeAction?.Cancel(), availableWhileBusy: true));
         }
     }
@@ -409,7 +455,7 @@ public sealed class MainWindow : Window
 
     void SignOut()
     {
-        showWorkspace = false;
+        destination = Destination.Account;
         ClearCredentials();
         Run(async (actionId, token) =>
         {
@@ -438,13 +484,29 @@ public sealed class MainWindow : Window
         codeInput = null;
         email = "";
         notice = "";
+        noticeGeneration = null;
     }
 
-    void Run(Func<long, CancellationToken, Task> action)
+    static Task OpenBrowserAsync(Uri uri, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            using var browser = Process.Start(new ProcessStartInfo(uri.OriginalString) { UseShellExecute = true });
+        }
+        catch (Win32Exception error)
+        {
+            throw new InvalidOperationException("Could not open your default browser. Check your default browser settings and try again.", error);
+        }
+        return Task.CompletedTask;
+    }
+
+    void Run(Func<long, CancellationToken, Task> action, bool waitForBrowser = false)
     {
         InvalidateAction();
         var actionId = ++actionGeneration;
         activeAction = new CancellationTokenSource();
+        waitingForBrowser = waitForBrowser;
         Render();
         _ = RunAsync(action, actionId, activeAction);
     }

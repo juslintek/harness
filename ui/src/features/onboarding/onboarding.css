@@ -28,9 +28,10 @@
 
 .onb-choice {
   text-align: left;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
+  align-content: start;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
   padding: 0.8rem 0.9rem;
   cursor: pointer;
   display: grid;
@@ -40,8 +41,8 @@
 }
 
 .onb-choice[data-selected="true"] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border-color: var(--color-brand);
+  background: color-mix(in srgb, var(--color-brand) 8%, var(--color-surface));
 }
 
 .onb-stack {
@@ -62,11 +63,11 @@
   display: grid;
   gap: 0.25rem;
   font-size: 0.9rem;
-  color: var(--ink-muted);
+  color: var(--color-ink-muted);
 }
 
 .onb-pair-uri {
   word-break: break-all;
-  font-family: var(--mono);
+  font-family: var(--font-mono);
   font-size: 0.85rem;
 }

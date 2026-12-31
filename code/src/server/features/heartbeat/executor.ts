@@ -4,7 +4,16 @@ import { getTask } from "../board/api";
 import { budgetGate } from "../budgets/api";
 import { getMember, getProject, type MemberRow } from "../orgs/api";
 import { handoffSummary, linkRouteDecision, routeOutcome } from "../router/api";
-import { getRun, HaltedError, isHalted, type RunRow, scratchRepo, startRun } from "../runtimes/api";
+import {
+  getRun,
+  getRunProjectId,
+  HaltedError,
+  isHalted,
+  ProjectAccessLostError,
+  type RunRow,
+  scratchRepo,
+  startRun,
+} from "../runtimes/api";
 import { mcpOnly, memoryRun } from "./memory-notice";
 import { parkWakes } from "./park";
 import { buildPrompt, MAX_WAKES } from "./prompt";
@@ -92,14 +101,19 @@ function wasParkedWake(w: WakeRow): boolean {
   return detail?.route === "pool_exhausted" || parkedOrigin(w) !== null;
 }
 
-function parkedOriginRun(db: Database, wakes: WakeRow[]): RunRow | null {
-  for (const w of wakes) {
+function batchProjectAndPreviousRun(
+  db: Database,
+  batch: Batch,
+): { prev: RunRow | null; projectId: string | null } {
+  for (const w of batch.wakes) {
     const id = parkedOrigin(w);
     if (id === null) continue;
     const prev = getRun(db, id);
-    if (prev?.worktree && prev.branch && existsSync(prev.worktree)) return prev;
+    if (prev?.worktree && prev.branch && existsSync(prev.worktree)) {
+      return { prev, projectId: getRunProjectId(db, prev.id) ?? batch.projectId };
+    }
   }
-  return null;
+  return { prev: null, projectId: batch.projectId };
 }
 
 function batchIdFor(batch: Batch, prev: RunRow | null): string {
@@ -133,9 +147,9 @@ async function startFirst(
     return { kind: "failed" };
   }
   const { runtime, model, accountId } = choice.engine;
-  const prev = parkedOriginRun(db, batch.wakes);
-  const repo = batch.projectId === null ? null : (getProject(db, batch.projectId)?.repo ?? null);
-  const mem = memoryRun(db, deps, member, runtime, batch.projectId, batch.wakes);
+  const { prev, projectId } = batchProjectAndPreviousRun(db, batch);
+  const repo = projectId === null ? null : (getProject(db, projectId)?.repo ?? null);
+  const mem = memoryRun(db, deps, member, runtime, projectId, batch.wakes);
   const basePrompt = buildPrompt(db, member, batch.wakes, mem.mcp, mem.index !== undefined);
   const prompt = prev ? `${await handoffSummary(db, prev)}\n\n${basePrompt}` : basePrompt;
   const runId = await startRun(db, deps.runDeps, {
@@ -145,7 +159,7 @@ async function startFirst(
     repo: prev ? prev.repo : (repo ?? scratchRepo(deps.home, member.orgId)),
     prompt,
     ...(taskId == null ? {} : { taskId }),
-    member: runMember(db, member, batch.projectId, mem.index, batch.wakes),
+    member: runMember(db, member, projectId, mem.index, batch.wakes),
     ...(prev ? { reuseWorktreeOf: prev.id } : {}),
     attempt: 1,
     batchId: batchIdFor(batch, prev),
@@ -154,7 +168,7 @@ async function startFirst(
   return { kind: "started", runId };
 }
 
-// "retry" means the batch was marked failed at routing, so the member's next pending batch is
+// "retry" means the batch settled without a run, so the member's next pending batch is
 // still waiting for this pass.
 async function launchBatch(
   db: Database,
@@ -187,6 +201,10 @@ async function launchBatch(
     await settleRun(db, deps, started.runId);
     return false;
   } catch (err) {
+    if (err instanceof ProjectAccessLostError) {
+      setStatus(db, ids, "skipped", { detail: { reason: "no_access" } });
+      return "retry";
+    }
     if (err instanceof HaltedError) {
       setStatus(db, ids, "pending");
       return true;
@@ -196,7 +214,7 @@ async function launchBatch(
   }
 }
 
-// Each retry marks its batch failed, so a pass takes at most one round per pending wake.
+// Each retry settles its batch, so a pass takes at most one round per pending wake.
 async function launch(db: Database, deps: ExecDeps, memberId: string): Promise<boolean> {
   for (let left = pendingWakes(db, memberId).length; left > 0; left--) {
     const outcome = await launchBatch(db, deps, memberId);

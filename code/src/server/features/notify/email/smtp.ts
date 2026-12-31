@@ -4,6 +4,10 @@ import type { SmtpConfig } from "./config";
 const DEFAULT_TIMEOUT_MS = 10_000;
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1"]);
 
+export function isSmtpLoopback(host: string): boolean {
+  return LOOPBACK.has(host);
+}
+
 export class SmtpError extends Error {
   readonly retry: boolean;
   constructor(message: string, retry: boolean) {
@@ -161,12 +165,21 @@ async function openLink(cfg: SmtpConfig, opts: SendOpts, timeoutMs: number): Pro
     pending: null,
     upgraded: false,
   };
-  pipe.socket = await Bun.connect<undefined>({
-    hostname: cfg.host,
-    port: cfg.port,
-    socket: handlersFor(pipe, "plain"),
-    ...(cfg.security === "tls" ? { tls: tlsOpts } : {}),
-  }).catch((err: Error) => {
+  const connect = (hostname: string) =>
+    Bun.connect<undefined>({
+      hostname,
+      port: cfg.port,
+      socket: handlersFor(pipe, "plain"),
+      ...(cfg.security === "tls" ? { tls: tlsOpts } : {}),
+    });
+  const connection =
+    cfg.host === "localhost"
+      ? connect("127.0.0.1").catch((err: NodeJS.ErrnoException) => {
+          if (err.code !== "ECONNREFUSED") throw err;
+          return connect("::1");
+        })
+      : connect(cfg.host);
+  pipe.socket = await connection.catch((err: Error) => {
     throw new SmtpError(`cannot connect: ${err.message}`, true);
   });
   return {
@@ -263,7 +276,7 @@ export async function sendMail(cfg: SmtpConfig, mail: Mail, opts: SendOpts = {})
   let link: Link | null = null;
   try {
     const message = renderMessage(cfg, mail);
-    if (cfg.security === "none" && cfg.user && opts.password && !LOOPBACK.has(cfg.host)) {
+    if (cfg.security === "none" && cfg.user && opts.password && !isSmtpLoopback(cfg.host)) {
       throw new SmtpError(
         "refusing to send the password in clear text; use tls or starttls",
         false,

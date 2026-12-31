@@ -1,5 +1,6 @@
 import type { NoteWriteFeedItem } from "@shared/memory";
-import { createSignal, For, type JSX, Show } from "solid-js";
+import { createEffect, createSignal, For, type JSX, Show } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { api } from "../../api";
 import { createLoad } from "../../load";
 import { createAction } from "../../ui/action";
@@ -101,6 +102,9 @@ export function WritesPanel(props: { slug: string; topic: string }): JSX.Element
     [props.topic],
     isMemoryMessage,
   );
+  const [writes, setWrites] = createStore<NoteWriteFeedItem[]>([]);
+  // Keep an open confirmation attached to its write when the feed refreshes.
+  createEffect(() => setWrites(reconcile(list.data() ?? [])));
   return (
     <Panel title="Recent writes">
       <section class="memory-stack" aria-label="Recent writes">
@@ -121,7 +125,7 @@ export function WritesPanel(props: { slug: string; topic: string }): JSX.Element
           />
         </Show>
         <ul class="memory-plain">
-          <For each={list.data()}>
+          <For each={writes}>
             {(w) => <WriteItem slug={props.slug} write={w} onDone={() => void list.reload()} />}
           </For>
         </ul>

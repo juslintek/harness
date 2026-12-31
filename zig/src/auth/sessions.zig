@@ -20,7 +20,7 @@ pub const step_up_ms: i64 = 5 * 60 * 1000;
 
 pub const token_len = std.base64.url_safe_no_pad.Encoder.calcSize(32);
 
-pub const Method = enum { passkey, email, recovery, enroll };
+pub const Method = enum { passkey, email, recovery, enroll, mobile };
 
 pub const Error = sqlite.Error || error{
     /// Called before the boot installed the connection, or after teardown.
@@ -111,7 +111,7 @@ pub fn insertRow(db: sqlite.Db, args: *const InsertArgs) Error!void {
     try stmt.bindInt(8, args.now +| ttl_ms);
     // Recovery and enrollment prove possession of a one-time secret; an email code never unlocks
     // dangerous actions.
-    const proves_possession = args.input.method == .recovery or args.input.method == .enroll;
+    const proves_possession = args.input.method == .recovery or args.input.method == .enroll or args.input.method == .mobile;
     if (proves_possession) try stmt.bindInt(9, args.now) else try stmt.bindNull(9);
     _ = try stmt.step();
 }
@@ -147,7 +147,7 @@ fn selectRow(db: sqlite.Db, args: *const LookupArgs) Error!?Row {
     const stmt = try db.prepare(
         \\SELECT s.id, s.user_id, s.method, s.step_up_at, s.last_seen_at, u.instance_admin
         \\  FROM sessions s JOIN users u ON u.id = s.user_id
-        \\ WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?
+        \\ WHERE s.token_hash = ? AND s.method != 'mobile' AND s.revoked_at IS NULL AND s.expires_at > ?
     );
     defer stmt.finalize();
     try stmt.bindText(1, &args.hash);
@@ -199,6 +199,117 @@ pub fn lookup(app: *App, alloc: std.mem.Allocator, token: []const u8, now: i64) 
     return app.withLock(&args, lookupLocked);
 }
 
+const MobileLookupArgs = LookupArgs;
+
+const MobileRow = struct {
+    id: []const u8,
+    user_id: []const u8,
+    device_id: []const u8,
+    step_up_at: ?i64,
+    last_seen_at: i64,
+    instance_admin: bool,
+};
+
+fn selectMobileRow(db: sqlite.Db, args: *const MobileLookupArgs) Error!?MobileRow {
+    const stmt = try db.prepare(
+        \\SELECT s.id, s.user_id, d.id, s.step_up_at, s.last_seen_at, u.instance_admin
+        \\  FROM sessions s
+        \\  JOIN users u ON u.id = s.user_id
+        \\  JOIN mobile_devices d ON d.session_id = s.id
+        \\ WHERE s.token_hash = ? AND s.method = 'mobile' AND s.revoked_at IS NULL AND s.expires_at > ?
+    );
+    defer stmt.finalize();
+    try stmt.bindText(1, &args.hash);
+    try stmt.bindInt(2, args.now);
+    if (!try stmt.step()) return null;
+    const id = try stmt.textAlloc(args.alloc, 0) orelse return error.CorruptRow;
+    errdefer args.alloc.free(id);
+    const user_id = try stmt.textAlloc(args.alloc, 1) orelse return error.CorruptRow;
+    errdefer args.alloc.free(user_id);
+    const device_id = try stmt.textAlloc(args.alloc, 2) orelse return error.CorruptRow;
+    return .{
+        .id = id,
+        .user_id = user_id,
+        .device_id = device_id,
+        .step_up_at = if (stmt.isNull(3)) null else stmt.int(3),
+        .last_seen_at = stmt.int(4),
+        .instance_admin = stmt.int(5) == 1,
+    };
+}
+
+fn lookupMobileLocked(args: *const MobileLookupArgs, state: *State) Error!?Session {
+    const db = try dbOf(state);
+    const row = try selectMobileRow(db, args) orelse return null;
+    errdefer args.alloc.free(row.id);
+    errdefer args.alloc.free(row.user_id);
+    errdefer args.alloc.free(row.device_id);
+    const slid = args.now -| row.last_seen_at >= slide_every_ms;
+    if (slid) {
+        const update_session = try db.prepare("UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?");
+        defer update_session.finalize();
+        try update_session.bindInt(1, args.now);
+        try update_session.bindInt(2, args.now +| ttl_ms);
+        try update_session.bindText(3, row.id);
+        _ = try update_session.step();
+
+        const update_device = try db.prepare("UPDATE mobile_devices SET last_used_at = ? WHERE id = ?");
+        defer update_device.finalize();
+        try update_device.bindInt(1, args.now);
+        try update_device.bindText(2, row.device_id);
+        _ = try update_device.step();
+    }
+    args.alloc.free(row.device_id);
+    return .{
+        .id = row.id,
+        .user_id = row.user_id,
+        .method = .mobile,
+        .step_up_at = row.step_up_at,
+        .instance_admin = row.instance_admin,
+        .slid = slid,
+    };
+}
+
+/// A mobile bearer token only opens a live mobile session with its registered device row.
+pub fn lookupMobile(app: *App, alloc: std.mem.Allocator, token: []const u8, now: i64) Error!?Session {
+    const args: MobileLookupArgs = .{ .alloc = alloc, .hash = tokenHash(token), .now = now };
+    return app.withLock(&args, lookupMobileLocked);
+}
+
+const active_session =
+    \\ s.revoked_at IS NULL AND s.expires_at > ?
+    \\ AND (s.method != 'mobile' OR EXISTS (
+    \\   SELECT 1 FROM mobile_devices d WHERE d.session_id = s.id AND d.user_id = s.user_id
+    \\ ))
+;
+
+pub fn currentInstanceAdmin(db: sqlite.Db, actor: @import("../http/policy.zig").Actor, now: i64) sqlite.Error!?bool {
+    const stmt = try db.prepare(
+        "SELECT u.instance_admin FROM sessions s JOIN users u ON u.id = s.user_id " ++
+            "WHERE s.id = ? AND s.user_id = ? AND s.method = ? AND" ++ active_session,
+    );
+    defer stmt.finalize();
+    try stmt.bindText(1, actor.session_id);
+    try stmt.bindText(2, actor.user_id);
+    try stmt.bindText(3, actor.method);
+    try stmt.bindInt(4, now);
+    return if (try stmt.step()) stmt.int(0) == 1 else null;
+}
+
+pub fn activeAdminSessions(db: sqlite.Db, arena: std.mem.Allocator, now: i64) (sqlite.Error || error{CorruptRow})!std.StringHashMapUnmanaged(i64) {
+    const stmt = try db.prepare(
+        "SELECT s.id, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id " ++
+            "WHERE u.instance_admin = 1 AND" ++ active_session,
+    );
+    defer stmt.finalize();
+    try stmt.bindInt(1, now);
+    var audience: std.StringHashMapUnmanaged(i64) = .empty;
+    while (try stmt.step()) {
+        const id = (try stmt.textAlloc(arena, 0)) orelse return error.CorruptRow;
+        try audience.put(arena, id, stmt.int(1));
+    }
+    return audience;
+}
+
 // ---- sessionExpiresAt ----
 
 const ExpiryArgs = struct { session_id: []const u8, now: i64 };
@@ -233,14 +344,16 @@ fn revokeLocked(args: *const RevokeArgs, state: *State) Error!bool {
     try stmt.bindInt(1, args.now);
     try stmt.bindText(2, args.session_id);
     try stmt.bindText(3, args.user_id);
-    const revoked = try stmt.step();
+    if (!try stmt.step()) return false;
     while (try stmt.step()) {}
-    return revoked;
+    return true;
 }
 
 /// `revokeSession`: true when this call moved the session to revoked. The next lookup of its token
 /// finds nothing, because both the lookup and the revoke run under the one state lock.
 pub fn revoke(app: *App, user_id: []const u8, session_id: []const u8, now: i64) Error!bool {
+    app.session_revocation.lockUncancelable(app.io);
+    defer app.session_revocation.unlock(app.io);
     return app.withLock(&RevokeArgs{ .user_id = user_id, .session_id = session_id, .now = now }, revokeLocked);
 }
 

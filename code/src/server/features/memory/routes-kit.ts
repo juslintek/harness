@@ -3,28 +3,35 @@ import type { Context } from "hono";
 import type { z } from "zod";
 import type { Role } from "../../../shared/orgs";
 import { forbidden, notFound, parseBody, routeError } from "../../route-kit";
-import type { AuthEnv } from "../auth/api";
+import { type AuthEnv, getUser } from "../auth/api";
 import { classifyNote } from "../laya/api";
 import { getOrgBySlug, memberForUser, roleAtLeast } from "../orgs/api";
 import type { Viewer } from "./paths";
 import { MemoryError, type MemoryErrorCode, type WriteCtx } from "./store-kit";
 import { humanViewer } from "./viewer";
 
-const STATUS: Record<MemoryErrorCode, 400 | 403 | 404 | 409> = {
+const STATUS: Record<MemoryErrorCode, 400 | 403 | 404 | 409 | 503> = {
   not_found: 404,
   conflict: 409,
   forbidden: 403,
   invalid: 400,
   exists: 409,
+  home_conflict: 409,
+  replica_pending: 503,
+  write_unconfirmed: 400,
 };
 
 export function memoryError(err: Error, c: Context): Response {
   if (!(err instanceof MemoryError)) return routeError(err, c);
-  return c.json({ error: err.code, message: err.message }, STATUS[err.code]);
+  return c.json(
+    { error: err.code === "home_conflict" ? "conflict" : err.code, message: err.message },
+    STATUS[err.code],
+  );
 }
 
 export interface MemoryCtx {
   orgId: string;
+  memberId: string;
   viewer: Viewer;
   write: WriteCtx;
   userId: string;
@@ -41,6 +48,7 @@ export function memoryCtx(db: Database, c: Context<AuthEnv>, min: Role): MemoryC
   const viewer = humanViewer(db, org.id, actor.userId, actor.instanceAdmin);
   return {
     orgId: org.id,
+    memberId: member.id,
     viewer,
     userId: actor.userId,
     write: {
@@ -49,7 +57,8 @@ export function memoryCtx(db: Database, c: Context<AuthEnv>, min: Role): MemoryC
       classify: classifyNote,
       refreshViewer: () => {
         try {
-          return humanViewer(db, org.id, actor.userId, actor.instanceAdmin);
+          const isAdmin = actor.instanceAdmin && getUser(db, actor.userId)?.instanceAdmin === true;
+          return humanViewer(db, org.id, actor.userId, isAdmin);
         } catch {
           return null;
         }

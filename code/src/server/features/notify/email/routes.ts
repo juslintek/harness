@@ -2,10 +2,16 @@ import type { Database } from "bun:sqlite";
 import { Hono } from "hono";
 import { z } from "zod";
 import { parseBody } from "../../../route-kit";
-import { setSecret } from "../../agents/api";
+import { getSecret, setSecret } from "../../agents/api";
 import { type AuthEnv, getUser, requireInstanceAdmin, requireStepUp } from "../../auth/api";
 import { SMTP_PASSWORD_SECRET, sendConfigured } from "./adapter";
-import { loadSmtpConfig, saveSmtpConfig, smtpConfigSchema } from "./config";
+import {
+  loadSmtpConfig,
+  markSmtpPasswordPending,
+  saveSmtpConfig,
+  smtpConfigSchema,
+  smtpPasswordPending,
+} from "./config";
 
 const configBody = z.intersection(
   smtpConfigSchema,
@@ -19,8 +25,14 @@ export function emailRoutes(db: Database, home: string): Hono<AuthEnv> {
     const body = await parseBody(c, configBody);
     if (body instanceof Response) return body;
     const { password, ...cfg } = body;
+    if (password) {
+      getSecret(SMTP_PASSWORD_SECRET, home);
+      markSmtpPasswordPending(db);
+      setSecret(SMTP_PASSWORD_SECRET, password, home);
+    } else if (smtpPasswordPending(db)) {
+      return c.json({ error: "smtp_password_required" }, 409);
+    }
     saveSmtpConfig(db, cfg);
-    if (password) setSecret(SMTP_PASSWORD_SECRET, password, home);
     return c.json({ ok: true });
   });
   app.post("/test", async (c) => {

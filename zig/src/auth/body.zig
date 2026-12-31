@@ -24,7 +24,7 @@ const b64_max = 16384;
 const challenge_id_max = 64;
 const code_max = 64;
 const label_max = 80;
-const email_max = 254;
+pub const email_max = 254;
 const transports_max = 8;
 const transport_max = 32;
 /// The name a passkey gets when the body has none.
@@ -195,8 +195,27 @@ fn root(req: *httpz.Request) Error!std.json.ObjectMap {
     return object(value);
 }
 
+pub fn desktopAssertion(map: std.json.ObjectMap) Error!Assertion {
+    if (map.count() != 2) return error.InvalidBody;
+    const assertion_body = try assertionFromMap(map);
+    const id = assertion_body.challenge_id;
+    if (id.len != 36 or id[14] != '7' or std.mem.indexOfScalar(u8, "89ab", id[19]) == null)
+        return error.InvalidBody;
+    for (id, 0..) |char, offset| {
+        if (offset == 8 or offset == 13 or offset == 18 or offset == 23) {
+            if (char != '-') return error.InvalidBody;
+        } else if (!std.ascii.isDigit(char) and (char < 'a' or char > 'f')) {
+            return error.InvalidBody;
+        }
+    }
+    return assertion_body;
+}
+
 pub fn assertion(req: *httpz.Request) Error!Assertion {
-    const map = try root(req);
+    return assertionFromMap(try root(req));
+}
+
+fn assertionFromMap(map: std.json.ObjectMap) Error!Assertion {
     return .{ .challenge_id = try challengeId(map), .response = try assertionCredential(try required(map, "response")) };
 }
 

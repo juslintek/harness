@@ -76,6 +76,17 @@ test("org creation makes #general and a channel for the Core team", () => {
   ]);
 });
 
+test("startup provisions a local project channel and waits for a copy's home channel", () => {
+  const { db, org } = setup();
+  db.query(`INSERT INTO projects (id, org_id, key, name, created_at, home_instance) VALUES
+    ('local', ?1, 'LOCAL', 'Local', 1, NULL), ('copy', ?1, 'COPY', 'Copy', 1, 'peer')`).run(org);
+  wireChat(db);
+  expect(db.query("SELECT project_id FROM channels WHERE kind = 'project'").all()).toEqual([
+    { project_id: "local" },
+  ]);
+  db.close();
+});
+
 test("dm is idempotent and has two members", () => {
   const { db, org, owner } = setup();
   const bob = human(db, org, "bob");

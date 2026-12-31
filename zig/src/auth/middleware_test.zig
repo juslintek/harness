@@ -123,7 +123,7 @@ const AuthFx = struct {
 
     fn run(self: *AuthFx, web: *httpz.testing.Testing) !?policy.Actor {
         const installed = self.auth.authenticator();
-        return installed.authenticate(installed.ctx, web.req, web.res);
+        return installed.authenticate(installed.ctx, web.req, web.res, null);
     }
 };
 
@@ -254,7 +254,7 @@ test "middleware: a database failure is an error, not a missing session" {
     var web = requestWith("/api/auth/me", "harness_session=abc");
     defer web.deinit();
     const installed = auth.authenticator();
-    try testing.expectError(error.NoDatabase, installed.authenticate(installed.ctx, web.req, web.res));
+    try testing.expectError(error.NoDatabase, installed.authenticate(installed.ctx, web.req, web.res, null));
 }
 
 // ---- through the whole chain ----
@@ -297,6 +297,7 @@ const ChainFx = struct {
         web.header("host", "localhost:4100");
         if (origin) web.header("origin", "http://localhost:4100");
         if (cookie) |value| web.header("cookie", value);
+        web.req.address = .{ .ip4 = .loopback(0) };
         try self.server.chain(web.req, web.res, routeFor(method, path));
         return web;
     }
@@ -581,6 +582,8 @@ test "middleware: the limiter covers login, email, recovery and enroll under /ap
         "/api/auth/recovery",
         "/api/auth/enroll/abc/options",
         "/api/auth/enroll",
+        "/api/auth/oidc/callback",
+        "/api/auth/oidc/fixture/start",
     };
     const open = [_][]const u8{
         "/api/auth/me",
@@ -591,6 +594,8 @@ test "middleware: the limiter covers login, email, recovery and enroll under /ap
         "/api/auth/emails",
         "/api/auth/enrolled",
         "/api/auth/step-up/options",
+        "/api/auth/oidc/providers/public",
+        "/api/auth/oidc/fixture/extra/start",
         "/api/health",
         "/login/options",
         "/api/auth",
@@ -677,6 +682,7 @@ test "middleware: the throttle sits in the chain after the origin guard and befo
         web.url("/api/auth/email/request");
         web.header("host", "localhost:4100");
         web.header("origin", "http://localhost:4100");
+        web.req.address = .{ .ip4 = .loopback(0) };
         server.chain(web.req, web.res, routeFor(.POST, "/api/auth/email/request")) catch |err| server.uncaughtError(web.req, web.res, err);
         try web.expectStatus(if (n < 10) 400 else 429);
     }
@@ -686,6 +692,7 @@ test "middleware: the throttle sits in the chain after the origin guard and befo
     refused.req.method = .POST;
     refused.url("/api/auth/email/request");
     refused.header("host", "localhost:4100");
+    refused.req.address = .{ .ip4 = .loopback(0) };
     try server.chain(refused.req, refused.res, routeFor(.POST, "/api/auth/email/request"));
     try refused.expectStatus(403);
 }

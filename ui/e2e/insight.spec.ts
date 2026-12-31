@@ -42,32 +42,52 @@ test.describe("dashboard", () => {
     await signIn(page, stack, { email: "ada@example.com", name: "Ada", orgs: [ACME] });
     await page.goto("/#/o/acme/dashboard");
     await expect(page.getByRole("heading", { name: "Members" })).toBeVisible();
-    const since = (): Promise<string> =>
+    const waitForSince = (expected: number): Promise<number> =>
       page
-        .waitForRequest((r) => r.url().includes("/dashboard?since="))
-        .then((r) => new URL(r.url()).searchParams.get("since") ?? "");
-    const first = since();
+        .waitForRequest((r) => {
+          const value = new URL(r.url()).searchParams.get("since");
+          return (
+            r.url().includes("/dashboard?since=") &&
+            value !== null &&
+            Math.abs(Number(value) - expected) < 5_000
+          );
+        })
+        .then((r) => Number(new URL(r.url()).searchParams.get("since")));
+    const weekStart = await page.evaluate(() => Date.now() - 7 * 86_400_000);
+    const first = waitForSince(weekStart);
     await page.getByLabel("Range").selectOption("week");
     const weekSince = Number(await first);
-    expect(Date.now() - weekSince).toBeGreaterThan(6.9 * 86_400_000);
-    const second = since();
+    expect(Math.abs(weekSince - weekStart)).toBeLessThan(5_000);
+    const todayStart = await page.evaluate(() => {
+      const now = new Date();
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    });
+    const second = waitForSince(todayStart);
     await page.getByLabel("Range").focus();
     await expect(page.getByLabel("Range")).toBeFocused();
     await page.getByLabel("Range").selectOption("today");
-    expect(Number(await second)).toBeGreaterThan(weekSince);
+    expect(await second).toBeGreaterThan(weekSince);
   });
 
   test("a failed load shows the error and Retry loads it", async ({ page, stack }) => {
     await signIn(page, stack, { email: "ada@example.com", name: "Ada", orgs: [ACME] });
+    const dashboard = "**/api/orgs/acme/dashboard*";
     let broken = true;
-    await page.route("**/api/orgs/acme/dashboard*", (route) => {
+    let failedLoads = 0;
+    await page.route(dashboard, async (route) => {
       if (!broken) return route.continue();
-      return route.fulfill({ status: 500, json: { error: "database is locked" } });
+      await route.fulfill({ status: 500, json: { error: "database is locked" } });
+      failedLoads++;
     });
     await page.goto("/#/o/acme/dashboard");
     await expect(page.getByRole("alert")).toContainText("database is locked");
+    // The initial load and the WebSocket-open refresh must both see the outage.
+    await expect.poll(() => failedLoads).toBe(2);
     broken = false;
+    const retry = page.waitForRequest(dashboard);
     await page.getByRole("button", { name: "Retry" }).click();
+    const response = await (await retry).response();
+    expect(response?.ok()).toBe(true);
     await expect(page.getByRole("heading", { name: "Members" })).toBeVisible();
   });
 

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createTask } from "../board/api";
-import type { Change } from "./apply";
+import { applyBatch, type Change } from "./apply";
 import { permitInbound } from "./inbound";
 import {
   addPeerMember,
@@ -106,33 +106,48 @@ test("a home cannot flip, delete or reuse orgs that it does not own", () => {
   ]);
 });
 
-test("a peer with write access cannot set or clear a task's holder or checkout time", () => {
+test("a copied task edit preserves the home's status, rank and lease", () => {
   const held = createTask(a.db, {
     projectId: seed.projectId,
     title: "held",
     createdBy: seed.memberId,
   }).id;
-  a.db.run("UPDATE tasks SET holder_id = ?, checked_out_at = 5 WHERE id = ?", [
-    seed.memberId,
-    held,
-  ]);
+  a.db.run(
+    "UPDATE tasks SET status = 'in_progress', rank = 2.5, holder_id = ?, checked_out_at = 5 WHERE id = ?",
+    [seed.memberId, held],
+  );
   addPeerMember(a, b, "m-grab");
-  const sent = (id: string, extra: object): Record<string, unknown> => {
-    // A stored task keeps its creator; a new one must name the peer's own member.
-    const base = {
-      ...taskData(id, seed.projectId, seed.orgId),
-      created_by: id === held ? seed.memberId : "m-grab",
-    };
-    const out = permitInbound(a.db, b.instanceId, [
-      change("tasks", id, seed.projectId, { ...base, ...extra }),
-    ]).allowed;
-    return JSON.parse(out[0]?.data ?? "{}");
-  };
-  expect(sent(held, { holder_id: null, checked_out_at: null })).toMatchObject({
+  const edits = [
+    change("tasks", held, seed.projectId, {
+      ...taskData(held, seed.projectId, seed.orgId),
+      created_by: seed.memberId,
+      title: "edited on the copy",
+      status: "done",
+      rank: 50,
+    }),
+    change("tasks", "t-grab", seed.projectId, {
+      ...taskData("t-grab", seed.projectId, seed.orgId),
+      created_by: "m-grab",
+      holder_id: seed.memberId,
+      checked_out_at: 9,
+    }),
+  ];
+  const { allowed, dropped } = permitInbound(a.db, b.instanceId, edits);
+  expect(dropped).toBe(0);
+  expect(applyBatch(a.db, allowed)).toMatchObject({ applied: 2 });
+  const stored = a.db.query(
+    "SELECT title, status, rank, holder_id, checked_out_at FROM tasks WHERE id = ?",
+  );
+  expect(stored.get(held)).toEqual({
+    title: "edited on the copy",
+    status: "in_progress",
+    rank: 2.5,
     holder_id: seed.memberId,
     checked_out_at: 5,
   });
-  expect(sent("t-grab", { holder_id: seed.memberId, checked_out_at: 9 })).toMatchObject({
+  expect(stored.get("t-grab")).toMatchObject({
+    status: "todo",
+    rank: 1,
     holder_id: null,
     checked_out_at: null,
   });

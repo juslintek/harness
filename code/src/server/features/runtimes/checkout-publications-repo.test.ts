@@ -5,15 +5,11 @@ import { join } from "node:path";
 import { migrate, openDb } from "../../db/db";
 import { migrations } from "../../db/migrations";
 import type { CheckoutOwner, NewCheckoutOwner } from "./checkout-owners-repo";
-import {
-  CheckoutOwnerError,
-  createCheckoutOwner,
-  getCheckoutOwner,
-  markCheckoutReady,
-} from "./checkout-owners-repo";
+import { CheckoutOwnerError, createCheckoutOwner, getCheckoutOwner } from "./checkout-owners-repo";
 import {
   finishPublication,
   markCheckoutConflict,
+  markCheckoutReady,
   stagePublication,
 } from "./checkout-publication-repo";
 

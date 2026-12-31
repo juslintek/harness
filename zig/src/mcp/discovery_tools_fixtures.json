@@ -1,0 +1,1942 @@
+[
+  {
+    "query": "",
+    "names": []
+  },
+  {
+    "query": "+++",
+    "names": []
+  },
+  {
+    "query": "BOARD board !! board",
+    "names": [
+      "board_list"
+    ]
+  },
+  {
+    "query": "chat DM",
+    "names": [
+      "chat_dm",
+      "chat_channels",
+      "chat_post",
+      "chat_read"
+    ]
+  },
+  {
+    "query": "approve decide",
+    "names": [
+      "approvals_decide",
+      "hire_decide",
+      "policy_decide",
+      "approvals_list"
+    ]
+  },
+  {
+    "query": "İ AΣ́A 𐐀",
+    "names": [
+      "approvals_decide",
+      "approvals_list",
+      "board_list",
+      "interview_answer",
+      "interview_ask",
+      "interview_pass",
+      "profile_card_submit",
+      "task_estimate"
+    ]
+  },
+  {
+    "query": "memory ١ policy",
+    "names": [
+      "memory",
+      "policy_decide",
+      "policy_get",
+      "policy_propose",
+      "policy_review"
+    ]
+  },
+  {
+    "query": "privatescope",
+    "names": []
+  },
+  {
+    "query": "approvals_decide",
+    "names": [
+      "approvals_decide",
+      "approvals_list",
+      "hire_decide",
+      "policy_decide"
+    ]
+  },
+  {
+    "query": "approve",
+    "names": [
+      "approvals_decide"
+    ]
+  },
+  {
+    "query": "or",
+    "names": [
+      "interview_score",
+      "memory",
+      "report",
+      "approvals_decide",
+      "approvals_list",
+      "board_list",
+      "chat_dm",
+      "chat_read"
+    ]
+  },
+  {
+    "query": "deny",
+    "names": [
+      "approvals_decide"
+    ]
+  },
+  {
+    "query": "a",
+    "names": [
+      "approvals_decide",
+      "approvals_list",
+      "board_list",
+      "chat_channels",
+      "chat_dm",
+      "chat_post",
+      "chat_read",
+      "interview_answer"
+    ]
+  },
+  {
+    "query": "pending",
+    "names": [
+      "approvals_decide",
+      "approvals_list"
+    ]
+  },
+  {
+    "query": "approval",
+    "names": [
+      "approvals_decide",
+      "approvals_list"
+    ]
+  },
+  {
+    "query": "of",
+    "names": [
+      "profile_card_submit",
+      "profile_get",
+      "approvals_decide",
+      "approvals_list",
+      "chat_dm",
+      "chat_read",
+      "task_depend"
+    ]
+  },
+  {
+    "query": "one",
+    "names": [
+      "approvals_decide",
+      "hire_decide",
+      "interview_answer",
+      "interview_ask",
+      "interview_score"
+    ]
+  },
+  {
+    "query": "your",
+    "names": [
+      "approvals_decide",
+      "approvals_list",
+      "chat_dm",
+      "hire_list",
+      "policy_propose",
+      "profile_card_submit"
+    ]
+  },
+  {
+    "query": "reports",
+    "names": [
+      "approvals_decide",
+      "approvals_list",
+      "team_roster"
+    ]
+  },
+  {
+    "query": "approvals_list",
+    "names": [
+      "approvals_list",
+      "approvals_decide",
+      "board_list",
+      "hire_list",
+      "chat_channels"
+    ]
+  },
+  {
+    "query": "approvals",
+    "names": [
+      "approvals_decide",
+      "approvals_list"
+    ]
+  },
+  {
+    "query": "that",
+    "names": [
+      "approvals_list"
+    ]
+  },
+  {
+    "query": "you",
+    "names": [
+      "approvals_decide",
+      "approvals_list",
+      "chat_channels",
+      "chat_dm",
+      "hire_list",
+      "interview_pass",
+      "policy_get",
+      "policy_propose"
+    ]
+  },
+  {
+    "query": "may",
+    "names": [
+      "approvals_list"
+    ]
+  },
+  {
+    "query": "decide",
+    "names": [
+      "approvals_decide",
+      "hire_decide",
+      "policy_decide",
+      "approvals_list"
+    ]
+  },
+  {
+    "query": "board_list",
+    "names": [
+      "board_list",
+      "approvals_list",
+      "hire_list",
+      "chat_channels"
+    ]
+  },
+  {
+    "query": "list",
+    "names": [
+      "approvals_list",
+      "board_list",
+      "hire_list",
+      "chat_channels"
+    ]
+  },
+  {
+    "query": "visible",
+    "names": [
+      "board_list"
+    ]
+  },
+  {
+    "query": "tasks",
+    "names": [
+      "board_list",
+      "task_get",
+      "team_roster"
+    ]
+  },
+  {
+    "query": "pass",
+    "names": [
+      "interview_pass",
+      "board_list"
+    ]
+  },
+  {
+    "query": "returned",
+    "names": [
+      "board_list"
+    ]
+  },
+  {
+    "query": "next",
+    "names": [
+      "board_list"
+    ]
+  },
+  {
+    "query": "as",
+    "names": [
+      "interview_ask",
+      "interview_pass",
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_delegate",
+      "task_depend",
+      "task_estimate"
+    ]
+  },
+  {
+    "query": "cursor",
+    "names": [
+      "board_list"
+    ]
+  },
+  {
+    "query": "for",
+    "names": [
+      "board_list",
+      "hire_list",
+      "interview_pass",
+      "lesson_propose",
+      "policy_get",
+      "policy_propose",
+      "profile_get",
+      "whoami"
+    ]
+  },
+  {
+    "query": "page",
+    "names": [
+      "board_list"
+    ]
+  },
+  {
+    "query": "chat_channels",
+    "names": [
+      "chat_channels",
+      "chat_dm",
+      "chat_post",
+      "chat_read"
+    ]
+  },
+  {
+    "query": "the",
+    "names": [
+      "chat_channels",
+      "policy_review",
+      "report",
+      "task_delegate",
+      "task_depend",
+      "task_move",
+      "whoami"
+    ]
+  },
+  {
+    "query": "channels",
+    "names": [
+      "chat_channels"
+    ]
+  },
+  {
+    "query": "can",
+    "names": [
+      "chat_channels",
+      "hire_list",
+      "hire_request",
+      "interview_ask",
+      "interview_score",
+      "policy_decide"
+    ]
+  },
+  {
+    "query": "use",
+    "names": [
+      "chat_channels"
+    ]
+  },
+  {
+    "query": "chat_dm",
+    "names": [
+      "chat_dm",
+      "chat_channels",
+      "chat_post",
+      "chat_read"
+    ]
+  },
+  {
+    "query": "send",
+    "names": [
+      "chat_dm",
+      "report"
+    ]
+  },
+  {
+    "query": "direct",
+    "names": [
+      "chat_dm"
+    ]
+  },
+  {
+    "query": "message",
+    "names": [
+      "chat_dm",
+      "chat_post",
+      "chat_read"
+    ]
+  },
+  {
+    "query": "to",
+    "names": [
+      "chat_dm",
+      "interview_score",
+      "memory",
+      "report",
+      "task_delegate",
+      "task_move",
+      "whoami"
+    ]
+  },
+  {
+    "query": "member",
+    "names": [
+      "chat_dm",
+      "chat_post",
+      "hire_request",
+      "whoami"
+    ]
+  },
+  {
+    "query": "org",
+    "names": [
+      "chat_dm",
+      "memory"
+    ]
+  },
+  {
+    "query": "chat_post",
+    "names": [
+      "chat_post",
+      "chat_channels",
+      "chat_dm",
+      "chat_read"
+    ]
+  },
+  {
+    "query": "post",
+    "names": [
+      "chat_post"
+    ]
+  },
+  {
+    "query": "handle",
+    "names": [
+      "chat_post",
+      "profile_get",
+      "team_roster"
+    ]
+  },
+  {
+    "query": "mentions",
+    "names": [
+      "chat_post"
+    ]
+  },
+  {
+    "query": "and",
+    "names": [
+      "chat_post",
+      "chat_read",
+      "hire_list",
+      "hire_request",
+      "interview_ask",
+      "interview_score",
+      "lesson_review",
+      "policy_get"
+    ]
+  },
+  {
+    "query": "12",
+    "names": [
+      "chat_post",
+      "interview_answer"
+    ]
+  },
+  {
+    "query": "links",
+    "names": [
+      "chat_post",
+      "memory"
+    ]
+  },
+  {
+    "query": "task",
+    "names": [
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_delegate",
+      "task_depend",
+      "task_estimate",
+      "task_get",
+      "task_move"
+    ]
+  },
+  {
+    "query": "chat_read",
+    "names": [
+      "chat_read",
+      "chat_channels",
+      "chat_dm",
+      "chat_post",
+      "memory"
+    ]
+  },
+  {
+    "query": "read",
+    "names": [
+      "chat_read",
+      "memory"
+    ]
+  },
+  {
+    "query": "recent",
+    "names": [
+      "chat_read"
+    ]
+  },
+  {
+    "query": "messages",
+    "names": [
+      "chat_read"
+    ]
+  },
+  {
+    "query": "channel",
+    "names": [
+      "chat_channels",
+      "chat_read",
+      "task_delegate"
+    ]
+  },
+  {
+    "query": "thread",
+    "names": [
+      "chat_read"
+    ]
+  },
+  {
+    "query": "mark",
+    "names": [
+      "chat_read"
+    ]
+  },
+  {
+    "query": "it",
+    "names": [
+      "profile_card_submit",
+      "chat_read",
+      "hire_list",
+      "interview_answer",
+      "interview_score",
+      "lesson_review",
+      "policy_propose",
+      "task_checkout"
+    ]
+  },
+  {
+    "query": "hire_decide",
+    "names": [
+      "hire_decide",
+      "approvals_decide",
+      "hire_list",
+      "hire_request",
+      "policy_decide",
+      "approvals_list",
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "hire",
+    "names": [
+      "hire_decide",
+      "hire_list",
+      "hire_request",
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "none",
+    "names": [
+      "hire_decide"
+    ]
+  },
+  {
+    "query": "rejects",
+    "names": [
+      "hire_decide"
+    ]
+  },
+  {
+    "query": "all",
+    "names": [
+      "hire_decide"
+    ]
+  },
+  {
+    "query": "deciding",
+    "names": [
+      "hire_decide",
+      "policy_get"
+    ]
+  },
+  {
+    "query": "manager",
+    "names": [
+      "hire_decide",
+      "report"
+    ]
+  },
+  {
+    "query": "only",
+    "names": [
+      "hire_decide",
+      "memory",
+      "policy_decide"
+    ]
+  },
+  {
+    "query": "hire_list",
+    "names": [
+      "hire_list",
+      "approvals_list",
+      "board_list",
+      "hire_decide",
+      "hire_request",
+      "chat_channels",
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "open",
+    "names": [
+      "hire_list",
+      "interview_ask",
+      "team_roster"
+    ]
+  },
+  {
+    "query": "requests",
+    "names": [
+      "hire_list"
+    ]
+  },
+  {
+    "query": "teams",
+    "names": [
+      "hire_list"
+    ]
+  },
+  {
+    "query": "with",
+    "names": [
+      "hire_list",
+      "lesson_review",
+      "policy_propose",
+      "task_get"
+    ]
+  },
+  {
+    "query": "candidate",
+    "names": [
+      "hire_list",
+      "hire_request",
+      "interview_ask",
+      "interview_score"
+    ]
+  },
+  {
+    "query": "answers",
+    "names": [
+      "hire_list"
+    ]
+  },
+  {
+    "query": "scores",
+    "names": [
+      "hire_list"
+    ]
+  },
+  {
+    "query": "hire_request",
+    "names": [
+      "hire_request",
+      "hire_list",
+      "hire_decide",
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "request",
+    "names": [
+      "hire_request",
+      "hire_list",
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "new",
+    "names": [
+      "hire_request"
+    ]
+  },
+  {
+    "query": "team",
+    "names": [
+      "team_roster",
+      "hire_list",
+      "hire_request"
+    ]
+  },
+  {
+    "query": "trigger",
+    "names": [
+      "hire_request"
+    ]
+  },
+  {
+    "query": "interviews",
+    "names": [
+      "hire_request"
+    ]
+  },
+  {
+    "query": "interview_answer",
+    "names": [
+      "interview_answer",
+      "interview_ask",
+      "interview_pass",
+      "interview_score",
+      "hire_list",
+      "hire_request"
+    ]
+  },
+  {
+    "query": "answer",
+    "names": [
+      "interview_answer",
+      "hire_list"
+    ]
+  },
+  {
+    "query": "interview",
+    "names": [
+      "interview_answer",
+      "interview_ask",
+      "interview_pass",
+      "interview_score",
+      "hire_request"
+    ]
+  },
+  {
+    "query": "question",
+    "names": [
+      "interview_answer",
+      "interview_ask",
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "by",
+    "names": [
+      "interview_answer"
+    ]
+  },
+  {
+    "query": "its",
+    "names": [
+      "interview_answer"
+    ]
+  },
+  {
+    "query": "id",
+    "names": [
+      "approvals_decide",
+      "hire_decide",
+      "policy_decide",
+      "approvals_list",
+      "hire_list",
+      "hire_request",
+      "interview_answer",
+      "interview_ask"
+    ]
+  },
+  {
+    "query": "at",
+    "names": [
+      "chat_channels",
+      "chat_dm",
+      "chat_post",
+      "chat_read",
+      "task_create",
+      "task_delegate",
+      "task_estimate",
+      "task_update"
+    ]
+  },
+  {
+    "query": "most",
+    "names": [
+      "interview_answer"
+    ]
+  },
+  {
+    "query": "120",
+    "names": [
+      "interview_answer"
+    ]
+  },
+  {
+    "query": "words",
+    "names": [
+      "interview_answer"
+    ]
+  },
+  {
+    "query": "interview_ask",
+    "names": [
+      "interview_ask",
+      "interview_answer",
+      "interview_pass",
+      "interview_score",
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_delegate"
+    ]
+  },
+  {
+    "query": "ask",
+    "names": [
+      "interview_ask",
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_delegate",
+      "task_depend",
+      "task_estimate",
+      "task_get"
+    ]
+  },
+  {
+    "query": "follow",
+    "names": [
+      "interview_ask",
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "up",
+    "names": [
+      "task_update",
+      "interview_ask",
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "while",
+    "names": [
+      "interview_ask"
+    ]
+  },
+  {
+    "query": "ups",
+    "names": [
+      "interview_ask"
+    ]
+  },
+  {
+    "query": "are",
+    "names": [
+      "interview_ask",
+      "memory"
+    ]
+  },
+  {
+    "query": "interview_pass",
+    "names": [
+      "interview_pass",
+      "interview_answer",
+      "interview_ask",
+      "interview_score",
+      "board_list",
+      "hire_request"
+    ]
+  },
+  {
+    "query": "say",
+    "names": [
+      "interview_pass",
+      "policy_review"
+    ]
+  },
+  {
+    "query": "have",
+    "names": [
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "no",
+    "names": [
+      "hire_decide",
+      "interview_pass",
+      "lesson_propose",
+      "memory",
+      "policy_decide",
+      "report",
+      "task_delegate",
+      "task_depend"
+    ]
+  },
+  {
+    "query": "more",
+    "names": [
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "questions",
+    "names": [
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "this",
+    "names": [
+      "interview_pass",
+      "whoami"
+    ]
+  },
+  {
+    "query": "interview_score",
+    "names": [
+      "interview_score",
+      "interview_answer",
+      "interview_ask",
+      "interview_pass",
+      "hire_list",
+      "hire_request"
+    ]
+  },
+  {
+    "query": "score",
+    "names": [
+      "interview_score",
+      "hire_list"
+    ]
+  },
+  {
+    "query": "from",
+    "names": [
+      "interview_score"
+    ]
+  },
+  {
+    "query": "1",
+    "names": [
+      "chat_post",
+      "interview_answer",
+      "interview_score",
+      "lesson_propose"
+    ]
+  },
+  {
+    "query": "5",
+    "names": [
+      "interview_score"
+    ]
+  },
+  {
+    "query": "on",
+    "names": [
+      "lesson_propose",
+      "lesson_review",
+      "approvals_decide",
+      "chat_post",
+      "hire_decide",
+      "interview_answer",
+      "interview_ask",
+      "interview_pass"
+    ]
+  },
+  {
+    "query": "fit",
+    "names": [
+      "interview_score"
+    ]
+  },
+  {
+    "query": "depth",
+    "names": [
+      "interview_score"
+    ]
+  },
+  {
+    "query": "honesty",
+    "names": [
+      "interview_score"
+    ]
+  },
+  {
+    "query": "lesson_propose",
+    "names": [
+      "lesson_propose",
+      "lesson_review",
+      "policy_propose"
+    ]
+  },
+  {
+    "query": "propose",
+    "names": [
+      "lesson_propose",
+      "policy_propose",
+      "lesson_review"
+    ]
+  },
+  {
+    "query": "3",
+    "names": [
+      "lesson_propose"
+    ]
+  },
+  {
+    "query": "short",
+    "names": [
+      "lesson_propose"
+    ]
+  },
+  {
+    "query": "lessons",
+    "names": [
+      "lesson_propose"
+    ]
+  },
+  {
+    "query": "after",
+    "names": [
+      "lesson_propose"
+    ]
+  },
+  {
+    "query": "finishing",
+    "names": [
+      "lesson_propose"
+    ]
+  },
+  {
+    "query": "secrets",
+    "names": [
+      "lesson_propose",
+      "memory"
+    ]
+  },
+  {
+    "query": "reviewed",
+    "names": [
+      "lesson_propose"
+    ]
+  },
+  {
+    "query": "before",
+    "names": [
+      "lesson_propose"
+    ]
+  },
+  {
+    "query": "saving",
+    "names": [
+      "lesson_propose"
+    ]
+  },
+  {
+    "query": "lesson_review",
+    "names": [
+      "lesson_review",
+      "lesson_propose",
+      "policy_review",
+      "policy_propose",
+      "task_estimate"
+    ]
+  },
+  {
+    "query": "accept",
+    "names": [
+      "lesson_review"
+    ]
+  },
+  {
+    "query": "reject",
+    "names": [
+      "hire_decide",
+      "lesson_review"
+    ]
+  },
+  {
+    "query": "proposed",
+    "names": [
+      "lesson_review"
+    ]
+  },
+  {
+    "query": "lesson",
+    "names": [
+      "lesson_propose",
+      "lesson_review"
+    ]
+  },
+  {
+    "query": "reason",
+    "names": [
+      "lesson_review"
+    ]
+  },
+  {
+    "query": "optional",
+    "names": [
+      "lesson_review",
+      "policy_propose"
+    ]
+  },
+  {
+    "query": "edited",
+    "names": [
+      "lesson_review"
+    ]
+  },
+  {
+    "query": "body",
+    "names": [
+      "lesson_review"
+    ]
+  },
+  {
+    "query": "memory",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "shared",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "notes",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "under",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "memories",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "agent",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "project",
+    "names": [
+      "memory",
+      "task_create",
+      "task_depend"
+    ]
+  },
+  {
+    "query": "key",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "global",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "view",
+    "names": [
+      "interview_answer",
+      "interview_ask",
+      "interview_pass",
+      "interview_score",
+      "lesson_review",
+      "policy_review",
+      "hire_request",
+      "lesson_propose"
+    ]
+  },
+  {
+    "query": "create",
+    "names": [
+      "task_create",
+      "memory"
+    ]
+  },
+  {
+    "query": "str",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "replace",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "insert",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "delete",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "rename",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "search",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "backlinks",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "never",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "store",
+    "names": [
+      "memory"
+    ]
+  },
+  {
+    "query": "policy_decide",
+    "names": [
+      "policy_decide",
+      "approvals_decide",
+      "hire_decide",
+      "policy_get",
+      "policy_propose",
+      "policy_review",
+      "approvals_list"
+    ]
+  },
+  {
+    "query": "report",
+    "names": [
+      "report",
+      "approvals_decide",
+      "approvals_list",
+      "policy_decide",
+      "task_delegate",
+      "team_roster"
+    ]
+  },
+  {
+    "query": "s",
+    "names": [
+      "approvals_decide",
+      "approvals_list",
+      "board_list",
+      "chat_channels",
+      "chat_post",
+      "hire_list",
+      "hire_request",
+      "interview_answer"
+    ]
+  },
+  {
+    "query": "policy",
+    "names": [
+      "policy_decide",
+      "policy_get",
+      "policy_propose",
+      "policy_review"
+    ]
+  },
+  {
+    "query": "proposal",
+    "names": [
+      "policy_decide",
+      "policy_review"
+    ]
+  },
+  {
+    "query": "cannot",
+    "names": [
+      "policy_decide"
+    ]
+  },
+  {
+    "query": "loosen",
+    "names": [
+      "policy_decide"
+    ]
+  },
+  {
+    "query": "tighten",
+    "names": [
+      "policy_decide"
+    ]
+  },
+  {
+    "query": "policies",
+    "names": [
+      "policy_decide",
+      "policy_get"
+    ]
+  },
+  {
+    "query": "policy_get",
+    "names": [
+      "policy_get",
+      "policy_decide",
+      "policy_propose",
+      "policy_review",
+      "profile_get",
+      "task_get",
+      "team_roster"
+    ]
+  },
+  {
+    "query": "effective",
+    "names": [
+      "policy_get"
+    ]
+  },
+  {
+    "query": "layer",
+    "names": [
+      "policy_get"
+    ]
+  },
+  {
+    "query": "chain",
+    "names": [
+      "policy_get"
+    ]
+  },
+  {
+    "query": "policy_propose",
+    "names": [
+      "policy_propose",
+      "lesson_propose",
+      "policy_decide",
+      "policy_get",
+      "policy_review",
+      "lesson_review"
+    ]
+  },
+  {
+    "query": "change",
+    "names": [
+      "policy_propose",
+      "task_update"
+    ]
+  },
+  {
+    "query": "yourself",
+    "names": [
+      "policy_propose"
+    ]
+  },
+  {
+    "query": "reviewers",
+    "names": [
+      "policy_propose"
+    ]
+  },
+  {
+    "query": "policy_review",
+    "names": [
+      "policy_review",
+      "policy_propose",
+      "lesson_review",
+      "policy_decide",
+      "policy_get",
+      "lesson_propose",
+      "task_estimate"
+    ]
+  },
+  {
+    "query": "whether",
+    "names": [
+      "policy_review"
+    ]
+  },
+  {
+    "query": "were",
+    "names": [
+      "policy_review"
+    ]
+  },
+  {
+    "query": "asked",
+    "names": [
+      "policy_review"
+    ]
+  },
+  {
+    "query": "about",
+    "names": [
+      "policy_review"
+    ]
+  },
+  {
+    "query": "is",
+    "names": [
+      "approvals_list",
+      "board_list",
+      "hire_list",
+      "chat_channels",
+      "interview_pass",
+      "lesson_propose",
+      "policy_review",
+      "whoami"
+    ]
+  },
+  {
+    "query": "sound",
+    "names": [
+      "policy_review"
+    ]
+  },
+  {
+    "query": "profile_card_submit",
+    "names": [
+      "profile_card_submit",
+      "profile_get"
+    ]
+  },
+  {
+    "query": "submit",
+    "names": [
+      "profile_card_submit"
+    ]
+  },
+  {
+    "query": "profile",
+    "names": [
+      "profile_card_submit",
+      "profile_get"
+    ]
+  },
+  {
+    "query": "card",
+    "names": [
+      "profile_card_submit",
+      "profile_get"
+    ]
+  },
+  {
+    "query": "validation",
+    "names": [
+      "profile_card_submit"
+    ]
+  },
+  {
+    "query": "errors",
+    "names": [
+      "profile_card_submit"
+    ]
+  },
+  {
+    "query": "return",
+    "names": [
+      "board_list",
+      "profile_card_submit",
+      "task_delegate"
+    ]
+  },
+  {
+    "query": "text",
+    "names": [
+      "profile_card_submit"
+    ]
+  },
+  {
+    "query": "profile_get",
+    "names": [
+      "profile_get",
+      "policy_get",
+      "profile_card_submit",
+      "task_get",
+      "team_roster"
+    ]
+  },
+  {
+    "query": "runtime",
+    "names": [
+      "profile_get",
+      "team_roster"
+    ]
+  },
+  {
+    "query": "model",
+    "names": [
+      "profile_get",
+      "team_roster"
+    ]
+  },
+  {
+    "query": "skills",
+    "names": [
+      "profile_get"
+    ]
+  },
+  {
+    "query": "self",
+    "names": [
+      "policy_propose",
+      "profile_get"
+    ]
+  },
+  {
+    "query": "progress",
+    "names": [
+      "report"
+    ]
+  },
+  {
+    "query": "note",
+    "names": [
+      "memory",
+      "report"
+    ]
+  },
+  {
+    "query": "task_checkout",
+    "names": [
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_delegate",
+      "task_depend",
+      "task_estimate",
+      "task_get",
+      "task_move"
+    ]
+  },
+  {
+    "query": "take",
+    "names": [
+      "task_checkout"
+    ]
+  },
+  {
+    "query": "start",
+    "names": [
+      "task_checkout"
+    ]
+  },
+  {
+    "query": "task_comment",
+    "names": [
+      "task_comment",
+      "task_get",
+      "task_checkout",
+      "task_create",
+      "task_delegate",
+      "task_depend",
+      "task_estimate",
+      "task_move"
+    ]
+  },
+  {
+    "query": "comment",
+    "names": [
+      "task_comment",
+      "task_get"
+    ]
+  },
+  {
+    "query": "task_create",
+    "names": [
+      "task_create",
+      "task_checkout",
+      "task_comment",
+      "task_delegate",
+      "task_depend",
+      "task_estimate",
+      "task_get",
+      "task_move"
+    ]
+  },
+  {
+    "query": "in",
+    "names": [
+      "interview_answer",
+      "interview_ask",
+      "interview_pass",
+      "interview_score",
+      "approvals_decide",
+      "approvals_list",
+      "chat_post",
+      "hire_decide"
+    ]
+  },
+  {
+    "query": "task_delegate",
+    "names": [
+      "task_delegate",
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_depend",
+      "task_estimate",
+      "task_get",
+      "task_move"
+    ]
+  },
+  {
+    "query": "split",
+    "names": [
+      "task_delegate"
+    ]
+  },
+  {
+    "query": "subtask",
+    "names": [
+      "task_delegate",
+      "task_get"
+    ]
+  },
+  {
+    "query": "notify",
+    "names": [
+      "task_delegate"
+    ]
+  },
+  {
+    "query": "them",
+    "names": [
+      "task_delegate"
+    ]
+  },
+  {
+    "query": "returns",
+    "names": [
+      "task_delegate"
+    ]
+  },
+  {
+    "query": "number",
+    "names": [
+      "task_delegate"
+    ]
+  },
+  {
+    "query": "task_depend",
+    "names": [
+      "task_depend",
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_delegate",
+      "task_estimate",
+      "task_get",
+      "task_move"
+    ]
+  },
+  {
+    "query": "make",
+    "names": [
+      "task_depend"
+    ]
+  },
+  {
+    "query": "depend",
+    "names": [
+      "task_depend"
+    ]
+  },
+  {
+    "query": "another",
+    "names": [
+      "task_depend",
+      "task_move"
+    ]
+  },
+  {
+    "query": "same",
+    "names": [
+      "task_depend"
+    ]
+  },
+  {
+    "query": "task_estimate",
+    "names": [
+      "task_estimate",
+      "task_update",
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_delegate",
+      "task_depend",
+      "task_get"
+    ]
+  },
+  {
+    "query": "record",
+    "names": [
+      "task_estimate"
+    ]
+  },
+  {
+    "query": "minutes",
+    "names": [
+      "task_estimate"
+    ]
+  },
+  {
+    "query": "estimate",
+    "names": [
+      "task_estimate",
+      "task_update"
+    ]
+  },
+  {
+    "query": "planner",
+    "names": [
+      "task_estimate"
+    ]
+  },
+  {
+    "query": "reviewer",
+    "names": [
+      "policy_propose",
+      "task_estimate"
+    ]
+  },
+  {
+    "query": "task_get",
+    "names": [
+      "task_get",
+      "policy_get",
+      "profile_get",
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_delegate",
+      "task_depend"
+    ]
+  },
+  {
+    "query": "show",
+    "names": [
+      "task_get"
+    ]
+  },
+  {
+    "query": "deps",
+    "names": [
+      "task_get"
+    ]
+  },
+  {
+    "query": "subtasks",
+    "names": [
+      "task_get"
+    ]
+  },
+  {
+    "query": "comments",
+    "names": [
+      "task_get"
+    ]
+  },
+  {
+    "query": "task_move",
+    "names": [
+      "task_move",
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_delegate",
+      "task_depend",
+      "task_estimate",
+      "task_get"
+    ]
+  },
+  {
+    "query": "move",
+    "names": [
+      "task_move"
+    ]
+  },
+  {
+    "query": "status",
+    "names": [
+      "task_move"
+    ]
+  },
+  {
+    "query": "task_release",
+    "names": [
+      "task_release",
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_delegate",
+      "task_depend",
+      "task_estimate",
+      "task_get"
+    ]
+  },
+  {
+    "query": "give",
+    "names": [
+      "task_release"
+    ]
+  },
+  {
+    "query": "hold",
+    "names": [
+      "task_release"
+    ]
+  },
+  {
+    "query": "back",
+    "names": [
+      "memory",
+      "task_release"
+    ]
+  },
+  {
+    "query": "task_update",
+    "names": [
+      "task_update",
+      "task_checkout",
+      "task_comment",
+      "task_create",
+      "task_delegate",
+      "task_depend",
+      "task_estimate",
+      "task_get"
+    ]
+  },
+  {
+    "query": "title",
+    "names": [
+      "task_update"
+    ]
+  },
+  {
+    "query": "description",
+    "names": [
+      "task_update"
+    ]
+  },
+  {
+    "query": "assignee",
+    "names": [
+      "task_update"
+    ]
+  },
+  {
+    "query": "null",
+    "names": [
+      "task_update"
+    ]
+  },
+  {
+    "query": "unassigns",
+    "names": [
+      "task_update"
+    ]
+  },
+  {
+    "query": "team_roster",
+    "names": [
+      "team_roster",
+      "hire_list",
+      "hire_request"
+    ]
+  },
+  {
+    "query": "position",
+    "names": [
+      "team_roster"
+    ]
+  },
+  {
+    "query": "summary",
+    "names": [
+      "team_roster"
+    ]
+  },
+  {
+    "query": "specialties",
+    "names": [
+      "team_roster"
+    ]
+  },
+  {
+    "query": "opentasks",
+    "names": [
+      "team_roster"
+    ]
+  },
+  {
+    "query": "budget",
+    "names": [
+      "team_roster"
+    ]
+  },
+  {
+    "query": "whoami",
+    "names": [
+      "whoami"
+    ]
+  },
+  {
+    "query": "identify",
+    "names": [
+      "whoami"
+    ]
+  },
+  {
+    "query": "run",
+    "names": [
+      "profile_get",
+      "team_roster",
+      "whoami"
+    ]
+  },
+  {
+    "query": "token",
+    "names": [
+      "whoami"
+    ]
+  }
+]

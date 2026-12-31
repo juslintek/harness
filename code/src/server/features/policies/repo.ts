@@ -56,28 +56,30 @@ export function clearPolicy(db: Database, layer: Layer, targetId: string, key: P
 }
 
 // The queries below only read tables owned by other slices; writes stay in their own slice.
-function teamOfMember(db: Database, memberId: string): string | undefined {
+function teamOfMember(db: Database, memberId: string, orgId: string): string | undefined {
   const viaPosition = db
-    .query<{ team_id: string }, [string]>(
-      "SELECT team_id FROM positions WHERE member_id = ? AND team_id IS NOT NULL ORDER BY created_at, id LIMIT 1",
+    .query<{ team_id: string }, [string, string]>(
+      `SELECT p.team_id FROM positions p JOIN teams t ON t.id = p.team_id AND t.org_id = ?2
+       WHERE p.member_id = ?1 AND p.org_id = ?2 ORDER BY p.created_at, p.id LIMIT 1`,
     )
-    .get(memberId);
+    .get(memberId, orgId);
   if (viaPosition) return viaPosition.team_id;
   return db
-    .query<{ team_id: string }, [string]>(
-      "SELECT team_id FROM team_members WHERE member_id = ? ORDER BY team_id LIMIT 1",
+    .query<{ team_id: string }, [string, string]>(
+      `SELECT m.team_id FROM team_members m JOIN teams t ON t.id = m.team_id AND t.org_id = ?2
+       WHERE m.member_id = ?1 ORDER BY m.team_id LIMIT 1`,
     )
-    .get(memberId)?.team_id;
+    .get(memberId, orgId)?.team_id;
 }
 
-function teamOfTask(db: Database, taskId: string): string | undefined {
-  return (
-    db
-      .query<{ team_id: string | null }, [string]>(
-        "SELECT p.team_id FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = ?",
-      )
-      .get(taskId)?.team_id ?? undefined
-  );
+function teamOfTask(db: Database, taskId: string, orgId: string): string | undefined {
+  return db
+    .query<{ team_id: string }, [string, string]>(
+      `SELECT p.team_id FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = ?2
+       JOIN teams team ON team.id = p.team_id AND team.org_id = ?2
+       WHERE t.id = ?1 AND t.org_id = ?2`,
+    )
+    .get(taskId, orgId)?.team_id;
 }
 
 export function contextForMember(db: Database, memberId: string, taskId?: string): PolicyContext {
@@ -85,7 +87,8 @@ export function contextForMember(db: Database, memberId: string, taskId?: string
     .query<{ org_id: string }, [string]>("SELECT org_id FROM members WHERE id = ?")
     .get(memberId);
   if (!member) throw new Error("unknown member");
-  const teamId = (taskId && teamOfTask(db, taskId)) || teamOfMember(db, memberId);
+  const teamId =
+    (taskId && teamOfTask(db, taskId, member.org_id)) || teamOfMember(db, memberId, member.org_id);
   return {
     orgId: member.org_id,
     memberId,
@@ -104,7 +107,7 @@ function contextForTask(db: Database, taskId: string): PolicyContext | null {
   // A project grant lets a member of another org take the task; the task's own org still owns it.
   const assignee = task.assignee_id ? contextForMember(db, task.assignee_id, taskId) : null;
   if (assignee?.orgId === task.org_id) return assignee;
-  const teamId = teamOfTask(db, taskId);
+  const teamId = teamOfTask(db, taskId, task.org_id);
   return { orgId: task.org_id, taskId, ...(teamId ? { teamId } : {}) };
 }
 

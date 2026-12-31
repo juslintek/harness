@@ -1,10 +1,13 @@
 import type { Database } from "bun:sqlite";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import type { HarnessToolName } from "../../../shared/harness-tools";
 import { getMember, listPositions } from "../orgs/api";
 import { buildCodeModeServer } from "./code-mode";
+import { buildProgressiveServer } from "./progressive";
 import { type RunIdentity, verify } from "./tokens";
 import { registerApprovalTools } from "./tools-approvals";
 import { registerBoardTools } from "./tools-board";
@@ -45,7 +48,7 @@ function whoami(db: Database, identity: RunIdentity): unknown {
   };
 }
 
-function populateTools(
+export function populateTools(
   server: McpServer,
   db: Database,
   identity: RunIdentity,
@@ -112,29 +115,35 @@ function buildServer(
 
 async function filterListedTools(res: Response, visible: Set<string>): Promise<Response> {
   if (!res.headers.get("content-type")?.includes("application/json")) return res;
-  const payload = (await res
-    .clone()
-    .json()
-    .catch(() => null)) as {
-    result?: { tools?: { name?: unknown }[] };
-  } | null;
-  const tools = payload?.result?.tools;
-  if (!payload?.result || !Array.isArray(tools)) return res;
-  const filtered = {
-    ...payload,
-    result: {
-      ...payload.result,
-      tools: tools.filter((t) => typeof t.name === "string" && visible.has(t.name)),
-    },
-  };
+  type Reply = { result?: { tools?: { name?: unknown }[] } };
+  const payload = (await res.clone().json()) as Reply | Reply[];
+  let changed = false;
+  for (const reply of Array.isArray(payload) ? payload : [payload]) {
+    if (!Array.isArray(reply.result?.tools)) continue;
+    reply.result.tools = reply.result.tools.filter(
+      (tool) => typeof tool.name === "string" && visible.has(tool.name),
+    );
+    changed = true;
+  }
+  if (!changed) return res;
   const headers = new Headers(res.headers);
   headers.delete("content-length");
-  return new Response(JSON.stringify(filtered), { status: res.status, headers });
+  return new Response(JSON.stringify(payload), { status: res.status, headers });
 }
 
 function bearer(req: Request): string | null {
   const match = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "");
   return match?.[1] ?? null;
+}
+
+async function handleRequest(server: McpServer, req: Request): Promise<Response> {
+  const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+  try {
+    await server.connect(transport);
+    return await transport.handleRequest(req);
+  } finally {
+    await server.close();
+  }
 }
 
 export function createHandler(
@@ -159,13 +168,18 @@ export function createHandler(
       });
     }
     // No sessionIdGenerator means stateless: one fresh server and transport per request.
-    const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
     const { server, visible } = buildServer(db, identity, deps);
-    await server.connect(transport);
+    if (new URL(req.url).searchParams.get("discovery") !== "progressive") {
+      return filterListedTools(await handleRequest(server, req), visible);
+    }
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "harness-discovery", version: "1.0.0" });
     try {
-      const res = await transport.handleRequest(req);
-      return await filterListedTools(res, visible);
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      return await handleRequest(buildProgressiveServer(client, deps.harnessHome, visible), req);
     } finally {
+      await client.close();
       await server.close();
     }
   };

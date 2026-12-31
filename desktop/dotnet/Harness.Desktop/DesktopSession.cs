@@ -158,6 +158,117 @@ public sealed class DesktopSession : INotifyPropertyChanged, IDisposable
         finally { EndRequest(request); }
     }
 
+    public async Task BrowserSignInAsync(Func<Uri, CancellationToken, Task> openBrowser, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        var currentClient = RequireClient(DesktopPhase.SignedOut);
+        var currentGeneration = Generation;
+        ApiClient? candidate = new(currentClient.Origin);
+        var request = BeginRequest(cancellationToken);
+        var token = request.Token;
+        ErrorMessage = null;
+        Phase = DesktopPhase.Authenticating;
+        try
+        {
+            var approved = await candidate.BrowserLoginAsync(openBrowser, token);
+            token.ThrowIfCancellationRequested();
+            if (!IsCurrent(currentGeneration, currentClient)) return;
+            if (!approved)
+            {
+                ErrorMessage = "Browser sign-in was denied.";
+                Phase = DesktopPhase.SignedOut;
+                return;
+            }
+
+            var account = await candidate.MeAsync(token);
+            var activeSessions = await candidate.SessionsAsync(token);
+            token.ThrowIfCancellationRequested();
+            if (!IsCurrent(currentGeneration, currentClient)) return;
+            ReplaceClient(candidate);
+            candidate = null;
+            CurrentUser = account.User;
+            Sessions = activeSessions;
+            Phase = DesktopPhase.Authenticated;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (IsCurrent(currentGeneration, currentClient)) Phase = DesktopPhase.SignedOut;
+            throw;
+        }
+        catch (Exception error)
+        {
+            if (!IsCurrent(currentGeneration, currentClient)) return;
+            ErrorMessage = error.Message;
+            Phase = DesktopPhase.SignedOut;
+        }
+        finally
+        {
+            candidate?.Dispose();
+            EndRequest(request);
+        }
+    }
+
+    public async Task<bool> BrowserStepUpAsync(Func<Uri, CancellationToken, Task> openBrowser, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        var currentClient = RequireClient(DesktopPhase.Authenticated);
+        var currentGeneration = Generation;
+        var request = BeginRequest(cancellationToken);
+        var token = request.Token;
+        ErrorMessage = null;
+        try
+        {
+            Me before;
+            try { before = await currentClient.MeAsync(token); }
+            catch (ApiException error) when (error.Kind == ApiErrorKind.Unauthorized && !token.IsCancellationRequested &&
+                IsCurrent(currentGeneration, currentClient))
+            {
+                ExpireIfCurrent(currentGeneration, currentClient);
+                return false;
+            }
+            token.ThrowIfCancellationRequested();
+            if (!IsCurrent(currentGeneration, currentClient)) return false;
+            if (before.User.Id != CurrentUser?.Id || before.Session is not { Id.Length: > 0 })
+                throw new InvalidDataException("The server did not confirm the signed-in session.");
+
+            var approved = await currentClient.BrowserStepUpAsync(openBrowser, token);
+            token.ThrowIfCancellationRequested();
+            if (!IsCurrent(currentGeneration, currentClient)) return false;
+            if (!approved)
+            {
+                ErrorMessage = "Browser verification was denied.";
+                return false;
+            }
+
+            Me after;
+            try { after = await currentClient.MeAsync(token); }
+            catch (ApiException error) when (error.Kind == ApiErrorKind.Unauthorized && !token.IsCancellationRequested &&
+                IsCurrent(currentGeneration, currentClient))
+            {
+                ExpireIfCurrent(currentGeneration, currentClient);
+                return false;
+            }
+            token.ThrowIfCancellationRequested();
+            if (!IsCurrent(currentGeneration, currentClient)) return false;
+            if (after.User.Id != before.User.Id || after.Session is not { StepUpFresh: true, StepUpAt: not null } ||
+                after.Session.Id != before.Session.Id)
+                throw new InvalidDataException("The server did not confirm verification for this session.");
+            return true;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested && IsCurrent(currentGeneration, currentClient))
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            if (!IsCurrent(currentGeneration, currentClient)) return false;
+            token.ThrowIfCancellationRequested();
+            ErrorMessage = error.Message;
+            return false;
+        }
+        finally { EndRequest(request); }
+    }
+
     public async Task SignOutAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();

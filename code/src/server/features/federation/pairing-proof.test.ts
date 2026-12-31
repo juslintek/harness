@@ -8,7 +8,7 @@ import { createInvite } from "./invites";
 import { publicKeyB64 } from "./keys";
 import { pairProof, pairProofHolds } from "./pair-proof";
 import { acceptPair, pairWith } from "./pairing";
-import { insertPeer, listPeers } from "./peers-repo";
+import { getPeer, insertPeer, listPeers, revokePeer } from "./peers-repo";
 
 function boot() {
   const home = mkdtempSync(join(tmpdir(), "harness-proof-"));
@@ -53,6 +53,7 @@ test("accepting a pairing needs a proof signed by the key it presents", () => {
 });
 
 const M = "https://m.example";
+const canonicalFixtureKey = "MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=";
 
 test("pairing out refuses an answer without a valid proof for the key it claims", async () => {
   const c = boot();
@@ -92,6 +93,65 @@ test("a public key belongs to one active peer; migration 037 revokes older dupli
   expect(state).toEqual({ old: false, dup: true, gone: true });
   const other = { name: "n", url: "https://y", publicKey: "K", pairedAt: 9 };
   expect(insertPeer(db, { id: "third", ...other })).toBe(false);
+});
+
+test("peer writes compare decoded keys and preserve the spelling of an existing peer", () => {
+  using db = openDb(":memory:");
+  migrate(db, migrations);
+  const alias = Buffer.from(canonicalFixtureKey, "base64").toString("base64url");
+  const url = "https://peer.example";
+  const seed = (id: string, key: string) =>
+    db.run("INSERT INTO peers (id, name, url, public_key, paired_at) VALUES (?, ?, ?, ?, 1)", [
+      id,
+      id,
+      url,
+      key,
+    ]);
+  seed("unparseable", "historic");
+  seed("known", alias);
+
+  const refresh = {
+    id: "known",
+    url,
+    name: "updated",
+    publicKey: canonicalFixtureKey,
+    pairedAt: 2,
+  };
+  expect(insertPeer(db, refresh)).toBe(true);
+  expect(getPeer(db, "known")).toMatchObject({ name: "updated", publicKey: alias, pairedAt: 2 });
+  expect(insertPeer(db, { ...refresh, url: "https://changed.example" })).toBe(false);
+  expect(insertPeer(db, { ...refresh, id: "second" })).toBe(false);
+
+  expect(revokePeer(db, "known", 3)).toBe(true);
+  expect(insertPeer(db, refresh)).toBe(false);
+  expect(insertPeer(db, { ...refresh, id: "second", publicKey: alias })).toBe(true);
+  expect(getPeer(db, "second")?.publicKey).toBe(canonicalFixtureKey);
+  expect(getPeer(db, "unparseable")?.publicKey).toBe("historic");
+});
+
+test("peer write errors propagate through the outer invite transaction", () => {
+  using db = openDb(":memory:");
+  migrate(db, migrations);
+  db.run("INSERT INTO fed_invites (hash, created_by, expires_at) VALUES ('hash', 'user', 3)");
+  db.run(`CREATE TRIGGER reject_peer BEFORE INSERT ON peers BEGIN
+    SELECT RAISE(ABORT, 'unexpected UNIQUE error');
+  END`);
+  expect(
+    db.transaction(() => {
+      db.run("UPDATE fed_invites SET used_at = 2 WHERE hash = 'hash'");
+      insertPeer(db, {
+        id: "peer",
+        name: "peer",
+        url: "https://peer.example",
+        publicKey: canonicalFixtureKey,
+        pairedAt: 2,
+      });
+    }),
+  ).toThrow("unexpected UNIQUE error");
+  expect(db.query("SELECT used_at FROM fed_invites WHERE hash = 'hash'").get()).toEqual({
+    used_at: null,
+  });
+  expect(getPeer(db, "peer")).toBeUndefined();
 });
 
 test("a relay that swaps the requester's url breaks the request proof", () => {

@@ -1,7 +1,9 @@
 import { useState } from "preact/hooks";
 import { api } from "../../api";
+import { peekReturn } from "../../return-hash";
 import { ErrorLine } from "./error-line";
 import { ignored, leaveLogin } from "./me";
+import { OidcSignIn } from "./oidc-sign-in";
 import { type Action, useAction } from "./use-action";
 import { authenticate, requestChallengeSchema } from "./webauthn";
 
@@ -128,6 +130,7 @@ export function LoginPage(): preact.JSX.Element {
       <h2>Sign in to Harness</h2>
       <ErrorLine message={action.error} />
       <PasskeyLogin action={action} />
+      <OidcSignIn returnHash={peekReturn()} />
       <EmailLogin action={action} />
       <RecoveryLogin action={action} />
     </div>

@@ -70,6 +70,29 @@ final class HarnessWSClientTests: XCTestCase {
         XCTAssertEqual(finalState, .revoked, "Close code 4401 must transition state to .revoked immediately")
     }
 
+    func testReplicatedChatFramesRoundTrip() throws {
+        let fixtures: [(String, WsMessage)] = [
+            (#"{"type":"chat","channelId":"c_1","messageId":"m_1","threadRootId":"root","deleted":true}"#,
+             .chatDeleted(channelId: "c_1", messageId: "m_1", threadRootId: "root")),
+            (#"{"type":"chat","channelId":"c_1","messageId":"m_1","threadRootId":null,"deleted":true}"#,
+             .chatDeleted(channelId: "c_1", messageId: "m_1", threadRootId: nil)),
+            (#"{"type":"chatChannels"}"#, .chatChannels),
+        ]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let decoder = JSONDecoder()
+        for (json, expected) in fixtures {
+            let decoded = try decoder.decode(WsMessage.self, from: Data(json.utf8))
+            XCTAssertEqual(decoded, expected)
+            let encoded = try encoder.encode(decoded)
+            let canonical = try JSONSerialization.data(
+                withJSONObject: JSONSerialization.jsonObject(with: Data(json.utf8)),
+                options: .sortedKeys
+            )
+            XCTAssertEqual(encoded, canonical)
+        }
+    }
+
     func testExponentialBackoffCalculation() {
         let b0 = HarnessWSClient.calculateBackoff(attempt: 0, jitterOffset: 0.0)
         let b1 = HarnessWSClient.calculateBackoff(attempt: 1, jitterOffset: 0.0)

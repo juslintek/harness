@@ -10,7 +10,7 @@ public enum RemoteServerTarget: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .macos: "macOS Service (launchd)"
         case .linux: "Linux Service (systemd)"
-        case .windows: "Windows Service (PowerShell)"
+        case .windows: "Windows (run inside WSL2 with systemd)"
         case .android: "Android APK (Control-Plane Hub)"
         }
     }
@@ -20,7 +20,7 @@ public enum RemoteServerTarget: String, CaseIterable, Identifiable, Sendable {
         case .macos, .linux:
             "curl -fsSL https://github.com/juslintek/harness/releases/latest/download/install.sh | sh"
         case .windows:
-            "irm https://github.com/juslintek/harness/releases/latest/download/install.ps1 | iex"
+            "curl -fsSL https://github.com/juslintek/harness/releases/latest/download/install.sh | sh"
         case .android:
             "Download harness-android-debug.apk from https://github.com/juslintek/harness/releases/latest"
         }
@@ -29,7 +29,7 @@ public enum RemoteServerTarget: String, CaseIterable, Identifiable, Sendable {
     public var serviceCommand: String {
         switch self {
         case .macos, .linux: "harness service install --port 4100"
-        case .windows: "harness.exe service install --port 4100"
+        case .windows: "~/.local/bin/harness service install --port 4100"
         case .android: "Open Harness Android app -> Host Control Plane"
         }
     }
@@ -59,7 +59,7 @@ public struct OnboardingWizardView: View {
                         .font(.title2.weight(.bold))
                         .foregroundStyle(StudioNorthTheme.ink)
 
-                    Text("Set up a remote Harness server on Mac/Linux/Windows/Android, connect to an existing server, or start a foreground local hub on this device.")
+                    Text("Set up a remote Harness server on Mac/Linux/Windows (WSL2)/Android, connect to an existing server, or start a foreground local hub on this device.")
                         .font(.subheadline)
                         .foregroundStyle(StudioNorthTheme.inkMuted)
 

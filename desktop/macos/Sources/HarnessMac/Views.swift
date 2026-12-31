@@ -1,4 +1,5 @@
 import HarnessKit
+import AppKit
 import SwiftUI
 
 struct RootView: View {
@@ -70,15 +71,12 @@ struct LogView: View {
 struct SignInView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openURL) private var openURL
     @State private var email = ""
     @State private var code = ""
     @State private var codeSent = false
     @State private var busy = false
     @State private var error: String?
     @State private var deliveryFailureCountAtRequest = 0
-    @State private var cloudflareStatus: CloudflareStatus?
-    @State private var oidcProviders: [OidcPublicProvider] = []
     @FocusState private var focus: Field?
 
     private enum Field { case email, code }
@@ -86,11 +84,12 @@ struct SignInView: View {
     var body: some View {
         Form {
             TextField("Email", text: $email)
-                .disabled(codeSent || busy)
+                .disabled(codeSent || busy || model.authorizingInBrowser)
                 .onSubmit(sendCode)
                 .focused($focus, equals: .email)
             if codeSent {
                 TextField(model.backend.emailCodeDeliveryMode == .developmentConsole ? "Code from email or Backend Log" : "Code from email", text: $code)
+                    .disabled(busy || model.authorizingInBrowser)
                     .onSubmit(verify)
                     .accessibilityLabel("Sign-in code")
                     .focused($focus, equals: .code)
@@ -113,30 +112,26 @@ struct SignInView: View {
             HStack {
                 if codeSent {
                     Button("Use Another Email") { codeSent = false; code = ""; error = nil }
-                        .disabled(busy)
+                        .disabled(busy || model.authorizingInBrowser)
                     Button("Sign In", action: verify)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(busy || code.isEmpty)
+                        .disabled(busy || model.authorizingInBrowser || code.isEmpty)
                 } else {
                     Button("Send Code", action: sendCode)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(busy || email.isEmpty)
+                        .disabled(busy || model.authorizingInBrowser || email.isEmpty)
                 }
                 if busy { ProgressView().controlSize(.small).accessibilityLabel("Working") }
             }
-            if cloudflareStatus?.enabled == true || !oidcProviders.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    if let cf = cloudflareStatus, cf.enabled {
-                        Button(cf.name == "Cloudflare Access" ? "Sign in with Cloudflare" : "Sign in with \(cf.name)") {
-                            openBrowserSSO(path: "/api/auth/cloudflare/start")
-                        }
-                    }
-                    ForEach(oidcProviders) { provider in
-                        Button("Sign in with \(provider.name)") {
-                            openBrowserSSO(path: "/api/auth/oidc/\(provider.id)/start")
-                        }
-                    }
+            Divider()
+            HStack {
+                Button("Continue in Browser") {
+                    Task { await model.signInInBrowser(openBrowser: openSystemBrowser) }
+                }
+                .disabled(busy || model.authorizingInBrowser)
+                if model.authorizingInBrowser {
+                    ProgressView().controlSize(.small).accessibilityLabel("Waiting for browser sign-in")
+                    Button("Cancel") { model.cancelBrowserAuthorization() }
                 }
             }
         }
@@ -144,7 +139,6 @@ struct SignInView: View {
         .padding()
         .task {
             focus = .email
-            await loadSSOOptions()
         }
         .onChange(of: codeSent) { focus = codeSent ? .code : .email }
         .onChange(of: model.backend.emailCodeDeliveryFailureCount) { _, count in
@@ -156,7 +150,7 @@ struct SignInView: View {
     }
 
     private func sendCode() {
-        guard !busy, !email.isEmpty, let client = model.client else { return }
+        guard !busy, !model.authorizingInBrowser, !email.isEmpty, let client = model.client else { return }
         deliveryFailureCountAtRequest = model.backend.emailCodeDeliveryFailureCount
         run {
             try await client.requestCode(email: email)
@@ -169,7 +163,7 @@ struct SignInView: View {
     }
 
     private func verify() {
-        guard !busy, !code.isEmpty, let client = model.client else { return }
+        guard !busy, !model.authorizingInBrowser, !code.isEmpty, let client = model.client else { return }
         let generation = model.sessionGeneration
         busy = true
         error = nil
@@ -197,26 +191,10 @@ struct SignInView: View {
             busy = false
         }
     }
-
-    private func loadSSOOptions() async {
-        guard let client = model.client else { return }
-        if let cf = try? await client.cloudflareStatus() {
-            cloudflareStatus = cf
-        }
-        if let providers = try? await client.oidcPublicProviders() {
-            oidcProviders = providers
-        }
-    }
-
-    private func openBrowserSSO(path: String) {
-        guard let client = model.client,
-              let url = URL(string: "\(client.origin)\(path)") else { return }
-        openURL(url)
-    }
 }
 
-enum Pane: Hashable { case account, backend, chat, runs, approvals, board(String) }
-enum MonitorPane: Hashable { case approvals, runs }
+enum Pane: Hashable { case account, backend, chat, runs, approvals, usage, logs, now, memory, hiring, policies, settings, board(String) }
+enum MonitorPane: CaseIterable, Hashable { case approvals, runs, usage, logs }
 
 struct MonitorSelectionState {
     var pane: Pane?
@@ -224,11 +202,15 @@ struct MonitorSelectionState {
 
     mutating func clearMonitorSelection(_ monitor: MonitorPane? = nil) {
         if monitor == nil || monitor == .runs { runSelection = nil }
-        if (monitor == nil && (pane == .runs || pane == .approvals)) ||
-            (monitor == .approvals && pane == .approvals) ||
-            (monitor == .runs && pane == .runs) {
-            pane = nil
+        let selectedMonitor: MonitorPane?
+        switch pane {
+        case .approvals: selectedMonitor = .approvals
+        case .runs: selectedMonitor = .runs
+        case .usage: selectedMonitor = .usage
+        case .logs: selectedMonitor = .logs
+        default: selectedMonitor = nil
         }
+        if let selectedMonitor, monitor == nil || monitor == selectedMonitor { pane = nil }
     }
 }
 
@@ -265,15 +247,24 @@ struct MainView: View {
 
     private var org: Org? { model.orgs.first { $0.slug == orgSlug } ?? model.orgs.first }
 
+    private var canReadPolicyProposals: Bool { org?.role == "owner" || org?.role == "admin" }
+
     var body: some View {
+        @Bindable var draft = model.newRun
         NavigationSplitView {
             List(selection: Binding(get: { pane }, set: { pane = $0 })) {
                 Section("Work") {
+                    Label("Now", systemImage: "clock").tag(Pane.now)
                     ForEach(projects) { project in
                         Label(project.name, systemImage: "rectangle.3.group").tag(Pane.board(project.id))
                             .help("Board of \(project.name)")
                     }
                     Label("Chat", systemImage: "bubble.left.and.bubble.right").tag(Pane.chat)
+                    Label("Memory", systemImage: "book.closed").tag(Pane.memory)
+                    Label("Hiring", systemImage: "person.badge.plus").tag(Pane.hiring)
+                    if canReadPolicyProposals {
+                        Label("Policy Proposals", systemImage: "doc.badge.ellipsis").tag(Pane.policies)
+                    }
                     if projectsPhase == .unavailable {
                         Text("Not available on this backend").foregroundStyle(.secondary)
                     } else if case .failed(let message) = projectsPhase {
@@ -281,15 +272,20 @@ struct MainView: View {
                         Button("Retry") { Task { await loadProjects() } }
                     }
                 }
-                if canOpenMonitor(.approvals) || canOpenMonitor(.runs) {
+                if MonitorPane.allCases.contains(where: canOpenMonitor) {
                     Section("Monitor") {
                         if canOpenMonitor(.approvals) {
                             Label("Approvals", systemImage: "checkmark.shield").badge(waitingCount).tag(Pane.approvals)
                         }
                         if canOpenMonitor(.runs) { Label("Runs", systemImage: "play.circle").tag(Pane.runs) }
+                        if canOpenMonitor(.usage) { Label("Usage", systemImage: "chart.bar").tag(Pane.usage) }
+                        if canOpenMonitor(.logs) { Label("Logs", systemImage: "doc.text.magnifyingglass").tag(Pane.logs) }
                     }
                 }
                 Section {
+                    if org != nil {
+                        Label("Settings", systemImage: "gearshape").tag(Pane.settings)
+                    }
                     Label("Account", systemImage: "person.crop.circle").tag(Pane.account)
                     Label("Backend", systemImage: "server.rack").tag(Pane.backend)
                 }
@@ -333,12 +329,30 @@ struct MainView: View {
             }
         }
         .onChange(of: model.sessionGeneration) { _, _ in
+            let keepRunsOpen = draft.isPresented && pane == .runs && canOpenMonitor(.runs)
             clearMonitorState()
+            if keepRunsOpen { pane = .runs }
             if !canDecide {
                 deniedMonitors.remove(.approvals)
             }
             if !isInstanceAdmin {
                 deniedMonitors.remove(.runs)
+                deniedMonitors.remove(.usage)
+                deniedMonitors.remove(.logs)
+            }
+        }
+        .sheet(isPresented: $draft.isPresented) {
+            if let client = model.client, canOpenMonitor(.runs) {
+                NewRunView(
+                    canActNow: { model.client === client && model.newRun === draft && canOpenMonitor(.runs) },
+                    onAuthorizationFailure: { failure in
+                        await monitorAuthorizationFailed(failure, monitor: .runs, client: client, generation: model.sessionGeneration)
+                    },
+                    onCreated: { id in
+                        runSelection = id
+                        pane = .runs
+                    }
+                )
             }
         }
         .sheet(isPresented: $showNewOrg) {
@@ -363,6 +377,73 @@ struct MainView: View {
         switch pane {
         case .account: AccountView()
         case .backend: BackendView()
+        case .now:
+            if let client = model.client, model.me != nil, let selectedOrg = org {
+                let generation = model.sessionGeneration
+                NowView(client: client, orgSlug: selectedOrg.slug,
+                        isCurrent: {
+                            model.isCurrent(client, generation: generation) &&
+                            model.me != nil && org?.id == selectedOrg.id && pane == .now
+                        },
+                        onUnauthorized: { await model.refresh(ifCurrent: client, generation: generation) })
+                    .id("\(generation):\(selectedOrg.id)")
+            } else {
+                ContentUnavailableView("Select an organisation", systemImage: "building.2")
+            }
+        case .memory:
+            if let client = model.client, model.me != nil, let selectedOrg = org {
+                let generation = model.sessionGeneration
+                MemoryView(client: client, orgSlug: selectedOrg.slug,
+                           isCurrent: {
+                               model.isCurrent(client, generation: generation) &&
+                               model.me != nil && org?.id == selectedOrg.id && pane == .memory
+                           },
+                           refreshAccount: { await model.refresh(ifCurrent: client, generation: generation) })
+                    .id("\(generation):\(selectedOrg.id)")
+            } else {
+                ContentUnavailableView("Select an organisation", systemImage: "building.2")
+            }
+        case .hiring:
+            if let client = model.client, model.me != nil, let selectedOrg = org {
+                let generation = model.sessionGeneration
+                HiringView(client: client, orgSlug: selectedOrg.slug, orgID: selectedOrg.id,
+                           isCurrent: {
+                               model.isCurrent(client, generation: generation) &&
+                               model.me != nil && org?.id == selectedOrg.id && pane == .hiring
+                           },
+                           refreshAccount: { await model.refresh(ifCurrent: client, generation: generation) })
+                    .id("\(generation):\(selectedOrg.id)")
+            } else {
+                ContentUnavailableView("Select an organisation", systemImage: "building.2")
+            }
+        case .policies:
+            if let client = model.client, model.me != nil, let selectedOrg = org, canReadPolicyProposals {
+                let generation = model.sessionGeneration
+                PolicyProposalsView(client: client, orgSlug: selectedOrg.slug,
+                                    isCurrent: {
+                                        model.isCurrent(client, generation: generation) &&
+                                        model.me != nil && org?.id == selectedOrg.id &&
+                                        canReadPolicyProposals && pane == .policies
+                                    },
+                                    refreshAccount: { await model.refresh(ifCurrent: client, generation: generation) })
+                    .id("\(generation):\(selectedOrg.id)")
+            } else {
+                ContentUnavailableView("Policy proposals unavailable", systemImage: "doc.badge.ellipsis",
+                                       description: Text("Select an organisation where you are an owner or admin."))
+            }
+        case .settings:
+            if let client = model.client, model.me != nil, let selectedOrg = org {
+                let generation = model.sessionGeneration
+                OrgSettingsView(client: client, org: selectedOrg,
+                                isCurrent: {
+                                    model.isCurrent(client, generation: generation) &&
+                                    model.me != nil && org?.id == selectedOrg.id && pane == .settings
+                                },
+                                refreshAccount: { await model.refresh(ifCurrent: client, generation: generation) })
+                    .id("\(generation):\(selectedOrg.id)")
+            } else {
+                ContentUnavailableView("Select an organisation", systemImage: "building.2")
+            }
         case .chat:
             if let client = model.client, let org {
                 ChatView(client: client, org: org)
@@ -376,10 +457,31 @@ struct MainView: View {
                 RunsView(client: client, selection: Binding(get: { runSelection }, set: { runSelection = $0 }),
                          stopLatch: $runStopLatch, sessionGeneration: generation, sessionIdentity: sessionIdentity,
                          canActNow: { model.client === client && model.sessionGeneration == generation && model.me?.user.instanceAdmin == true && !deniedMonitors.contains(.runs) },
-                         onAuthorizationFailure: { failure in await monitorAuthorizationFailed(failure, monitor: .runs, client: client, generation: generation) })
+                         onAuthorizationFailure: { failure in await monitorAuthorizationFailed(failure, monitor: .runs, client: client, generation: generation) },
+                         newRun: model.newRun)
                     .id(generation)
             } else {
                 ContentUnavailableView("Runs require an instance admin session", systemImage: "lock.shield")
+            }
+        case .usage:
+            if let client = model.client, canOpenMonitor(.usage) {
+                let generation = model.sessionGeneration
+                UsageView(client: client, sessionGeneration: generation,
+                          isAuthorized: { model.isCurrent(client, generation: generation) && canOpenMonitor(.usage) },
+                          onAuthorizationFailure: { failure in await monitorAuthorizationFailed(failure, monitor: .usage, client: client, generation: generation) })
+                    .id(generation)
+            } else {
+                ContentUnavailableView("Usage requires an instance admin session", systemImage: "lock.shield")
+            }
+        case .logs:
+            if let client = model.client, canOpenMonitor(.logs) {
+                let generation = model.sessionGeneration
+                LogsView(client: client, sessionGeneration: generation,
+                         isAuthorized: { model.isCurrent(client, generation: generation) && canOpenMonitor(.logs) },
+                         onAuthorizationFailure: { failure in await monitorAuthorizationFailed(failure, monitor: .logs, client: client, generation: generation) })
+                    .id(generation)
+            } else {
+                ContentUnavailableView("Logs require an instance admin session", systemImage: "lock.shield")
             }
         case .approvals:
             if let client = model.client, canOpenMonitor(.approvals) {
@@ -465,7 +567,7 @@ struct MainView: View {
                   approvalsLoadGate.deny(request, currentSessionGeneration: model.sessionGeneration) else { return }
             if failure == .unauthorized {
                 clearMonitorState()
-                deniedMonitors = [.approvals, .runs]
+                deniedMonitors = Set(MonitorPane.allCases)
             } else {
                 approvalActionSnapshot.invalidate()
                 approvals = []
@@ -486,7 +588,7 @@ struct MainView: View {
         guard !deniedMonitors.contains(monitor) else { return false }
         switch monitor {
         case .approvals: return canDecide
-        case .runs: return isInstanceAdmin
+        case .runs, .usage, .logs: return isInstanceAdmin
         }
     }
 
@@ -505,8 +607,9 @@ struct MainView: View {
     private func monitorAuthorizationFailed(_ failure: APIError, monitor: MonitorPane, client: APIClient, generation: UInt64) async {
         guard model.client === client, model.sessionGeneration == generation else { return }
         if failure == .unauthorized {
+            model.resetNewRun()
             clearMonitorState()
-            deniedMonitors = [.approvals, .runs]
+            deniedMonitors = Set(MonitorPane.allCases)
         } else {
             deniedMonitors.insert(monitor)
             if monitor == .approvals {
@@ -515,7 +618,7 @@ struct MainView: View {
                 approvals = []
                 approvalsPhase = Phase(failure)
             }
-            if monitor == .runs { runSelection = nil }
+            if monitor == .runs { model.resetNewRun() }
             clearMonitorSelection(monitor)
         }
         await model.refresh()
@@ -560,6 +663,7 @@ struct AccountView: View {
                     LabeledContent("Name", value: me.user.name)
                     LabeledContent("Email", value: me.user.email)
                     LabeledContent("Sign-in method", value: me.session.method)
+                    LabeledContent("Passkey verification", value: me.session.stepUpFresh ? "Current" : "Required")
                 }
             }
             Text("Sessions").font(.headline)
@@ -592,10 +696,29 @@ struct AccountView: View {
         .padding()
         .navigationTitle("Account")
         .toolbar {
+            if model.me != nil {
+                Button("Verify in Browser") {
+                    Task { await model.stepUpInBrowser(openBrowser: openSystemBrowser) }
+                }
+                .disabled(model.authorizingInBrowser)
+            }
+            if model.authorizingInBrowser {
+                Button("Cancel Browser Verification") { model.cancelBrowserAuthorization() }
+            }
             Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
                 .disabled(model.loading)
         }
     }
+}
+
+let openSystemBrowser: @Sendable (URL) throws -> Void = { url in
+    var opened = false
+    if Thread.isMainThread {
+        opened = NSWorkspace.shared.open(url)
+    } else {
+        DispatchQueue.main.sync { opened = NSWorkspace.shared.open(url) }
+    }
+    guard opened else { throw APIError.transport("could not open the system browser") }
 }
 
 struct BackendView: View {

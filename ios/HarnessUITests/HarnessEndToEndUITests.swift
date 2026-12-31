@@ -89,12 +89,14 @@ final class HarnessEndToEndUITests: XCTestCase {
         tapTab(named: "Board", identifier: "tab.board", in: app)
         XCTAssertTrue(app.buttons["board.newTask"].waitForExistence(timeout: 5.0))
 
-        let todoPill = app.buttons.containing(NSPredicate(format: "label CONTAINS 'To Do'")).firstMatch
-        if todoPill.waitForExistence(timeout: 3.0) {
-            todoPill.tap()
-        }
+        let todoPill = app.buttons["board.status.todo"]
+        XCTAssertTrue(todoPill.waitForExistence(timeout: 5.0))
+        todoPill.tap()
         let expectedTaskTitle = isLiveServer ? "Verify offline approval banner" : "Verify E2E pipeline"
-        let taskTitleNode = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", expectedTaskTitle)).firstMatch
+        let taskTitleNode = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label ENDSWITH %@",
+            "board.task.", ": " + expectedTaskTitle
+        )).firstMatch
         XCTAssertTrue(taskTitleNode.waitForExistence(timeout: 8.0), "Expected seeded board task card")
         taskTitleNode.tap()
         XCTAssertTrue(app.staticTexts[expectedTaskTitle].firstMatch.waitForExistence(timeout: 5.0))

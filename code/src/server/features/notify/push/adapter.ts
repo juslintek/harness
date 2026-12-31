@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import type { DeliverResult, Notification, Target } from "../../../../shared/notify";
 import { endpointProblem, requestEndpoint, safeEndpoint } from "../endpoint/api";
 import type { Notifier } from "../port";
@@ -8,8 +9,8 @@ import { vapidHeader } from "./vapid";
 const TTL_S = "86400";
 const TIMEOUT_MS = 10_000;
 
-// Only the home is needed (for the VAPID key); declared here so adapters.ts can import this file.
 interface PushEnv {
+  db?: Database;
   home: string;
 }
 

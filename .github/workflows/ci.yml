@@ -56,12 +56,20 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: HARNESS_TARGET=ts bun run conformance
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - run: zig build -Dembed-ui=false -Doptimize=ReleaseSafe
+        working-directory: zig
+      - run: HARNESS_TARGET=zig HARNESS_ZIG_BIN=../zig/zig-out/bin/harness bun run conformance
 
   zig:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # SRT needs capability-bearing nested user namespaces. Ubuntu 24.04+
+        # restricts these by default, even when the bubblewrap smoke test passes.
+        os: [ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -97,7 +105,19 @@ jobs:
         working-directory: zig
         run: |
           zig fmt --check --exclude zig-pkg .
-          zig build test -Doptimize=ReleaseSafe --summary all
+          test_runner=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            findmnt -rn -o TARGET,FSTYPE
+            zig build --fetch
+            test_runner=(
+              bwrap --die-with-parent --unshare-user --unshare-pid
+              --ro-bind /usr /usr --ro-bind /etc /etc --ro-bind /opt /opt
+              --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 --symlink usr/bin /bin
+              --bind "$HOME" "$HOME" --proc /proc --dev /dev --tmpfs /tmp
+              --chdir "$PWD"
+            )
+          fi
+          "${test_runner[@]}" zig build test -Doptimize=ReleaseSafe --summary all
           zig build -Doptimize=ReleaseSafe
 
   ios:

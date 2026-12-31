@@ -498,10 +498,13 @@ pub fn createProject(db: sqlite.Db, io: std.Io, arena: Allocator, new: NewProjec
 
 /// One grant per project and org: a second call replaces the permission and the granter.
 pub fn grantProject(db: sqlite.Db, io: std.Io, project_id: []const u8, grantee_org_id: []const u8, permission: Permission, granted_by: []const u8) Error!void {
+    const updated = try codes.touched(db,
+        \\UPDATE grants SET permission = ?, granted_by = ? WHERE project_id = ? AND org_id = ? RETURNING id
+    , &.{ .{ .text = @tagName(permission) }, .{ .text = granted_by }, .{ .text = project_id }, .{ .text = grantee_org_id } });
+    if (updated != 0) return;
     const grant_id = ids.uuidV7(io);
     try codes.execute(db,
         \\INSERT INTO grants (id, project_id, org_id, permission, granted_by, created_at) VALUES (?, ?, ?, ?, ?, ?)
-        \\ ON CONFLICT (project_id, org_id) DO UPDATE SET permission = excluded.permission, granted_by = excluded.granted_by
     , &.{
         .{ .text = &grant_id },
         .{ .text = project_id },

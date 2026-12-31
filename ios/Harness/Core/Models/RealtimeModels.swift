@@ -16,6 +16,8 @@ public enum WsMessage: Codable, Sendable, Equatable {
     case approval(Approval)
     case task(projectId: String, taskId: String, kind: String)
     case chat(channelId: String, messageId: String, threadRootId: String?)
+    case chatDeleted(channelId: String, messageId: String, threadRootId: String?)
+    case chatChannels
     case dashboard
     case memory(orgId: String)
 
@@ -31,6 +33,7 @@ public enum WsMessage: Codable, Sendable, Equatable {
         case channelId
         case messageId
         case threadRootId
+        case deleted
         case orgId
     }
 
@@ -58,7 +61,12 @@ public enum WsMessage: Codable, Sendable, Equatable {
             let channelId = try container.decode(String.self, forKey: .channelId)
             let messageId = try container.decode(String.self, forKey: .messageId)
             let threadRootId = try container.decodeIfPresent(String.self, forKey: .threadRootId)
-            self = .chat(channelId: channelId, messageId: messageId, threadRootId: threadRootId)
+            let deleted = try container.decodeIfPresent(Bool.self, forKey: .deleted) == true
+            self = deleted
+                ? .chatDeleted(channelId: channelId, messageId: messageId, threadRootId: threadRootId)
+                : .chat(channelId: channelId, messageId: messageId, threadRootId: threadRootId)
+        case "chatChannels":
+            self = .chatChannels
         case "dashboard":
             self = .dashboard
         case "memory":
@@ -89,11 +97,17 @@ public enum WsMessage: Codable, Sendable, Equatable {
             try container.encode(projectId, forKey: .projectId)
             try container.encode(taskId, forKey: .taskId)
             try container.encode(kind, forKey: .kind)
-        case .chat(let channelId, let messageId, let threadRootId):
+        case .chat(let channelId, let messageId, let threadRootId),
+             .chatDeleted(let channelId, let messageId, let threadRootId):
             try container.encode("chat", forKey: .type)
             try container.encode(channelId, forKey: .channelId)
             try container.encode(messageId, forKey: .messageId)
             try container.encode(threadRootId, forKey: .threadRootId)
+            if case .chatDeleted = self {
+                try container.encode(true, forKey: .deleted)
+            }
+        case .chatChannels:
+            try container.encode("chatChannels", forKey: .type)
         case .dashboard:
             try container.encode("dashboard", forKey: .type)
         case .memory(let orgId):

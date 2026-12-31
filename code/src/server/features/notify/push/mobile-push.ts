@@ -1,7 +1,9 @@
+import type { Database } from "bun:sqlite";
 import { createHmac } from "node:crypto";
 import type { DeliverResult, Notification, Target } from "../../../../shared/notify";
 import { getSecret } from "../../agents/api";
-import { requestEndpoint, safeEndpoint } from "../endpoint/api";
+import { EndpointAuthorizationError, requestEndpoint, safeEndpoint } from "../endpoint/api";
+import { mobileTargetCurrent } from "../targets-repo";
 
 const TIMEOUT_MS = 10_000;
 
@@ -27,7 +29,26 @@ function fromRelayStatus(status: number): DeliverResult {
 }
 
 interface PushEnv {
+  db?: Database;
   home: string;
+}
+
+const signingUnavailable = {
+  ok: false,
+  retry: true,
+  reason: "push relay signing key unavailable",
+} as const;
+const targetUnavailable = { ok: false, retry: false, reason: "target unavailable" } as const;
+
+function relaySecret(value: Target["value"], home: string): string | null | undefined {
+  const { secretName } = value;
+  if (secretName === undefined) return value.relaySecret;
+  if (typeof secretName !== "string" || !secretName.startsWith("push.")) return null;
+  try {
+    return getSecret(secretName, home) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function deliverMobilePush(
@@ -37,8 +58,11 @@ export async function deliverMobilePush(
   base: string,
   checkEndpoint: typeof safeEndpoint = safeEndpoint,
 ): Promise<DeliverResult> {
-  const { relayUrl = "", platform = "ios", appId = "", pushToken = "", secretName } = target.value;
+  const { db } = env;
+  if (!db || !mobileTargetCurrent(db, target)) return targetUnavailable;
+  const { relayUrl = "", platform = "ios", appId = "", pushToken = "" } = target.value;
   const check = await checkEndpoint(relayUrl);
+  if (!mobileTargetCurrent(db, target)) return targetUnavailable;
   if (!check.ok) {
     return {
       ok: false,
@@ -68,7 +92,8 @@ export async function deliverMobilePush(
     "user-agent": "harness-push-relay",
   };
 
-  const secret = secretName ? getSecret(secretName, env.home) : target.value.relaySecret;
+  const secret = relaySecret(target.value, env.home);
+  if (secret === null) return signingUnavailable;
   if (secret) {
     headers["x-harness-push-signature"] =
       `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
@@ -80,9 +105,11 @@ export async function deliverMobilePush(
       timeoutMs: TIMEOUT_MS,
       headers,
       body,
+      authorize: () => mobileTargetCurrent(db, target),
     });
     return fromRelayStatus(status);
-  } catch {
+  } catch (error) {
+    if (error instanceof EndpointAuthorizationError) return targetUnavailable;
     return { ok: false, retry: true, reason: "push relay unreachable" };
   }
 }

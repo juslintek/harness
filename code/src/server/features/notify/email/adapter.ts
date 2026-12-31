@@ -3,7 +3,7 @@ import type { DeliverResult } from "../../../../shared/notify";
 import { getSecret } from "../../agents/api";
 import type { Notifier } from "../port";
 import { loadSmtpConfig, type SmtpConfig } from "./config";
-import { type Mail, SmtpError, sendMail } from "./smtp";
+import { isSmtpLoopback, type Mail, SmtpError, sendMail } from "./smtp";
 
 export const SMTP_PASSWORD_SECRET = "smtp.password";
 
@@ -48,6 +48,10 @@ export function emailCodeSender(
   const cfg = loadSmtpConfig(db);
   if (!cfg) return null;
   return async (email, code) => {
+    if (cfg.security === "none" && !isSmtpLoopback(cfg.host)) {
+      console.error("email code delivery failed");
+      return;
+    }
     try {
       const result = await sendConfigured(cfg, home, {
         to: email,

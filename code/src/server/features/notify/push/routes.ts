@@ -6,7 +6,13 @@ import { parseBody } from "../../../route-kit";
 import { setSecret } from "../../agents/api";
 import type { AuthEnv } from "../../auth/api";
 import { safeEndpoint } from "../endpoint/api";
-import { insertTarget, targetsOf, upsertMobileTarget } from "../targets-repo";
+import {
+  deleteUnusedPushSecret,
+  insertTarget,
+  relaySessionActive,
+  targetsOf,
+  upsertMobileTarget,
+} from "../targets-repo";
 import { allowedEndpoint, decodeKeys } from "./adapter";
 import { vapidPublicKey } from "./vapid";
 
@@ -24,26 +30,37 @@ function registerMobile(
   db: Database,
   home: string,
   memberId: string,
+  sessionId: string,
   body: MobilePushSubscribeBody,
 ): string {
   const existing = targetsOf(db, memberId, "push").find(
     (t) => t.value.kind === "mobile_relay" && t.value.pushToken === body.pushToken,
   );
   const id = existing?.id ?? Bun.randomUUIDv7();
-  let secretName = existing?.value.secretName;
-  if (body.relaySecret) {
-    secretName = secretName ?? `push.${id}`;
-    setSecret(secretName, body.relaySecret, home);
-  }
+  const previousAlias = existing?.value.secretName;
+  const secretName = body.relaySecret
+    ? `push.${previousAlias ? Bun.randomUUIDv7() : id}`
+    : previousAlias;
   const value: Record<string, string> = {
     kind: "mobile_relay",
     relayUrl: body.relayUrl,
     platform: body.platform,
     appId: body.appId,
     pushToken: body.pushToken,
+    sessionId,
     ...(secretName ? { secretName } : {}),
   };
-  return upsertMobileTarget(db, memberId, value, id);
+  if (secretName && body.relaySecret) setSecret(secretName, body.relaySecret, home);
+  let registered: string;
+  try {
+    registered = upsertMobileTarget(db, memberId, value, id);
+  } catch (error) {
+    if (secretName && secretName !== previousAlias) deleteUnusedPushSecret(db, secretName, home);
+    throw error;
+  }
+  if (previousAlias && previousAlias !== secretName)
+    deleteUnusedPushSecret(db, previousAlias, home);
+  return registered;
 }
 
 export function pushRoutes(db: Database, home: string, asCaller: AsCaller): Hono<AuthEnv> {
@@ -67,7 +84,11 @@ export function pushRoutes(db: Database, home: string, asCaller: AsCaller): Hono
       if (body instanceof Response) return body;
       const check = await safeEndpoint(body.relayUrl);
       if (!check.ok) return c.json({ error: "invalid relay url" }, 400);
-      return c.json({ id: registerMobile(db, home, memberId, body) }, 201);
+      const { id: sessionId } = c.get("actor");
+      if (!relaySessionActive(db, memberId, sessionId)) {
+        return c.json({ error: "unauthorized" }, 401);
+      }
+      return c.json({ id: registerMobile(db, home, memberId, sessionId, body) }, 201);
     }),
   );
   return app;

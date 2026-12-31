@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { healthSchema } from "../../src/shared/health";
+import { onboardingStatusSchema } from "../../src/shared/onboarding";
 import { api, until } from "../kit/client";
 import { latestMigration } from "../kit/seed";
 import { lazyBoot } from "../kit/server";
@@ -20,6 +21,24 @@ test("C0-health [phase:0] [slice:http] [focus:1]", async () => {
   // Agents and local probes reach health by the loopback address, which the browser guard refuses elsewhere.
   const probe = await fetch(`${server.base}/api/health`);
   expect(probe.status).toBe(200);
+});
+
+test("C0-onboarding [phase:0] [slice:http] reports fresh local setup without a session", async () => {
+  const server = await lazy.get();
+  const health = healthSchema.parse(await (await fetch(`${server.base}/api/health`)).json());
+  const response = await fetch(`${server.base}/api/onboarding/status`);
+  expect(response.status).toBe(200);
+  expect(onboardingStatusSchema.parse(await response.json())).toEqual({
+    initialized: false,
+    hasUsers: false,
+    instanceId: health.instanceId,
+    version: health.version,
+    platform: process.platform,
+    origin: server.origin,
+    tunnel: { running: null, origin: null },
+    cloudflareAccessEnabled: false,
+    oidcProviderCount: 0,
+  });
 });
 
 test("C0-schema-parity [phase:0] [slice:db] [focus:1]", async () => {

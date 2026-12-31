@@ -134,6 +134,12 @@ export interface NewTask {
 }
 
 export function createTask(db: Database, input: NewTask): TaskView {
+  const change = createTaskWithChange(db, input);
+  emit(change);
+  return change.task;
+}
+
+export function createTaskWithChange(db: Database, input: NewTask): TaskChange {
   const id = Bun.randomUUIDv7();
   const status = input.status ?? "backlog";
   db.transaction(() => {
@@ -169,9 +175,7 @@ export function createTask(db: Database, input: NewTask): TaskView {
       now,
     );
   })();
-  const task = getTask(db, id) as TaskView;
-  emit({ kind: "created", task, by: input.createdBy });
-  return task;
+  return { kind: "created", task: getTask(db, id) as TaskView, by: input.createdBy };
 }
 
 export interface TaskPatch {

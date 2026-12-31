@@ -3,6 +3,7 @@ import { redact } from "../logs/api";
 import { hashText } from "./frontmatter";
 import { queueCommit } from "./git-log";
 import { removeIndexed, upsertIndexed } from "./index-repo";
+import { hasReservedDisk } from "./note-reservations";
 import { diskToLocated } from "./paths";
 import { readNoteFile, removeNoteFile, writeNoteFileAtomic } from "./vault";
 
@@ -22,6 +23,7 @@ export function writeReplicatedNote(
   const loc = diskToLocated(note.disk);
   if (loc === null || loc.scope !== "project") return false;
   if (loc.orgId !== note.org_id || loc.projectId !== note.project_id) return false;
+  if (hasReservedDisk(db, note.disk)) return false;
   const clean = redact(text);
   const current = readNoteFile(home, note.disk);
   writeNoteFileAtomic(home, note.disk, clean, current === null ? null : hashText(current));
@@ -31,6 +33,7 @@ export function writeReplicatedNote(
 }
 
 export function removeReplicatedNote(db: Database, home: string, disk: string): void {
+  if (hasReservedDisk(db, disk)) return;
   const current = readNoteFile(home, disk);
   if (current !== null) removeNoteFile(home, disk, hashText(current));
   removeIndexed(db, disk);

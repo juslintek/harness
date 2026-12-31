@@ -1,5 +1,15 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import {
+  type BigIntStats,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 export interface SshHost {
   name: string;
@@ -11,21 +21,86 @@ export interface SshHost {
 
 const MAX_BYTES = 256 * 1024;
 
+interface IdentityFiles {
+  home: string;
+  paths: Set<string>;
+  files: Set<string>;
+  sources: Map<SshHost, ConfigSource>;
+}
+
+interface ConfigSource {
+  path: string;
+  id: string;
+}
+
 function insideDir(dir: string, file: string): boolean {
+  const rel = relative(dir, file);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function fileId(stat: BigIntStats): string {
+  return `${stat.dev}:${stat.ino}`;
+}
+
+function remember(identities: IdentityFiles, path: string): void {
+  identities.paths.add(resolve(path));
   try {
-    const rel = relative(realpathSync(dir), realpathSync(file));
-    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+    const file = realpathSync(path);
+    identities.paths.add(file);
+    const stat = statSync(file, { bigint: true });
+    if (stat.isFile()) identities.files.add(fileId(stat));
   } catch {
-    return false;
+    return;
   }
 }
 
-function readText(file: string): string {
+function collectIdentities(
+  lines: [string, string][],
+  dir: string,
+  identities: IdentityFiles,
+): void {
+  for (const [key, file] of lines) {
+    if (key !== "identityfile" || file === "none") continue;
+    if (isAbsolute(file)) remember(identities, file);
+    else if (file.startsWith("~/")) remember(identities, join(identities.home, file.slice(2)));
+    else {
+      remember(identities, file);
+      remember(identities, join(identities.home, file));
+      remember(identities, join(dir, file));
+    }
+  }
+}
+
+function readText(
+  dir: string,
+  candidate: string,
+  identities?: IdentityFiles,
+): { text: string; source: ConfigSource } | null {
+  let fd: number | undefined;
   try {
-    const text = readFileSync(file, "utf8");
-    return text.length > MAX_BYTES ? "" : text;
+    if (identities?.paths.has(resolve(candidate))) return null;
+    const file = realpathSync(candidate);
+    if (!insideDir(dir, file) || identities?.paths.has(file)) return null;
+    const stat = statSync(file, { bigint: true });
+    if (!stat.isFile() || stat.size > 3 * MAX_BYTES || identities?.files.has(fileId(stat)))
+      return null;
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const opened = fstatSync(fd, { bigint: true });
+    if (fileId(opened) !== fileId(stat) || realpathSync(file) !== file) return null;
+    const buffer = Buffer.allocUnsafe(3 * MAX_BYTES + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const n = readSync(fd, buffer, offset, buffer.length - offset, null);
+      if (n === 0) break;
+      offset += n;
+    }
+    if (offset === buffer.length) return null;
+    const text = buffer.toString("utf8", 0, offset);
+    return text.length > MAX_BYTES ? null : { text, source: { path: file, id: fileId(opened) } };
   } catch {
-    return "";
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -33,11 +108,26 @@ function includePaths(arg: string, dir: string): string[] {
   const pattern = arg.startsWith("~/") ? arg.slice(2) : arg;
   const base = isAbsolute(pattern) ? pattern : join(dir, pattern);
   const found = [...new Bun.Glob(base).scanSync({ absolute: true, onlyFiles: true })];
-  return found.filter((file) => insideDir(dir, file)).sort();
+  return found.sort();
+}
+
+function beforeComment(line: string): string {
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const character = line[i];
+    if (character === "\\") {
+      i++;
+    } else if (character === '"') {
+      quoted = !quoted;
+    } else if (character === "#" && !quoted && (i === 0 || /\s/.test(line[i - 1] ?? ""))) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
 }
 
 function splitLine(line: string): [string, string] | null {
-  const m = /^\s*([A-Za-z]+)\s*(?:=|\s)\s*(.*?)\s*$/.exec(line);
+  const m = /^\s*([A-Za-z]+)\s*(?:=|\s)\s*(.*?)\s*$/.exec(beforeComment(line));
   const value = m?.[2]?.replace(/^"(.*)"$/, "$1");
   return m?.[1] && value ? [m[1].toLowerCase(), value] : null;
 }
@@ -58,17 +148,17 @@ function entries(text: string): [string, string][] {
     .filter((kv): kv is [string, string] => kv !== null);
 }
 
-function parseText(text: string, dir: string, followIncludes: boolean): SshHost[] {
+function parse(lines: [string, string][], dir: string, identities?: IdentityFiles): SshHost[] {
   const hosts: SshHost[] = [];
   let current: SshHost[] = [];
-  for (const [key, value] of entries(text)) {
+  for (const [key, value] of lines) {
     if (key === "host") {
       current = hostsFor(value);
       hosts.push(...current);
     } else if (key === "match") {
       current = [];
     } else if (key === "include") {
-      if (followIncludes) hosts.push(...included(value, dir));
+      if (identities) hosts.push(...included(value, dir, identities));
     } else {
       for (const host of current) apply(host, key, value);
     }
@@ -76,11 +166,19 @@ function parseText(text: string, dir: string, followIncludes: boolean): SshHost[
   return hosts;
 }
 
-function included(value: string, dir: string): SshHost[] {
+function included(value: string, dir: string, identities: IdentityFiles): SshHost[] {
   return value
     .split(/\s+/)
     .flatMap((p) => includePaths(p, dir))
-    .flatMap((path) => parseText(readText(path), dir, false));
+    .flatMap((path) => {
+      const config = readText(dir, path, identities);
+      if (!config) return [];
+      const lines = entries(config.text);
+      collectIdentities(lines, dir, identities);
+      const hosts = parse(lines, dir);
+      for (const host of hosts) identities.sources.set(host, config.source);
+      return hosts;
+    });
 }
 
 function apply(host: SshHost, key: string, value: string): void {
@@ -95,6 +193,24 @@ function apply(host: SshHost, key: string, value: string): void {
 }
 
 export function discoverSsh(configPath: string): SshHost[] {
-  if (!existsSync(configPath)) return [];
-  return parseText(readText(configPath), dirname(configPath), true);
+  let dir: string;
+  try {
+    dir = realpathSync(dirname(configPath));
+  } catch {
+    return [];
+  }
+  const config = readText(dir, configPath);
+  if (!config) return [];
+  const lines = entries(config.text);
+  const identities: IdentityFiles = {
+    home: homedir(),
+    paths: new Set(),
+    files: new Set(),
+    sources: new Map(),
+  };
+  collectIdentities(lines, dir, identities);
+  return parse(lines, dir, identities).filter((host) => {
+    const source = identities.sources.get(host);
+    return !source || (!identities.paths.has(source.path) && !identities.files.has(source.id));
+  });
 }

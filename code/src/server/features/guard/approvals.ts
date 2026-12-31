@@ -32,6 +32,11 @@ interface DbApproval {
 
 type Final = Exclude<ApprovalStatus, "pending">;
 
+export interface ApprovalTransition {
+  decided: boolean;
+  status: Final | null;
+}
+
 // Resolved by decideApproval or by the expiry timer, whichever comes first.
 const waiters = new Map<string, { db: Database; settle: (status: Final) => void }>();
 
@@ -61,14 +66,27 @@ export function createApproval(
 }
 
 // `now` null means the timer fired, so expiry no longer depends on the clock comparison.
-function markExpired(db: Database, id: string, now: number | null): boolean {
+function expireInDatabase(db: Database, id: string, now: number | null): boolean {
   const res = db.run(
     "UPDATE approvals SET status = 'expired' WHERE id = ? AND status = 'pending' AND expires_at <= ?",
     [id, now ?? Number.MAX_SAFE_INTEGER],
   );
-  if (res.changes !== 1) return false;
-  waiters.get(id)?.settle("expired");
+  return res.changes === 1;
+}
+
+export function publishApprovalTransition(
+  db: Database,
+  id: string,
+  transition: ApprovalTransition,
+): void {
+  if (transition.status === null) return;
+  waiters.get(id)?.settle(transition.status);
   announce(db, id);
+}
+
+function markExpired(db: Database, id: string, now: number | null): boolean {
+  if (!expireInDatabase(db, id, now)) return false;
+  publishApprovalTransition(db, id, { decided: false, status: "expired" });
   return true;
 }
 
@@ -99,6 +117,17 @@ export function decideApproval(
   decision: "approve" | "deny",
   by: string,
 ): boolean {
+  const transition = transitionApproval(db, id, decision, by);
+  publishApprovalTransition(db, id, transition);
+  return transition.decided;
+}
+
+export function transitionApproval(
+  db: Database,
+  id: string,
+  decision: "approve" | "deny",
+  by: string,
+): ApprovalTransition {
   const now = Date.now();
   const status: Final = decision === "approve" ? "approved" : "denied";
   const res = db.run(
@@ -106,12 +135,9 @@ export function decideApproval(
     [status, by, now, id, now],
   );
   if (res.changes === 1) {
-    waiters.get(id)?.settle(status);
-    announce(db, id);
-    return true;
+    return { decided: true, status };
   }
-  markExpired(db, id, now);
-  return false;
+  return { decided: false, status: expireInDatabase(db, id, now) ? "expired" : null };
 }
 
 function toRow(r: DbApproval): ApprovalRow {

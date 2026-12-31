@@ -184,7 +184,7 @@ function Take-FixtureEvent([string]$Type, [string]$Body = $null, [int]$Seconds =
     $event = $null
     while ($script:fixtureEvents.TryDequeue([ref]$event)) {
       if ($event.type -eq 'invalid-fixture-event') { throw 'Fixture output did not match the expected JSON protocol.' }
-      if ($event.type -eq $Type -and ($null -eq $Body -or $event.body -eq $Body)) { return $event }
+      if ($event.type -eq $Type -and ([string]::IsNullOrEmpty($Body) -or $event.body -eq $Body)) { return $event }
     }
     Start-Sleep -Milliseconds 100
   }

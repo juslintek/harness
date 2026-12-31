@@ -18,6 +18,43 @@ export const smtpConfigSchema: z.ZodType<SmtpConfig> = z.object({
 });
 
 const KEYS = ["host", "port", "security", "user", "from"] as const;
+const PASSWORD_PENDING = "password_pending";
+
+export function smtpPasswordPending(db: Database): boolean {
+  return (
+    db
+      .query<{ value: string }, []>(
+        "SELECT value FROM notify_settings WHERE key = 'email.security'",
+      )
+      .get()?.value === PASSWORD_PENDING
+  );
+}
+
+export function markSmtpPasswordPending(db: Database): void {
+  durableSettingsWrite(db, () => writeSmtpSetting(db, "security", PASSWORD_PENDING));
+}
+
+function writeSmtpSetting(db: Database, key: (typeof KEYS)[number], value: string): void {
+  db.query(
+    "INSERT INTO notify_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  ).run(`email.${key}`, value);
+}
+
+function durableSettingsWrite(db: Database, write: () => void): void {
+  const mode = db.query<{ synchronous: number }, []>("PRAGMA synchronous").get();
+  if (!mode) throw new Error("could not read SQLite synchronous mode");
+  const { synchronous } = mode;
+  if (synchronous >= 2) {
+    write();
+    return;
+  }
+  db.run("PRAGMA synchronous = FULL");
+  try {
+    write();
+  } finally {
+    db.run(`PRAGMA synchronous = ${synchronous}`);
+  }
+}
 
 export function loadSmtpConfig(db: Database): SmtpConfig | null {
   const rows = db
@@ -33,16 +70,15 @@ export function loadSmtpConfig(db: Database): SmtpConfig | null {
 }
 
 export function saveSmtpConfig(db: Database, cfg: SmtpConfig): void {
-  db.transaction(() => {
+  const write = db.transaction(() => {
     for (const key of KEYS) {
       const value = cfg[key];
       if (value === undefined) {
         db.query("DELETE FROM notify_settings WHERE key = ?").run(`email.${key}`);
         continue;
       }
-      db.query(
-        "INSERT INTO notify_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-      ).run(`email.${key}`, String(value));
+      writeSmtpSetting(db, key, String(value));
     }
-  })();
+  });
+  durableSettingsWrite(db, write);
 }

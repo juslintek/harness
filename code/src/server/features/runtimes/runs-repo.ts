@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { projectAccess } from "../orgs/api";
 import type { RunMember } from "./launch";
 
 export type RunState =
@@ -66,6 +67,13 @@ export interface NewRun {
   accountId?: string | undefined;
 }
 
+export class ProjectAccessLostError extends Error {
+  constructor() {
+    super("project write access was lost");
+    this.name = "ProjectAccessLostError";
+  }
+}
+
 function toRow(r: DbRun): RunRow {
   return {
     id: r.id,
@@ -108,6 +116,25 @@ export function insertRun(db: Database, run: NewRun): void {
       // A run with no chosen account used the default login.
       run.accountId ?? `default:${run.agentId}`,
     ],
+  );
+}
+
+export function admitRun(db: Database, run: NewRun): void {
+  db.transaction(() => {
+    const member = run.member;
+    if (member?.projectId !== undefined) {
+      const access = projectAccess(db, { memberId: member.memberId }, member.projectId);
+      if (access !== "write" && access !== "admin") throw new ProjectAccessLostError();
+    }
+    insertRun(db, run);
+  }).immediate();
+}
+
+export function getRunProjectId(db: Database, runId: string): string | null {
+  return (
+    db
+      .query<{ project_id: string | null }, [string]>("SELECT project_id FROM runs WHERE id = ?")
+      .get(runId)?.project_id ?? null
   );
 }
 
@@ -188,11 +215,11 @@ export function failLiveRuns(db: Database, reason: string): number {
   ).changes;
 }
 
-export function getFlag(db: Database, key: string): string | null {
-  const row = db
-    .query<{ value: string }, [string]>("SELECT value FROM instance_flags WHERE key = ?")
-    .get(key);
-  return row ? row.value : null;
+export function isHalted(db: Database): boolean {
+  const flag = db
+    .query<{ value: string }, []>("SELECT value FROM instance_flags WHERE key = 'halted'")
+    .get();
+  return flag?.value === "1";
 }
 
 export function setFlag(db: Database, key: string, value: string): void {

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { createTask } from "../board/api";
+import { addDependency, createTask } from "../board/api";
 import { ensureProjectChannel } from "../chat/api";
 import { createProject } from "../orgs/api";
 import type { Change } from "./apply";
@@ -142,6 +142,20 @@ test("a dependency cannot tie a granted task to a home task, in either direction
   expect(run(dep(granted, grantedTask, homeTask))).toEqual({ allowed: [], result: applied(0) });
   expect(run(dep(granted, homeTask, grantedTask))).toEqual({ allowed: [], result: applied(0) });
   expect(a.db.query("SELECT COUNT(*) AS n FROM task_deps").get()).toEqual({ n: 0 });
+});
+
+test("a write-granted copy cannot add or remove a dependency at home", () => {
+  const existing = createTask(a.db, { projectId: granted, title: "blocker", createdBy: BEE }).id;
+  const another = createTask(a.db, { projectId: granted, title: "other", createdBy: BEE }).id;
+  addDependency(a.db, grantedTask, existing);
+  const remove = del("task_deps", `${grantedTask}:${existing}`, granted);
+  const add = dep(granted, grantedTask, another);
+
+  expect(run(remove, add)).toEqual({ allowed: [], result: applied(0) });
+  expect(a.db.query("SELECT depends_on FROM task_deps WHERE task_id = ?").all(grantedTask)).toEqual(
+    [{ depends_on: existing }],
+  );
+  a.db.run("DELETE FROM task_deps WHERE task_id = ? AND depends_on = ?", [grantedTask, existing]);
 });
 
 test("a message sent ahead of its channel cannot take the mode of another project by its label", () => {
