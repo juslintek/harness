@@ -181,9 +181,13 @@ function assertPairRows(server: Booted, code: string, issued: Pair): void {
   }
 }
 
-async function assertWrongRefreshClient(server: Booted, secret: string): Promise<void> {
+async function assertWrongRefreshClient(
+  server: Booted,
+  secret: string,
+  expected: string,
+): Promise<void> {
   const unchanged = rows(server);
-  await failure(await post(server, refresh(secret, "token-other-client")), "client mismatch");
+  await failure(await post(server, refresh(secret, "token-other-client")), expected);
   expect(rows(server)).toEqual(unchanged);
 }
 
@@ -229,7 +233,7 @@ test("C2-oauth-token: exchange, rotation, wrong client and replay revoke the fam
     );
     assertPairRows(server, "lifecycle-code", issued);
     expect(codeUsed(server, "lifecycle-code")).toEqual(expect.any(Number));
-    await assertWrongRefreshClient(server, issued.refresh_token);
+    await assertWrongRefreshClient(server, issued.refresh_token, "client mismatch");
     const unchanged = rows(server);
     await failure(await post(server, refresh(issued.access_token)), "unknown refresh token");
     expect(rows(server)).toEqual(unchanged);
@@ -247,7 +251,7 @@ test("C2-oauth-token: exchange, rotation, wrong client and replay revoke the fam
       rows(server, "lifecycle-code").find((row) => row.hash === hash(issued.refresh_token))
         ?.revoked_at,
     ).toEqual(expect.any(Number));
-    await assertWrongRefreshClient(server, issued.refresh_token);
+    await assertWrongRefreshClient(server, issued.refresh_token, "unknown refresh token");
     await failure(
       await post(server, refresh(issued.refresh_token)),
       "refresh token was already used",

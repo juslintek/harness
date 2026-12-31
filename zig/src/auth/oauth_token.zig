@@ -173,7 +173,7 @@ fn rotate(db: sqlite.Db, request: Request) Error!Outcome {
     const presented = request.form.refresh_token orelse return .{ .failure = .refresh_unknown };
     if (presented.len == 0) return .{ .failure = .refresh_unknown };
     const hash = sessions.tokenHash(presented);
-    const stmt = try codes.prepared(db, "SELECT kind, client_id, member_id, org_id, scopes, expires_at, family FROM oauth_tokens WHERE hash = ?", &.{.{ .text = &hash }});
+    const stmt = try codes.prepared(db, "SELECT kind, client_id, member_id, org_id, scopes, expires_at, family, revoked_at FROM oauth_tokens WHERE hash = ?", &.{.{ .text = &hash }});
     defer stmt.finalize();
     if (!try stmt.step() or !same(try stmt.text(0), "refresh")) return .{ .failure = .refresh_unknown };
     const subject: Subject = .{
@@ -184,8 +184,9 @@ fn rotate(db: sqlite.Db, request: Request) Error!Outcome {
         .family = try text(stmt, request.arena, 6),
     };
     const expires_at = stmt.int(5);
+    const revoked = !stmt.isNull(7);
     while (try stmt.step()) {}
-    if (!same(request.form.client_id, subject.client_id)) return .{ .failure = .client };
+    if (!same(request.form.client_id, subject.client_id)) return .{ .failure = if (revoked) .refresh_unknown else .client };
     const claimed = try codes.prepared(db, "UPDATE oauth_tokens SET revoked_at = ? WHERE hash = ? AND revoked_at IS NULL RETURNING hash", &.{ .{ .int = request.now }, .{ .text = &hash } });
     const changed = blk: {
         defer claimed.finalize();

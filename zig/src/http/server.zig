@@ -405,6 +405,10 @@ pub fn requestStop() void {
     stop_requested.store(true, .release);
 }
 
+pub fn stopRequested() bool {
+    return stop_requested.load(.acquire);
+}
+
 fn installSignalHandlers() void {
     const action: std.posix.Sigaction = .{
         .handler = .{ .handler = onSignal },
@@ -452,7 +456,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, app: *App, health: routes.Health,
     }
 
     installSignalHandlers();
-    while (!stop_requested.load(.acquire)) {
+    while (!stopRequested()) {
         if (options.stop_signal) |signal| if (signal.load(.acquire)) break;
         if (options.embedded_parent_pid) |pid| if (std.posix.getppid() != pid) break;
         io.sleep(.fromMilliseconds(50), .awake) catch break;

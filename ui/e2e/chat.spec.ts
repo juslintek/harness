@@ -198,7 +198,7 @@ test("replicated chat refreshes an older edit and clears missed deletes after re
   stack.sql(
     `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 52)
      INSERT INTO messages (id, channel_id, body, created_at)
-     SELECT 'history-' || n, ?, 'Initial history ' || n, n FROM seq`,
+     SELECT 'history-' || n, ?, 'Initial history ' || n, 1 FROM seq`,
     room.id,
   );
   await page.goto(`/#/o/personal/chat/${room.id}`);
@@ -213,12 +213,24 @@ test("replicated chat refreshes an older edit and clears missed deletes after re
     threadRootId: null,
   });
   await expect(page.getByText("Edited older message")).toBeVisible();
+  const root = page.getByRole("listitem").filter({ hasText: "Edited older message" });
+  await root.getByRole("button", { name: "Reply" }).click();
+  const draft = page.getByRole("textbox", { name: "Reply in thread" });
+  await draft.fill("unfinished reply");
+  wire.close();
+  stack.sql("UPDATE messages SET body = 'Offline root edit' WHERE id = 'history-1'");
+  stack.sql("UPDATE messages SET body = 'Updated after reconnect' WHERE id = 'history-52'");
+  await expect(page.getByText("Updated after reconnect")).toBeVisible();
+  const panel = page.getByRole("complementary", { name: "Thread" });
+  await expect(panel).toContainText("Offline root edit");
+  await expect(draft).toHaveValue("unfinished reply");
   const count = wire.count();
   wire.close();
   stack.sql("DELETE FROM messages WHERE id IN ('history-1', 'history-52')");
   await expect.poll(wire.count).toBeGreaterThan(count);
-  await expect(page.getByText("Initial history 52", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("Edited older message")).toHaveCount(0);
+  await expect(page.getByText("Updated after reconnect", { exact: true })).toHaveCount(0);
+  await expect(draft).toHaveCount(0);
+  await expect(page.getByText("Offline root edit")).toHaveCount(0);
   await expect(page.getByText("Initial history 51", { exact: true })).toBeVisible();
 });
 

@@ -54,15 +54,45 @@ function Conversation(props: {
   const messages = createLoad(`${base}?limit=${PAGE_SIZE}`, messageListSchema);
   const members = createLoad(`/api/channels/${id}/members`, chatMembersSchema);
   const [deleted, setDeleted] = createSignal<ReadonlySet<string>>(new Set());
+  const fetchOlder = (cursor: string, limit: number) =>
+    api(`${base}?before=${cursor}&limit=${limit}`, messageListSchema);
   const history = createHistory(
     () => messages.data()?.filter((m) => m.channelId === id && m.threadRootId === null),
-    (cursor, limit) => api(`${base}?before=${cursor}&limit=${limit}`, messageListSchema),
+    fetchOlder,
     deleted,
   );
   const [thread, setThread] = createSignal<MessageView | null>(null);
   const [threadNudge, setThreadNudge] = createSignal<ThreadRefresh | null>(null);
   const others = (): ChatMember[] =>
     (members.data() ?? []).filter((m) => m.handle !== props.myHandle);
+
+  const checkThread = async (root: MessageView): Promise<void> => {
+    let cursor = String(root.createdAt + 1);
+    try {
+      while (thread() === root) {
+        const page = await fetchOlder(cursor, PAGE_SIZE);
+        if (thread() !== root) return;
+        const refreshed = page.find((row) => row.id === root.id);
+        if (refreshed) {
+          setThread(refreshed);
+          return;
+        }
+        const oldest = page[0];
+        if (
+          !oldest ||
+          page.length < PAGE_SIZE ||
+          oldest.createdAt < root.createdAt ||
+          oldest.id < root.id
+        ) {
+          setThread(null);
+          return;
+        }
+        cursor = `${oldest.createdAt}:${oldest.id}`;
+      }
+    } catch (error) {
+      console.error("cannot check the thread root", error);
+    }
+  };
 
   createEffect(
     on(
@@ -72,15 +102,15 @@ function Conversation(props: {
         if (e.channelId === null) {
           if (e.reconnect) history.reset();
           setThreadNudge({ reconnect: e.reconnect, messageId: null });
+          const root = thread();
           void messages.reload().then(() => {
-            const root = thread();
             if (
               e.reconnect &&
               root &&
               !messages.error() &&
               !messages.data()?.some((row) => row.id === root.id)
             ) {
-              setThread(null);
+              void checkThread(root);
             }
           });
           return;
@@ -177,18 +207,24 @@ function Conversation(props: {
         </div>
         <Composer members={others()} label="Message" onSend={send} />
       </section>
-      <Show when={thread()} keyed>
-        {(root) => (
-          <ThreadPanel
-            root={history.messages().find((message) => message.id === root.id) ?? root}
-            ctx={props.ctx}
-            members={others()}
-            nudge={threadNudge}
-            deleted={deleted}
-            onClose={() => setThread(null)}
-            onPosted={() => void messages.reload()}
-          />
-        )}
+      <Show when={thread()?.id} keyed>
+        {(rootId) => {
+          const initial = thread();
+          if (!initial) return null;
+          return (
+            <ThreadPanel
+              root={
+                history.messages().find((message) => message.id === rootId) ?? thread() ?? initial
+              }
+              ctx={props.ctx}
+              members={others()}
+              nudge={threadNudge}
+              deleted={deleted}
+              onClose={() => setThread(null)}
+              onPosted={() => void messages.reload()}
+            />
+          );
+        }}
       </Show>
     </>
   );

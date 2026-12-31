@@ -191,7 +191,7 @@ pub fn run(init: std.process.Init, mode: Mode) !void {
         }
         const timestamp = now(init.io);
         if (!transport.expect_eof and transport.session.host.pending == null and transport.session.child.pending == null and transport.outgoing.queued_bytes == 0) deadline = timestamp + 5 * std.time.ns_per_s;
-        const event = try transport.pump(timestamp, deadline, false);
+        const event = try transport.pump(timestamp, deadline, serving == null and server.stopRequested());
         switch (event) {
             .idle => try init.io.sleep(.fromMilliseconds(2), .awake),
             .drained => return,
@@ -300,7 +300,7 @@ fn runPrevious(init: std.process.Init, transport: *transport_module.Transport, h
         if (already_ready and peerClosed(transport.connection.fd)) return;
         const timestamp = now(init.io);
         if (transport.session.host.pending == null and transport.session.child.pending == null and transport.outgoing.queued_bytes == 0) deadline = timestamp + 5 * std.time.ns_per_s;
-        const event = transport.pump(timestamp, deadline, false) catch |err| {
+        const event = transport.pump(timestamp, deadline, serving.* == null and server.stopRequested()) catch |err| {
             if (already_ready and (err == error.Closed or err == error.UnexpectedEOF)) return;
             return err;
         };
@@ -448,4 +448,28 @@ test "embedded supervisor: late publication is retained before joined serving cl
     try claimed.cleanup(.keep_bundle);
     try mailbox.complete(io, claimed);
     disposed = true;
+}
+
+test "embedded supervisor: stop after quiesce cancels the previous process before another control poll" {
+    const testing = std.testing;
+    var init: std.process.Init = undefined;
+    init.io = testing.io;
+    init.gpa = testing.allocator;
+    var transport = try transport_module.Transport.init(.{
+        .io = testing.io,
+        .gpa = testing.allocator,
+        .fd = -1,
+        .parent = 1,
+        .identity = @splat(0),
+        .epoch = "0123456789abcdef0123456789abcdef".*,
+        .generation = 1,
+    }, .initial_previous);
+    defer transport.deinit();
+    transport.last_timestamp_ns = std.math.maxInt(u64);
+    var mailbox: request_run.Mailbox = .{};
+    var serving: ?*Serving = null;
+    server.requestStop();
+    try testing.expectError(error.Cancelled, runPrevious(init, &transport, "", &mailbox, &serving, false));
+    try testing.expect(transport.failed);
+    try testing.expectEqual(.closed, transport.connection.state);
 }
