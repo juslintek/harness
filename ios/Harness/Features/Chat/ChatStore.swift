@@ -69,7 +69,9 @@ public final class ChatStore {
         do {
             let req = try apiClient.buildRequest(path: "/api/orgs/\(slug)")
             let res: OrgDirectoryResponse = try await apiClient.send(req)
-            self.orgMembers = (res.members ?? []).map {
+            guard currentSlug == slug, !Task.isCancelled else { return }
+            currentMemberId = res.me?.id
+            self.orgMembers = (res.members ?? []).filter { $0.id != currentMemberId }.map {
                 ChatMember(id: $0.id, kind: $0.kind, handle: $0.handle, displayName: $0.displayName)
             }
         } catch {
@@ -95,6 +97,10 @@ public final class ChatStore {
         isLoading = false
         isLoadingOlder = false
         closeThread()
+    }
+
+    public func leaveChannel() {
+        resetChannel(to: nil)
     }
 
     public func loadInitialMessages(channelId: String) async {
@@ -202,6 +208,7 @@ public final class ChatStore {
             messages = messages.mergedWith([created])
         } else {
             if activeThread?.id == threadRootId {
+                if threadMessages.contains(where: { $0.id == created.id }) { return created }
                 threadMessages = threadMessages.mergedWith([created])
             }
             if let rootIdx = messages.firstIndex(where: { $0.id == threadRootId }) {
@@ -210,6 +217,7 @@ public final class ChatStore {
                     authorId: r.authorId, author: r.author, body: r.body, createdAt: r.createdAt,
                     editedAt: r.editedAt, replyCount: r.replyCount + 1, mentions: r.mentions,
                     taskIds: r.taskIds, tasks: r.tasks)
+                if activeThread?.id == r.id { activeThread = messages[rootIdx] }
             }
         }
         return created

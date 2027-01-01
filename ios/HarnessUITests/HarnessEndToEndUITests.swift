@@ -6,7 +6,6 @@ final class HarnessEndToEndUITests: XCTestCase {
     override func tearDownWithError() throws {
         localServer?.stop()
         localServer = nil
-        XCUIDevice.shared.appearance = .light
         try super.tearDownWithError()
     }
 
@@ -32,17 +31,19 @@ final class HarnessEndToEndUITests: XCTestCase {
         }
 
         XCUIDevice.shared.appearance = .light
+        defer { XCUIDevice.shared.appearance = .light }
 
         let app = XCUIApplication()
         app.launchEnvironment["HARNESS_TEST_SIGNER"] = "1"
         app.launchEnvironment["HARNESS_RESET_STATE"] = "1"
         app.launchEnvironment["HARNESS_TEST_ORIGIN"] = origin
-        app.launchEnvironment["HARNESS_TEST_ENROLL_CODE"] = pairCode
+        app.launchEnvironment["HARNESS_TEST_PAIR_CODE"] = pairCode
         app.launch()
 
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5.0))
 
         // 1. Pair / Enroll with real P-256 key
+        continueAfterFailure = false
         let instancePicker = app.buttons["header.instancePicker"].firstMatch
         XCTAssertTrue(instancePicker.waitForExistence(timeout: 5.0))
         instancePicker.tap()
@@ -119,7 +120,8 @@ final class HarnessEndToEndUITests: XCTestCase {
 
         // 5. Chat tab: channel message send
         tapTab(named: "Chat", identifier: "tab.chat", in: app)
-        let channelButton = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'chat.channel.'")).firstMatch
+        let channelID = isLiveServer ? try XCTUnwrap(env["HARNESS_TEST_CHANNEL_ID"]) : "chan_e2e_1"
+        let channelButton = app.descendants(matching: .any)["chat.channel.\(channelID)"].firstMatch
         XCTAssertTrue(channelButton.waitForExistence(timeout: 8.0), "Expected seeded chat channel")
         channelButton.tap()
         let composer = app.textViews["chat.composer"].firstMatch.exists
@@ -158,18 +160,19 @@ final class HarnessEndToEndUITests: XCTestCase {
         captureScreenshot(name: "e2e-dark-workspace", env: env)
     }
 
+    @MainActor
     private func tapTab(named title: String, identifier: String, in app: XCUIApplication) {
-        let tabBar = app.tabBars.firstMatch
-        let byId = tabBar.buttons[identifier]
+        let byId = app.buttons[identifier].firstMatch
         if byId.exists {
             byId.tap()
         } else {
-            let byTitle = tabBar.buttons[title]
+            let byTitle = app.buttons[title].firstMatch
             XCTAssertTrue(byTitle.waitForExistence(timeout: 4.0))
             byTitle.tap()
         }
     }
 
+    @MainActor
     private func replaceText(in element: XCUIElement, with text: String) {
         let placeholder = element.placeholderValue ?? ""
         let initialValue = element.value as? String ?? ""
@@ -183,6 +186,7 @@ final class HarnessEndToEndUITests: XCTestCase {
         element.typeText(text)
     }
 
+    @MainActor
     private func captureScreenshot(name: String, env: [String: String]) {
         let screenshot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)

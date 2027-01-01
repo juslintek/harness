@@ -96,6 +96,9 @@ public final class ApprovalsStore {
     public func handleDeepLink(url: URL) async {
         guard let parsed = DeepLinkRouter.parse(url),
               case .approval(let id?) = parsed.target else { return }
+        defer {
+            if sessionStore.pendingDeepLink == url { sessionStore.pendingDeepLink = nil }
+        }
         self.focusedApprovalId = id
         if let pending = sessionStore.pendingGuardDecision, pending.approvalId == id {
             sessionStore.pendingGuardDecision = nil

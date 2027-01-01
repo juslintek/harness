@@ -47,6 +47,16 @@ public final class HarnessAPIClient: Sendable {
         self.stepUpCoordinator = stepUpCoordinator
     }
 
+    static func validatedOrigin(_ address: String) -> String? {
+        let origin = DeepLinkRouter.normalizeOrigin(address)
+        guard let url = URLComponents(string: origin),
+              url.scheme == "https" || url.scheme == "http",
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil, url.path.isEmpty,
+              url.query == nil, url.fragment == nil else { return nil }
+        return origin
+    }
+
     public func buildRequest(
         path: String,
         method: String = "GET",

@@ -7,9 +7,31 @@ public struct RootShellView: View {
         self.store = store
     }
 
+    private enum SetupSheet: String, Identifiable {
+        case pair, onboarding
+        var id: String { rawValue }
+    }
+
+    private var setupSheet: Binding<SetupSheet?> {
+        Binding {
+            if store.isPairingSheetPresented { return .pair }
+            return store.isOnboardingSheetPresented ? .onboarding : nil
+        } set: { sheet in
+            store.isPairingSheetPresented = sheet == .pair
+            store.isOnboardingSheetPresented = sheet == .onboarding
+        }
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
+            if let error = store.errorMessage, store.activeInstance != nil {
+                HStack {
+                    Text(error).font(.footnote)
+                    Button("Retry") { Task { await store.refreshActiveSession() } }
+                }
+                .padding(.horizontal)
+            }
 
             TabView(selection: $store.selectedTab) {
                 ApprovalsRootView(store: store)
@@ -47,13 +69,17 @@ public struct RootShellView: View {
                     }
                     .tag(AppTab.workspace)
             }
+            .id([store.activeInstanceId, store.activeInstance?.selectedOrgSlug])
             .tint(StudioNorthTheme.ink)
         }
-        .sheet(isPresented: $store.isPairingSheetPresented) {
-            PairEnrollView(store: store)
+        .task(id: store.activeInstanceId) {
+            await store.refreshActiveSession()
         }
-        .sheet(isPresented: $store.isOnboardingSheetPresented) {
-            OnboardingWizardView(store: store)
+        .sheet(item: setupSheet) { sheet in
+            switch sheet {
+            case .pair: PairEnrollView(store: store)
+            case .onboarding: OnboardingWizardView(store: store)
+            }
         }
         .sheet(isPresented: $store.isHaltSheetPresented) {
             HaltConfirmSheet(store: store)
@@ -77,7 +103,7 @@ public struct RootShellView: View {
                 }
                 Divider()
                 Button {
-                    store.isPairingSheetPresented = true
+                    store.showPairing()
                 } label: {
                     Label("Pair New Instance...", systemImage: "plus")
                 }

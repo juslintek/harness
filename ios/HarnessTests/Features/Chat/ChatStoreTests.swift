@@ -132,6 +132,45 @@ struct ChatStoreTests {
         #expect(store.activeChannel?.unread == 0)
     }
 
+    @Test("A reply already received over realtime is counted once when its POST returns")
+    @MainActor
+    func testReplyEcho() async throws {
+        let reply = ChatMessage(id: "reply", channelId: "channel", threadRootId: "root", body: "Hi", createdAt: 2)
+        let client = makeTestClient { req in
+            let response = HTTPURLResponse(url: req.url!, statusCode: 201, httpVersion: nil, headerFields: nil)!
+            return (response, try JSONEncoder().encode(reply))
+        }
+        let store = ChatStore(apiClient: client)
+        store.activeChannel = ChatChannel(id: "channel", orgId: "org", kind: "org", name: "general", createdAt: 0)
+        let root = ChatMessage(id: "root", channelId: "channel", body: "Hello", createdAt: 1, replyCount: 1)
+        store.messages = [root]
+        store.activeThread = root
+        store.threadMessages = [reply]
+        _ = try await store.sendMessage(body: "Hi", threadRootId: root.id)
+        #expect(store.threadMessages == [reply])
+        #expect(store.messages == [root])
+        #expect(store.activeThread == root)
+        store.leaveChannel()
+        #expect(store.activeChannel == nil)
+        #expect(store.activeThread == nil)
+        #expect(store.threadMessages.isEmpty)
+    }
+
+    @Test("Conversation picker excludes the current org membership")
+    @MainActor
+    func testOrgDirectory() async throws {
+        let client = makeTestClient { req in
+            let response = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let me = OrgDirectoryMember(id: "member", handle: "me", displayName: "Me")
+            let other = OrgDirectoryMember(id: "other", handle: "other", displayName: "Other")
+            return (response, try JSONEncoder().encode(OrgDirectoryResponse(me: me, members: [me, other])))
+        }
+        let store = ChatStore(apiClient: client, currentMemberId: "user")
+        await store.loadOrgDirectory(slug: "acme")
+        #expect(store.currentMemberId == "member")
+        #expect(store.orgMembers.map(\.id) == ["other"])
+    }
+
     @Test("Cursor pagination ordering and deduplication")
     @MainActor
     func testCursorPaginationOrderingAndDeduplication() async throws {
@@ -289,6 +328,7 @@ struct ChatStoreTests {
         #expect(reply.id == "msg_rep_new")
         #expect(store.threadMessages.count == 3)
         #expect(store.messages.first?.replyCount == 3)
+        #expect(store.activeThread?.replyCount == 3)
 
         // WS nudge with threadRootId != nil matching active thread
         await store.handleWsChat(channelId: "chn_1", messageId: "msg_rep_ws", threadRootId: "msg_root_1")

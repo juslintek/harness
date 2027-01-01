@@ -9,7 +9,7 @@ private enum MemorySubTab: String, CaseIterable, Identifiable {
 }
 
 public struct MemoryVaultView: View {
-    @Bindable var store: MemoryStore
+    @State private var store: MemoryStore
     @State private var selectedTab: MemorySubTab = .notes
     @State private var isAgentsOnly: Bool = false
     @State private var isCreatingNote: Bool = false

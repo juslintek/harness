@@ -211,7 +211,8 @@ Harness instances never hold Apple or Google push credentials directly. Instead,
 To self-host the relay, run `tools/push-relay/relay.ts` (`createRelayHandler(config)`) behind HTTPS and configure:
 
 - `secret`: shared HMAC secret matching the `relaySecret` registered by the device
-- `apnsTopic` / `apnsEndpoint`: Apple Push Notification service topic (app bundle ID) and endpoint
+- Set `apnsTopic` to `dev.harness.mobile`. Supply `apnsProviderToken` as an async callback returning a current Apple provider JWT from the relay host. Keep Apple credentials off the phone. Use an HTTP/2-capable transport via `fetch` for direct delivery, or configure `apnsEndpoint` for a trusted APNs gateway.
+- Use `apnsSandbox: true` for development builds and the production endpoint for distribution builds. Use a separate relay URL for each environment.
 - `fcmProjectId` / `fcmToken` / `fcmEndpoint`: Firebase Cloud Messaging v1 project ID and OAuth2 bearer token
 
 The relay verifies the HMAC signature, translates the envelope into an APNs alert (`interruption-level: time-sensitive` or `active`) or high-priority FCM data message, and returns `410` when a device token is unregistered so Harness prunes stale targets automatically.

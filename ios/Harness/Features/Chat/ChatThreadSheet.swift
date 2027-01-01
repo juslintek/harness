@@ -82,9 +82,7 @@ public struct ChatThreadSheet: View {
                     text: $replyText,
                     members: store.channelMembers
                 ) { text in
-                    Task {
-                        _ = try? await store.sendMessage(body: text, threadRootId: rootMessage.id)
-                    }
+                    _ = try await store.sendMessage(body: text, threadRootId: rootMessage.id)
                 }
             }
             .background(StudioNorthTheme.surface)

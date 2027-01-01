@@ -3,14 +3,16 @@ import SwiftUI
 public struct ChatComposerView: View {
     @Binding public var text: String
     public let members: [ChatMember]
-    public let onSend: (String) -> Void
+    public let onSend: @MainActor (String) async throws -> Void
 
+    @State private var isSending = false
+    @State private var sendError: String?
     @FocusState private var isFocused: Bool
 
     public init(
         text: Binding<String>,
         members: [ChatMember],
-        onSend: @escaping (String) -> Void
+        onSend: @escaping @MainActor (String) async throws -> Void
     ) {
         self._text = text
         self.members = members
@@ -28,6 +30,13 @@ public struct ChatComposerView: View {
 
     public var body: some View {
         VStack(spacing: 8) {
+            if let sendError {
+                Text(sendError)
+                    .font(.caption)
+                    .foregroundStyle(StudioNorthTheme.danger)
+                    .accessibilityIdentifier("chat.sendError")
+            }
+
             if let _ = mentionQuery, !matchingMembers.isEmpty {
                 mentionSuggestionsBar
             }
@@ -50,9 +59,19 @@ public struct ChatComposerView: View {
 
                 Button {
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    text = ""
-                    onSend(trimmed)
+                    guard canSend else { return }
+                    let draft = text
+                    isSending = true
+                    sendError = nil
+                    Task {
+                        defer { isSending = false }
+                        do {
+                            try await onSend(trimmed)
+                            if text == draft { text = "" }
+                        } catch {
+                            sendError = error.localizedDescription
+                        }
+                    }
                 } label: {
                     Image(systemName: "arrow.up")
                         .font(.body.weight(.bold))
@@ -76,7 +95,7 @@ public struct ChatComposerView: View {
     }
 
     private var canSend: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isSending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var mentionSuggestionsBar: some View {

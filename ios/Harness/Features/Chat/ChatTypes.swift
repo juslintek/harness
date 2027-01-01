@@ -34,8 +34,12 @@ public struct OrgDirectoryMember: Codable, Sendable, Identifiable {
 }
 
 public struct OrgDirectoryResponse: Codable, Sendable {
+    public let me: OrgDirectoryMember?
     public let members: [OrgDirectoryMember]?
-    public init(members: [OrgDirectoryMember]? = nil) { self.members = members }
+    public init(me: OrgDirectoryMember? = nil, members: [OrgDirectoryMember]? = nil) {
+        self.me = me
+        self.members = members
+    }
 }
 
 extension ChatChannel: Hashable {

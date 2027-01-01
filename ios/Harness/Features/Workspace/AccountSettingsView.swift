@@ -1,9 +1,10 @@
 import SwiftUI
 
 public struct AccountSettingsView: View {
-    @Bindable var store: AccountStore
+    @State private var store: AccountStore
+    @State private var forgetting: InstanceRecord?
     @State private var newRelayUrl: String = ""
-    @State private var newPushToken: String = ""
+    private let push = PushRegistrationManager.shared
     @State private var newRelaySecret: String = ""
     @State private var pushError: String?
     @State private var isRegisteringTarget = false
@@ -18,6 +19,9 @@ public struct AccountSettingsView: View {
             VStack(alignment: .leading, spacing: 20) {
                 // Instance Switcher
                 instanceSection
+                if let error = store.errorMessage {
+                    Text(error).foregroundStyle(StudioNorthTheme.danger)
+                }
 
                 // 25-Toggle Notification Matrix
                 notificationMatrixSection
@@ -30,6 +34,14 @@ public struct AccountSettingsView: View {
             }
             .padding(.horizontal)
             .padding(.vertical, 12)
+        }
+        .alert(item: $forgetting) { instance in
+            Alert(
+                title: Text("Forget this account?"),
+                message: Text("Remove \(instance.user.email) on \(instance.origin) from this device. You’ll need to pair again."),
+                primaryButton: .destructive(Text("Forget")) { store.removeInstance(id: instance.id) },
+                secondaryButton: .cancel()
+            )
         }
         .task {
             await store.loadPrefs()
@@ -68,16 +80,12 @@ public struct AccountSettingsView: View {
                             .foregroundStyle(StudioNorthTheme.link)
                         }
 
-                        if sessionStore.instances.count > 1 {
-                            Button(role: .destructive) {
-                                store.removeInstance(id: instance.id)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.caption)
-                                    .foregroundStyle(StudioNorthTheme.danger)
-                            }
-                            .padding(.leading, 8)
+                        Button(role: .destructive) {
+                            forgetting = instance
+                        } label: {
+                            Image(systemName: "trash")
                         }
+                        .accessibilityLabel("Forget \(instance.user.email)")
                     }
                     .padding(12)
                     .background(StudioNorthTheme.surfaceRaised)
@@ -151,9 +159,6 @@ public struct AccountSettingsView: View {
                     .foregroundStyle(StudioNorthTheme.ink)
                 Spacer()
                 Button {
-                    if newPushToken.isEmpty, let apnsHex = PushRegistrationManager.shared.deviceTokenHex {
-                        newPushToken = apnsHex
-                    }
                     isAddingTarget.toggle()
                     if !isAddingTarget {
                         newRelaySecret = ""
@@ -173,9 +178,20 @@ public struct AccountSettingsView: View {
                     TextField("Relay URL (e.g. https://relay.example.com)", text: $newRelayUrl)
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("workspace.push.relayUrl")
-                    TextField("Push Token", text: $newPushToken)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("workspace.push.token")
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    if push.deviceTokenHex == nil {
+                        Button("Enable notifications on this device") {
+                            Task { _ = await push.requestAuthorizationAndRegister() }
+                        }
+                        .accessibilityIdentifier("workspace.push.enable")
+                        if let reason = push.lastError {
+                            Text(reason).foregroundStyle(StudioNorthTheme.danger)
+                        }
+                    } else {
+                        Label("Device registered with Apple", systemImage: "bell.badge")
+                    }
                     SecureField("Relay signing key (optional)", text: $newRelaySecret)
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("workspace.push.signingKey")
@@ -186,14 +202,13 @@ public struct AccountSettingsView: View {
                     }
 
                     Button("Register Push Target") {
-                        isRegisteringTarget = true
                         pushError = nil
                         let relayUrl = newRelayUrl
-                        let pushToken = newPushToken
+                        guard let pushToken = push.deviceTokenHex else { return }
+                        isRegisteringTarget = true
                         let relaySecret = newRelaySecret.isEmpty ? nil : newRelaySecret
                         Task {
                             defer { isRegisteringTarget = false }
-                            _ = await PushRegistrationManager.shared.requestAuthorizationAndRegister()
                             do {
                                 try await store.registerPushTarget(
                                     relayUrl: relayUrl,
@@ -203,14 +218,13 @@ public struct AccountSettingsView: View {
                                 )
                                 isAddingTarget = false
                                 newRelayUrl = ""
-                                newPushToken = ""
                                 newRelaySecret = ""
                             } catch {
                                 pushError = "Push target could not be registered."
                             }
                         }
                     }
-                    .disabled(isRegisteringTarget)
+                    .disabled(isRegisteringTarget || push.deviceTokenHex == nil || newRelayUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("workspace.push.register")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(StudioNorthTheme.onBrand)
@@ -241,7 +255,10 @@ public struct AccountSettingsView: View {
                         }
                         Spacer()
                         Button(role: .destructive) {
-                            Task { try? await store.deleteTarget(id: target.id) }
+                            Task {
+                                do { try await store.deleteTarget(id: target.id) }
+                                catch { store.errorMessage = error.localizedDescription }
+                            }
                         } label: {
                             Image(systemName: "trash")
                                 .foregroundStyle(StudioNorthTheme.danger)
@@ -284,7 +301,10 @@ public struct AccountSettingsView: View {
                         }
                         Spacer()
                         Button(role: .destructive) {
-                            Task { try? await store.revokeDevice(id: device.id) }
+                            Task {
+                                do { try await store.revokeDevice(id: device.id) }
+                                catch { store.errorMessage = error.localizedDescription }
+                            }
                         } label: {
                             Text("Revoke")
                                 .font(.caption.weight(.semibold))

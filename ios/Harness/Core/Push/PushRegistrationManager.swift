@@ -37,7 +37,25 @@ public final class PushRegistrationManager: NSObject, @unchecked Sendable {
     public var pendingGuardAction: (approvalId: String, action: PushGuardAction, instanceOrigin: String?)?
 
     @MainActor
-    public var onNotificationRoute: ((PushNotificationPayload, PushGuardAction?) -> Void)?
+    public var onNotificationRoute: ((PushNotificationPayload, PushGuardAction?) -> Void)? {
+        didSet {
+            if let onNotificationRoute, let (payload, action) = launchNotification {
+                launchNotification = nil
+                onNotificationRoute(payload, action)
+            }
+        }
+    }
+
+    @MainActor private var launchNotification: (PushNotificationPayload, PushGuardAction?)?
+
+    @MainActor
+    func route(_ payload: PushNotificationPayload, action: PushGuardAction?) {
+        if let onNotificationRoute {
+            onNotificationRoute(payload, action)
+        } else {
+            launchNotification = (payload, action)
+        }
+    }
 
     public override init() {
         super.init()
@@ -58,7 +76,7 @@ public final class PushRegistrationManager: NSObject, @unchecked Sendable {
         let denyAction = UNNotificationAction(
             identifier: Self.denyGuardActionId,
             title: "Deny",
-            options: [.foreground, .destructive]
+            options: [.foreground, .destructive, .authenticationRequired]
         )
         let guardCategory = UNNotificationCategory(
             identifier: Self.guardApprovalCategoryId,
@@ -76,6 +94,7 @@ public final class PushRegistrationManager: NSObject, @unchecked Sendable {
             let granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
             let settings = await center.notificationSettings()
             self.authorizationStatus = settings.authorizationStatus
+            lastError = granted ? nil : "Allow notifications for Harness in Settings."
             if granted {
                 #if canImport(UIKit)
                 UIApplication.shared.registerForRemoteNotifications()
@@ -107,6 +126,7 @@ public final class PushRegistrationManager: NSObject, @unchecked Sendable {
         pushTokenHex: String? = nil,
         relaySecret: String? = nil,
         appId: String = Bundle.main.bundleIdentifier ?? "dev.harness.mobile",
+        orgSlug: String? = nil,
         using client: HarnessAPIClient
     ) async throws -> PushTargetCreateResponse {
         let token = (pushTokenHex ?? deviceTokenHex ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -122,8 +142,11 @@ public final class PushRegistrationManager: NSObject, @unchecked Sendable {
             relaySecret: relaySecret?.isEmpty == true ? nil : relaySecret
         )
         let bodyData = try JSONEncoder().encode(body)
+        var endpoint = URLComponents()
+        endpoint.path = "/api/notify/push/mobile"
+        if let orgSlug { endpoint.queryItems = [URLQueryItem(name: "org", value: orgSlug)] }
         let req = try client.buildRequest(
-            path: "/api/notify/push/mobile",
+            path: endpoint.string ?? endpoint.path,
             method: "POST",
             body: bodyData
         )
@@ -180,7 +203,7 @@ extension PushRegistrationManager: UNUserNotificationCenterDelegate {
         if let payload = Self.parsePushUserInfo(userInfo) {
             let guardAction = Self.guardAction(for: actionId)
             Task { @MainActor in
-                self.onNotificationRoute?(payload, guardAction)
+                self.route(payload, action: guardAction)
             }
         }
         completionHandler()

@@ -352,6 +352,9 @@ jobs:
           security cms -D -i "$app/embedded.mobileprovision" -o build/export/verified-profile.plist
           [[ "$(/usr/libexec/PlistBuddy -c 'Print :Name' build/export/verified-profile.plist)" == "$HARNESS_IOS_PROFILE_NAME" ]]
           [[ "$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' build/export/verified-profile.plist)" == "$HARNESS_IOS_TEAM_ID" ]]
+          codesign -d --entitlements :- "$app" > build/export/entitlements.plist
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' build/export/entitlements.plist)" == production ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:aps-environment' build/export/verified-profile.plist)" == production ]]
           mkdir -p ../release-assets
           cp build/export/*.ipa ../release-assets/harness-ios-signed.ipa
           (cd ../release-assets && shasum -a 256 harness-ios-signed.ipa > harness-ios-signed.ipa.sha256)
