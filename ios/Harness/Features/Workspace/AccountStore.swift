@@ -91,20 +91,14 @@ public final class AccountStore {
         relaySecret: String? = nil
     ) async throws {
         guard let apiClient else { throw HarnessAPIError.unauthorized }
-        let body = MobilePushSubscribeRequest(
+        _ = try await PushRegistrationManager.shared.registerMobilePush(
             relayUrl: relayUrl,
-            platform: "ios",
+            pushTokenHex: pushToken,
+            relaySecret: relaySecret,
             appId: appId,
-            pushToken: pushToken,
-            relaySecret: relaySecret
+            orgSlug: orgSlug,
+            using: apiClient
         )
-        let bodyData = try JSONEncoder().encode(body)
-        let req = try apiClient.buildRequest(
-            path: "/api/notify/push/mobile?org=\(orgSlug)",
-            method: "POST",
-            body: bodyData
-        )
-        let _: PushTargetCreateResponse = try await apiClient.send(req)
         await loadTargets()
     }
 
@@ -136,6 +130,9 @@ public final class AccountStore {
         )
         let _: [String: Bool] = try await apiClient.send(req)
         self.devices.removeAll(where: { $0.id == id })
+        if let active = sessionStore?.activeInstance, active.deviceId == id {
+            removeInstance(id: active.id)
+        }
     }
 
     public func switchInstance(to id: String) {
@@ -143,10 +140,12 @@ public final class AccountStore {
     }
 
     public func removeInstance(id: String) {
+        sessionStore?.keychain.deleteToken(for: id)
         sessionStore?.registry.removeInstance(id: id)
         sessionStore?.instances = sessionStore?.registry.loadInstances() ?? []
         if sessionStore?.activeInstanceId == id {
             sessionStore?.activeInstanceId = sessionStore?.instances.first?.id
+            sessionStore?.isOnboardingSheetPresented = sessionStore?.instances.isEmpty == true
         }
     }
 }

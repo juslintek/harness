@@ -6,7 +6,6 @@ final class HarnessEndToEndUITests: XCTestCase {
     override func tearDownWithError() throws {
         localServer?.stop()
         localServer = nil
-        XCUIDevice.shared.appearance = .light
         try super.tearDownWithError()
     }
 
@@ -37,12 +36,13 @@ final class HarnessEndToEndUITests: XCTestCase {
         app.launchEnvironment["HARNESS_TEST_SIGNER"] = "1"
         app.launchEnvironment["HARNESS_RESET_STATE"] = "1"
         app.launchEnvironment["HARNESS_TEST_ORIGIN"] = origin
-        app.launchEnvironment["HARNESS_TEST_ENROLL_CODE"] = pairCode
+        app.launchEnvironment["HARNESS_TEST_PAIR_CODE"] = pairCode
         app.launch()
 
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5.0))
 
         // 1. Pair / Enroll with real P-256 key
+        continueAfterFailure = false
         let instancePicker = app.buttons["header.instancePicker"].firstMatch
         XCTAssertTrue(instancePicker.waitForExistence(timeout: 5.0))
         instancePicker.tap()
@@ -83,7 +83,7 @@ final class HarnessEndToEndUITests: XCTestCase {
         let approvedBanner = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] 'approved'")).firstMatch
         XCTAssertTrue(approvedBanner.waitForExistence(timeout: 5.0) || !approveButton.exists)
 
-        captureScreenshot(name: "e2e-light-approvals", env: env)
+        try captureScreenshot(name: "e2e-light-approvals", env: env)
 
         // 3. Board tab: columns + task detail
         tapTab(named: "Board", identifier: "tab.board", in: app)
@@ -119,7 +119,8 @@ final class HarnessEndToEndUITests: XCTestCase {
 
         // 5. Chat tab: channel message send
         tapTab(named: "Chat", identifier: "tab.chat", in: app)
-        let channelButton = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'chat.channel.'")).firstMatch
+        let channelID = isLiveServer ? try XCTUnwrap(env["HARNESS_TEST_CHANNEL_ID"]) : "chan_e2e_1"
+        let channelButton = app.descendants(matching: .any)["chat.channel.\(channelID)"].firstMatch
         XCTAssertTrue(channelButton.waitForExistence(timeout: 8.0), "Expected seeded chat channel")
         channelButton.tap()
         let composer = app.textViews["chat.composer"].firstMatch.exists
@@ -136,12 +137,18 @@ final class HarnessEndToEndUITests: XCTestCase {
         let sentMessage = app.staticTexts["Hello from XCUITest"].firstMatch
         XCTAssertTrue(sentMessage.waitForExistence(timeout: 5.0))
 
-        let chatBackButton = app.navigationBars.buttons.element(boundBy: 0)
-        if chatBackButton.exists {
-            chatBackButton.tap()
-        }
+        instancePicker.tap()
+        let dark = app.buttons["Dark"].firstMatch
+        XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        dark.tap()
+        XCTAssertTrue(dark.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "HARNESS_RESET_STATE")
+        app.launchEnvironment.removeValue(forKey: "HARNESS_TEST_PAIR_CODE")
+        app.launchEnvironment.removeValue(forKey: "HARNESS_TEST_ORIGIN")
+        app.launch()
+        XCTAssertTrue(app.buttons["button.halt"].waitForExistence(timeout: 8), "Expected restored admin session")
 
-        // 6. Workspace tab: Dashboard & Memory Vault
         tapTab(named: "Workspace", identifier: "tab.workspace", in: app)
         XCTAssertTrue(app.navigationBars["Workspace"].waitForExistence(timeout: 5.0))
 
@@ -152,24 +159,25 @@ final class HarnessEndToEndUITests: XCTestCase {
         let memoryNote = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", expectedNote)).firstMatch
         XCTAssertTrue(memoryNote.waitForExistence(timeout: 6.0), "Expected seeded memory note")
 
-        // 7. Dark mode screenshot
-        XCUIDevice.shared.appearance = .dark
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
-        captureScreenshot(name: "e2e-dark-workspace", env: env)
+        try captureScreenshot(name: "e2e-dark-workspace", env: env)
+        instancePicker.tap()
+        XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        app.buttons["System"].firstMatch.tap()
     }
 
+    @MainActor
     private func tapTab(named title: String, identifier: String, in app: XCUIApplication) {
-        let tabBar = app.tabBars.firstMatch
-        let byId = tabBar.buttons[identifier]
+        let byId = app.buttons[identifier].firstMatch
         if byId.exists {
             byId.tap()
         } else {
-            let byTitle = tabBar.buttons[title]
+            let byTitle = app.buttons[title].firstMatch
             XCTAssertTrue(byTitle.waitForExistence(timeout: 4.0))
             byTitle.tap()
         }
     }
 
+    @MainActor
     private func replaceText(in element: XCUIElement, with text: String) {
         let placeholder = element.placeholderValue ?? ""
         let initialValue = element.value as? String ?? ""
@@ -183,8 +191,18 @@ final class HarnessEndToEndUITests: XCTestCase {
         element.typeText(text)
     }
 
-    private func captureScreenshot(name: String, env: [String: String]) {
+    @MainActor
+    private func captureScreenshot(name: String, env: [String: String]) throws {
         let screenshot = XCUIScreen.main.screenshot()
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let brightness = try XCTUnwrap(context.data).load(as: UInt8.self)
+        XCTAssertEqual(brightness < 128, name.contains("dark"), "Unexpected appearance for \(name)")
         let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
@@ -192,9 +210,9 @@ final class HarnessEndToEndUITests: XCTestCase {
 
         if let dir = env["HARNESS_SCREENSHOT_DIR"], !dir.isEmpty {
             let dirURL = URL(fileURLWithPath: dir, isDirectory: true)
-            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
             let fileURL = dirURL.appendingPathComponent("\(name).png")
-            try? screenshot.pngRepresentation.write(to: fileURL)
+            try screenshot.pngRepresentation.write(to: fileURL)
         }
     }
 }

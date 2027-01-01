@@ -118,8 +118,7 @@ public struct OnboardingWizardView: View {
                 commandBox(title: "Start Service", text: selectedTarget.serviceCommand)
 
                 ActionPill(title: "Scan QR / Enter Pair Code", icon: "qrcode") {
-                    dismiss()
-                    store.isPairingSheetPresented = true
+                    store.showPairing()
                 }
             }
         }
@@ -131,12 +130,11 @@ public struct OnboardingWizardView: View {
                 Text("Connect to an Existing Server")
                     .font(.headline)
                     .foregroundStyle(StudioNorthTheme.ink)
-                Text("Pair using a QR code, 6-digit code, bootstrap enrollment code, or Cloudflare Access.")
+                Text("Scan a QR code or paste the pairing code from your Harness account. For a new server, use its enrollment code.")
                     .font(.subheadline)
                     .foregroundStyle(StudioNorthTheme.inkMuted)
                 ActionPill(title: "Open Connect & Pair", icon: "link") {
-                    dismiss()
-                    store.isPairingSheetPresented = true
+                    store.showPairing()
                 }
             }
         }

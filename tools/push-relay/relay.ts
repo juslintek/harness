@@ -4,6 +4,8 @@ export interface RelayConfig {
   secret?: string;
   apnsEndpoint?: string;
   apnsTopic?: string;
+  apnsSandbox?: boolean;
+  apnsProviderToken?: () => Promise<string>;
   fcmEndpoint?: string;
   fcmProjectId?: string;
   fcmToken?: string;
@@ -56,10 +58,16 @@ async function sendApns(
   fetchFn: typeof fetch,
   env: Envelope,
 ): Promise<Response> {
-  const url = config.apnsEndpoint ?? `https://api.push.apple.com/3/device/${env.pushToken}`;
+  const host = config.apnsSandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
+  const url = config.apnsEndpoint ?? `https://${host}/3/device/${encodeURIComponent(env.pushToken)}`;
+  const token = await config.apnsProviderToken?.();
+  if (config.apnsProviderToken && (!token || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))) {
+    throw new Error("Invalid APNs provider token");
+  }
   const alert = TITLES[env.kind] ?? { title: "Harness Notification", body: "New notification" };
   const payload = {
     aps: {
+      category: env.kind === "approval_requested" ? "HARNESS_GUARD_APPROVAL" : undefined,
       alert,
       "interruption-level": env.urgency,
       "mutable-content": 1,
@@ -74,10 +82,12 @@ async function sendApns(
     method: "POST",
     headers: {
       "content-type": "application/json",
+      ...(token ? { authorization: `bearer ${token}` } : {}),
       "apns-push-type": "alert",
       "apns-priority": env.urgency === "time-sensitive" ? "10" : "5",
       "apns-topic": config.apnsTopic ?? env.appId,
     },
+    redirect: "error",
     body: JSON.stringify(payload),
   });
 }

@@ -55,7 +55,7 @@ public enum StudioNorthTheme {
     public static let accent = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(hex: "#EDBD85")
-            : UIColor(hex: "#EDBD85")
+            : UIColor(hex: "#804813")
     })
 
     public static let link = Color(uiColor: UIColor { traits in

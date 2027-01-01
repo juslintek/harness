@@ -1,6 +1,6 @@
 import Foundation
 import CryptoKit
-import LocalAuthentication
+import Security
 
 public protocol DeviceKeySigning: Sendable {
     var publicKeySpkiBase64Url: String { get }
@@ -48,37 +48,35 @@ public final class DeviceKeySigner: DeviceKeySigning, @unchecked Sendable {
         tag: String = "primary_device_key",
         forceSoftware: Bool = false
     ) throws -> DeviceKeySigner {
+        #if targetEnvironment(simulator)
+        let preferSoftware = true
+        #else
         let preferSoftware = forceSoftware
-            || ProcessInfo.processInfo.environment["HARNESS_TEST_SIGNER"] == "1"
-            || !SecureEnclave.isAvailable
+        #endif
 
+        let savedData = try keychain.getKeyData(tag: tag)
         if preferSoftware {
-            if let savedData = keychain.getKeyData(tag: tag),
-               let key = try? P256.Signing.PrivateKey(rawRepresentation: savedData) {
-                return DeviceKeySigner(softwareKey: key)
+            if let savedData {
+                return try DeviceKeySigner(softwareKey: P256.Signing.PrivateKey(rawRepresentation: savedData))
             }
             let newKey = P256.Signing.PrivateKey()
             try keychain.saveKeyData(newKey.rawRepresentation, tag: tag)
             return DeviceKeySigner(softwareKey: newKey)
-        } else {
-            if let savedData = keychain.getKeyData(tag: tag),
-               let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: savedData) {
-                return DeviceKeySigner(secureEnclaveKey: key)
-            }
-            let newKey: SecureEnclave.P256.Signing.PrivateKey
-            if let accessControl = SecAccessControlCreateWithFlags(
-                nil,
-                kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-                [.privateKeyUsage, .userPresence],
-                nil
-            ) {
-                newKey = try SecureEnclave.P256.Signing.PrivateKey(accessControl: accessControl)
-            } else {
-                newKey = try SecureEnclave.P256.Signing.PrivateKey()
-            }
-            try keychain.saveKeyData(newKey.dataRepresentation, tag: tag)
-            return DeviceKeySigner(secureEnclaveKey: newKey)
         }
+
+        guard SecureEnclave.isAvailable else { throw DeviceKeySignerError.keyGenerationFailed }
+        if let savedData {
+            return try DeviceKeySigner(secureEnclaveKey: SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: savedData))
+        }
+        guard let accessControl = SecAccessControlCreateWithFlags(
+            nil,
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            [.privateKeyUsage, .userPresence],
+            nil
+        ) else { throw DeviceKeySignerError.keyGenerationFailed }
+        let newKey = try SecureEnclave.P256.Signing.PrivateKey(accessControl: accessControl)
+        try keychain.saveKeyData(newKey.dataRepresentation, tag: tag)
+        return DeviceKeySigner(secureEnclaveKey: newKey)
     }
 
     public func sign(canonicalAscii: String) async throws -> String {
@@ -92,8 +90,6 @@ public final class DeviceKeySigner: DeviceKeySigning, @unchecked Sendable {
             let signature = try key.signature(for: digest)
             rawSignature = signature.rawRepresentation
         case .secureEnclave(let key):
-            let context = LAContext()
-            _ = try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Authorize Step-Up with Harness")
             let signature = try key.signature(for: digest)
             rawSignature = signature.rawRepresentation
         }

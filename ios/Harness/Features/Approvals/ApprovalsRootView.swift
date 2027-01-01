@@ -27,9 +27,7 @@ public struct ApprovalsRootView: View {
                     onDismiss: {
                         approvalsStore.focusedApproval = nil
                     },
-                    onJumpToRun: { runId in
-                        store.selectedTab = .runs
-                    }
+                    onJumpToRun: openRun
                 )
             }
             .task(id: "\(store.activeInstanceId ?? "none"):\(store.activeInstance?.selectedOrgSlug ?? "none")") {
@@ -45,6 +43,11 @@ public struct ApprovalsRootView: View {
                 }
             }
         }
+    }
+
+    private func openRun(_ id: String) {
+        let url = URL(string: "harness://runs")!.appendingPathComponent(id)
+        _ = store.handleDeepLink(url: url)
     }
 
     @ViewBuilder
@@ -69,9 +72,7 @@ public struct ApprovalsRootView: View {
                             ApprovalCardView(
                                 approval: approval,
                                 store: approvalsStore,
-                                onJumpToRun: { _ in
-                                    store.selectedTab = .runs
-                                }
+                                onJumpToRun: openRun
                             )
                         }
                     }

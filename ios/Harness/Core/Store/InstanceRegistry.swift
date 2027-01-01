@@ -38,6 +38,11 @@ public final class InstanceRegistry: @unchecked Sendable {
         self.userDefaults = userDefaults
     }
 
+    public var activeInstanceId: String? {
+        get { userDefaults.string(forKey: "dev.harness.activeInstanceId") }
+        set { userDefaults.set(newValue, forKey: "dev.harness.activeInstanceId") }
+    }
+
     public func loadInstances() -> [InstanceRecord] {
         guard let data = userDefaults.data(forKey: key),
               let list = try? JSONDecoder().decode([InstanceRecord].self, from: data) else {

@@ -99,12 +99,29 @@ test("rejects invalid envelope payloads", async () => {
   expect(missingToken.status).toBe(400);
 });
 
+test("rejects malformed APNs credentials before contacting Apple", async () => {
+  let contacted = false;
+  const handler = createRelayHandler({
+    apnsProviderToken: async () => "invalid\r\nvalue",
+    fetch: async () => {
+      contacted = true;
+      return new Response(null);
+    },
+  });
+  const response = await handler(
+    new Request("https://relay.example.com", { method: "POST", body: JSON.stringify(validIos) }),
+  );
+  expect(response.status).toBe(502);
+  expect(contacted).toBe(false);
+});
+
 test("translates ios envelope into APNs HTTP/2 wire request", async () => {
   let reqUrl = "";
   let reqHeaders: Headers | undefined;
   let reqBody: unknown;
 
   const handler = createRelayHandler({
+    apnsProviderToken: async () => "fixture.provider.token",
     fetch: async (input, init) => {
       reqUrl = String(input);
       reqHeaders = new Headers(init?.headers);
@@ -122,12 +139,14 @@ test("translates ios envelope into APNs HTTP/2 wire request", async () => {
   );
   expect(res.status).toBe(200);
   expect(reqUrl).toBe("https://api.push.apple.com/3/device/apns-token-12345");
+  expect(reqHeaders?.get("authorization")).toBe("bearer fixture.provider.token");
   expect(reqHeaders?.get("apns-push-type")).toBe("alert");
   expect(reqHeaders?.get("apns-priority")).toBe("10");
   expect(reqHeaders?.get("apns-topic")).toBe("dev.harness.mobile");
 
   expect(reqBody).toMatchObject({
     aps: {
+      category: "HARNESS_GUARD_APPROVAL",
       alert: {
         title: "Approval Requested",
         body: "Action requires your approval",

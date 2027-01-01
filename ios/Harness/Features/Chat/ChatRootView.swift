@@ -78,16 +78,17 @@ public struct ChatRootView: View {
             initChatStore()
             await refreshData()
         }
-        .onChange(of: store.activeInstanceId) { _, _ in
-            initChatStore()
-            Task { await refreshData() }
+        .onChange(of: selectedChannel) { _, current in
+            if current == nil { chatStore?.leaveChannel() }
         }
         .onChange(of: chatStore?.activeChannel?.id) { previous, current in
-            if current == nil, selectedChannel?.id == previous {
+            if current != nil, selectedChannel?.id != current {
+                selectedChannel = chatStore?.activeChannel
+            } else if current == nil, selectedChannel?.id == previous {
                 selectedChannel = nil
             }
         }
-        .task(id: store.pendingDeepLink) {
+        .task(id: chatStore == nil ? nil : store.pendingDeepLink) {
             if let url = store.pendingDeepLink, let cs = chatStore {
                 let handled = await cs.handleDeepLink(url: url, orgSlug: currentOrgSlug)
                 if handled, let active = cs.activeChannel {
@@ -104,12 +105,7 @@ public struct ChatRootView: View {
     private func initChatStore() {
         chatStore?.stopRealtime()
         let client = store.currentAPIClient()
-        let activeInstance = store.activeInstance
-        let cs = ChatStore(
-            apiClient: client,
-            currentSlug: currentOrgSlug,
-            currentMemberId: activeInstance?.user.id
-        )
+        let cs = ChatStore(apiClient: client, currentSlug: currentOrgSlug)
         self.chatStore = cs
     }
 
@@ -117,6 +113,7 @@ public struct ChatRootView: View {
         guard let cs = chatStore else { return }
         await cs.loadChannels(slug: currentOrgSlug)
         await cs.loadOrgDirectory(slug: currentOrgSlug)
+        guard !Task.isCancelled, cs === chatStore else { return }
         if !currentOrgId.isEmpty {
             cs.subscribeToRealtime(orgId: currentOrgId)
         }

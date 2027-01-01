@@ -1,5 +1,6 @@
 import XCTest
 import CryptoKit
+import Security
 @testable import Harness
 
 private final class LoopbackAuthMockURLProtocol: URLProtocol, @unchecked Sendable {
@@ -29,7 +30,23 @@ private final class LoopbackAuthMockURLProtocol: URLProtocol, @unchecked Sendabl
         let path = url.path
         let method = request.httpMethod ?? "GET"
 
-        if path.contains("/api/auth/mobile/pair/options") {
+        if path == "/api/auth/mobile/cloudflare/options" {
+            guard let body = httpBody(),
+                  let options = try? JSONDecoder().decode(MobileCloudflareOptionsRequest.self, from: body),
+                  options.assertion == "test-assertion" else {
+                respondWith(statusCode: 401, json: "{}")
+                return
+            }
+            respondWith(statusCode: 200, json: #"{"challengeId":"cf","nonce":"nonce","rpOrigin":"https://cloud.test"}"#)
+        } else if path == "/api/auth/mobile/cloudflare/verify" {
+            guard let body = httpBody(),
+                  let verify = try? JSONDecoder().decode(MobileCloudflareVerifyRequest.self, from: body),
+                  DeviceKeySigner.verify(publicKeySpkiBase64Url: verify.publicKeySpki, signatureBase64Url: verify.signature, canonicalAscii: "harness-mobile-pair-v1|https://cloud.test|cf|nonce") else {
+                respondWith(statusCode: 400, json: "{}")
+                return
+            }
+            respondWith(statusCode: 200, json: #"{"token":"hmob_cloud","deviceId":"cloud","user":{"id":"usr_alice_001","email":"alice@example.com","name":"Alice Cooper","instanceAdmin":true,"createdAt":1700000000000}}"#)
+        } else if path.contains("/api/auth/mobile/pair/options") {
             respondWith(statusCode: 200, json: "{\"challengeId\":\"ch_pair_1\",\"nonce\":\"nonce_pair_1\",\"rpOrigin\":\"http://localhost:4100\"}")
         } else if path.contains("/api/auth/mobile/pair/verify") {
             if let bodyData = httpBody(),
@@ -58,6 +75,14 @@ private final class LoopbackAuthMockURLProtocol: URLProtocol, @unchecked Sendabl
             }
             respondWith(statusCode: 400, json: "{\"error\":\"invalid_signature\"}")
         } else if path.contains("/api/auth/me") {
+            guard url.host != "expired.test", let auth = request.value(forHTTPHeaderField: "Authorization"), auth.hasPrefix("Bearer hmob_") else {
+                respondWith(statusCode: 401, json: "{}")
+                return
+            }
+            if auth == "Bearer hmob_offline" {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
             respondWith(statusCode: 200, json: "{\"user\":{\"id\":\"usr_alice_001\",\"email\":\"alice@example.com\",\"name\":\"Alice Cooper\",\"instanceAdmin\":true,\"createdAt\":1700000000000},\"session\":{\"id\":\"ses_alice_001\",\"method\":\"mobile\",\"stepUpAt\":1700000000000,\"stepUpFresh\":true},\"orgs\":[{\"id\":\"org_alice_001\",\"slug\":\"alice\",\"name\":\"Alice\",\"personal\":true,\"createdAt\":1700000000000,\"role\":\"admin\"}],\"devices\":[{\"id\":\"dev_pair_001\",\"name\":\"Alice iPhone\",\"platform\":\"ios\",\"createdAt\":1700000000000,\"lastUsedAt\":1700000000000,\"current\":true}]}")
         } else if path.contains("/api/auth/mobile/step-up/options") {
             respondWith(statusCode: 200, json: "{\"challengeId\":\"ch_stepup_1\",\"nonce\":\"nonce_stepup_1\",\"expiresAt\":1700001000}")
@@ -74,6 +99,8 @@ private final class LoopbackAuthMockURLProtocol: URLProtocol, @unchecked Sendabl
                 }
             }
             respondWith(statusCode: 400, json: "{\"error\":\"invalid_signature\"}")
+        } else if path == "/api/halt" && method == "GET" {
+            respondWith(statusCode: 200, json: url.host == "halted.test" ? #"{"halted":true}"# : #"{"halted":false}"#)
         } else if path.contains("/api/halt") && method == "POST" {
             respondWith(statusCode: Self.stepUpDone ? 200 : 403, json: Self.stepUpDone ? "{\"halted\":true}" : "{\"error\":\"step_up_required\"}")
         } else {
@@ -109,6 +136,160 @@ final class LiveLoopbackAuthTests: XCTestCase {
     override func setUp() {
         super.setUp()
         LoopbackAuthMockURLProtocol.reset()
+    }
+
+    func testKeychainReadOnlyTreatsMissingItemAsAbsent() throws {
+        XCTAssertNil(try KeychainTokenStore.readData(status: errSecItemNotFound, value: nil))
+        XCTAssertThrowsError(try KeychainTokenStore.readData(status: errSecInteractionNotAllowed, value: nil)) {
+            XCTAssertEqual(($0 as NSError).code, Int(errSecInteractionNotAllowed))
+        }
+        XCTAssertThrowsError(try KeychainTokenStore.readData(status: errSecSuccess, value: nil)) {
+            XCTAssertEqual(($0 as NSError).code, Int(errSecDecode))
+        }
+    }
+
+    func testDeviceKeyPersistsAndUnreadableKeyIsNeverReplaced() throws {
+        let keychain = KeychainTokenStore(service: UUID().uuidString)
+        defer { keychain.clearAll() }
+        let first = try DeviceKeySigner.makeDefault(keychain: keychain, forceSoftware: true)
+        let second = try DeviceKeySigner.makeDefault(keychain: keychain, forceSoftware: true)
+        XCTAssertEqual(first.publicKeySpkiBase64Url, second.publicKeySpkiBase64Url)
+        let invalid = Data([1, 2, 3])
+        try keychain.saveKeyData(invalid, tag: "invalid")
+        XCTAssertThrowsError(try DeviceKeySigner.makeDefault(keychain: keychain, tag: "invalid", forceSoftware: true))
+        XCTAssertEqual(try keychain.getKeyData(tag: "invalid"), invalid)
+    }
+
+    @MainActor
+    func testPairEnrollCloudflareAndRestoreSelectedSession() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LoopbackAuthMockURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let suiteName = UUID().uuidString
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let registry = InstanceRegistry(userDefaults: suite)
+        let keychain = KeychainTokenStore(service: suiteName)
+        defer {
+            keychain.clearAll()
+            suite.removePersistentDomain(forName: suiteName)
+        }
+        let signer = DeviceKeySigner(softwareKey: P256.Signing.PrivateKey())
+        let store = AppSessionStore(registry: registry, keychain: keychain, signer: signer, session: session)
+        store.showPairing()
+        do {
+            try await store.pair(origin: "https://expired.test", code: "expired")
+            XCTFail("An expired session must not finish pairing")
+        } catch HarnessAPIError.unauthorized {
+            XCTAssertTrue(store.isPairingSheetPresented)
+            XCTAssertTrue(store.instances.isEmpty)
+        }
+        let rejectedCodes = try await store.enroll(origin: "https://expired.test", code: "aaaa-bbbb-cccc-dddd", email: "alice@example.com", name: "Alice")
+        XCTAssertEqual(rejectedCodes.recoveryCodes, ["rec_1", "rec_2"])
+        XCTAssertTrue(rejectedCodes.sessionError?.contains("could not save the session") == true)
+        XCTAssertTrue(store.isPairingSheetPresented)
+        XCTAssertTrue(store.instances.isEmpty)
+        try await store.pair(origin: "http://localhost:4100", code: "opaque_pair_code")
+        XCTAssertEqual(store.activeInstance?.sessionId, "ses_alice_001")
+        XCTAssertEqual(store.activeInstance?.selectedOrgSlug, "alice")
+        let codes = try await store.enroll(origin: "https://new.test", code: "aaaa-bbbb-cccc-dddd", email: "alice@example.com", name: "Alice")
+        XCTAssertEqual(codes.recoveryCodes, ["rec_1", "rec_2"])
+        XCTAssertNil(codes.sessionError)
+        let enrolled = try XCTUnwrap(store.activeInstanceId)
+        try await store.signInWithCloudflare(origin: "https://cloud.test", assertion: "test-assertion")
+        XCTAssertEqual(store.currentAPIClient()?.tokenProvider(), "hmob_cloud")
+        store.switchInstance(to: enrolled)
+        let restored = AppSessionStore(registry: registry, keychain: keychain, signer: signer, session: session)
+        XCTAssertEqual(restored.activeInstanceId, enrolled)
+        XCTAssertEqual(restored.currentAPIClient()?.tokenProvider(), "hmob_enroll_token_123")
+        try keychain.saveToken("hmob_offline", for: enrolled)
+        await restored.refreshActiveSession()
+        XCTAssertEqual(restored.activeInstanceId, enrolled)
+        XCTAssertEqual(keychain.getToken(for: enrolled), "hmob_offline")
+        try keychain.saveToken("expired", for: enrolled)
+        await restored.refreshActiveSession()
+        XCTAssertNil(keychain.getToken(for: enrolled))
+        XCTAssertFalse(restored.instances.contains { $0.id == enrolled })
+        XCTAssertEqual(restored.instances.count, 2)
+    }
+
+    @MainActor
+    func testRejectedPairingRestoresSelectedInstanceAndItsHaltState() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LoopbackAuthMockURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let suiteName = UUID().uuidString
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let registry = InstanceRegistry(userDefaults: suite)
+        let keychain = KeychainTokenStore(service: suiteName)
+        defer {
+            keychain.clearAll()
+            suite.removePersistentDomain(forName: suiteName)
+        }
+        let signer = DeviceKeySigner(softwareKey: P256.Signing.PrivateKey())
+        let store = AppSessionStore(registry: registry, keychain: keychain, signer: signer, session: session)
+        try await store.pair(origin: "https://running.test", code: "first")
+        let running = try XCTUnwrap(store.activeInstanceId)
+        XCTAssertFalse(store.isHalted)
+        try await store.pair(origin: "https://halted.test", code: "second")
+        let halted = try XCTUnwrap(store.activeInstanceId)
+        XCTAssertTrue(store.isHalted)
+        store.switchInstance(to: running)
+        XCTAssertFalse(store.isHalted)
+        store.switchInstance(to: halted)
+        XCTAssertTrue(store.isHalted)
+        do {
+            try await store.pair(origin: "https://expired.test", code: "expired")
+            XCTFail("An expired session must not finish pairing")
+        } catch HarnessAPIError.unauthorized {
+            XCTAssertEqual(store.activeInstanceId, halted)
+            XCTAssertEqual(registry.activeInstanceId, halted)
+            XCTAssertTrue(store.isHalted)
+            XCTAssertEqual(registry.loadInstances().map(\.id), [running, halted])
+        }
+        let restored = AppSessionStore(registry: registry, keychain: keychain, signer: signer, session: session)
+        await restored.refreshActiveSession()
+        XCTAssertTrue(restored.isHalted)
+    }
+
+    @MainActor
+    func testRetryReplacesOnlyOlderSessionAndUpdatesExistingClients() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LoopbackAuthMockURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let suiteName = UUID().uuidString
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let registry = InstanceRegistry(userDefaults: suite)
+        let keychain = KeychainTokenStore(service: suiteName)
+        defer {
+            keychain.clearAll()
+            suite.removePersistentDomain(forName: suiteName)
+        }
+        let signer = DeviceKeySigner(softwareKey: P256.Signing.PrivateKey())
+        let store = AppSessionStore(registry: registry, keychain: keychain, signer: signer, session: session)
+        try await store.pair(origin: "http://localhost:4100", code: "first")
+        let older = try XCTUnwrap(store.activeInstance)
+        let oldClient = store.apiClient(for: older)
+        let pending = InstanceRecord(id: "retry", origin: "http://LOCALHOST:4100/", deviceId: "new", user: older.user, orgs: [], selectedOrgSlug: "")
+        registry.addOrUpdateInstance(pending)
+        registry.activeInstanceId = pending.id
+        try keychain.saveToken("hmob_offline", for: pending.id)
+        let restored = AppSessionStore(registry: registry, keychain: keychain, signer: signer, session: session)
+        let client = try XCTUnwrap(restored.currentAPIClient())
+        await restored.refreshActiveSession()
+        XCTAssertEqual(registry.loadInstances().count, 2)
+        XCTAssertNotNil(keychain.getToken(for: older.id))
+        XCTAssertNil(client.sessionIdProvider())
+        restored.switchInstance(to: older.id)
+        await restored.refreshActiveSession()
+        XCTAssertEqual(registry.loadInstances().count, 2)
+        XCTAssertNotNil(keychain.getToken(for: pending.id))
+        restored.switchInstance(to: pending.id)
+        try keychain.saveToken("hmob_online", for: pending.id)
+        await restored.refreshActiveSession()
+        XCTAssertEqual(registry.loadInstances().map(\.id), [pending.id])
+        XCTAssertNil(keychain.getToken(for: older.id))
+        XCTAssertNil(oldClient.sessionIdProvider())
+        XCTAssertEqual(client.sessionIdProvider(), "ses_alice_001")
     }
 
     func testPairingAndHaltStepUpFlow() async throws {

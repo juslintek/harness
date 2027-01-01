@@ -58,7 +58,7 @@ public struct ChatChannelDetailView: View {
                     }
                     .padding(16)
                 }
-                .onChange(of: store.messages.count) { _, _ in
+                .onChange(of: store.messages.last?.id, initial: true) { _, _ in
                     if let last = store.messages.last {
                         withAnimation {
                             proxy.scrollTo(last.id, anchor: .bottom)
@@ -73,9 +73,7 @@ public struct ChatChannelDetailView: View {
                 text: $messageText,
                 members: store.channelMembers
             ) { text in
-                Task {
-                    _ = try? await store.sendMessage(body: text)
-                }
+                _ = try await store.sendMessage(body: text)
             }
         }
         .background(StudioNorthTheme.surface)

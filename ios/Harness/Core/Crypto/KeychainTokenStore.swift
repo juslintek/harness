@@ -12,11 +12,22 @@ public final class KeychainTokenStore: Sendable {
 
     public func saveToken(_ token: String, for instanceId: String) throws {
         guard let data = token.data(using: .utf8) else { return }
-        try saveItem(data: data, account: "token_\(instanceId)")
+        let account = "token_\(instanceId)"
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            try saveItem(data: data, account: account)
+        } else if status != errSecSuccess {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
     }
 
     public func getToken(for instanceId: String) -> String? {
-        guard let data = readItem(account: "token_\(instanceId)") else { return nil }
+        guard let data = try? readItem(account: "token_\(instanceId)") else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
@@ -28,8 +39,8 @@ public final class KeychainTokenStore: Sendable {
         try saveItem(data: data, account: "key_\(tag)")
     }
 
-    public func getKeyData(tag: String) -> Data? {
-        readItem(account: "key_\(tag)")
+    public func getKeyData(tag: String) throws -> Data? {
+        try readItem(account: "key_\(tag)")
     }
 
     public func deleteKeyData(tag: String) {
@@ -45,7 +56,6 @@ public final class KeychainTokenStore: Sendable {
     }
 
     private func saveItem(data: Data, account: String) throws {
-        deleteItem(account: account)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -59,7 +69,7 @@ public final class KeychainTokenStore: Sendable {
         }
     }
 
-    private func readItem(account: String) -> Data? {
+    private func readItem(account: String) throws -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -69,8 +79,16 @@ public final class KeychainTokenStore: Sendable {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
-            return nil
+        return try Self.readData(status: status, value: result)
+    }
+
+    static func readData(status: OSStatus, value: AnyObject?) throws -> Data? {
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+        guard let data = value as? Data else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecDecode))
         }
         return data
     }

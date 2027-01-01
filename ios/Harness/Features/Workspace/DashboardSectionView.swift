@@ -1,7 +1,7 @@
 import SwiftUI
 
 public struct DashboardSectionView: View {
-    @Bindable var store: DashboardStore
+    @State private var store: DashboardStore
 
     public init(store: DashboardStore) {
         self.store = store

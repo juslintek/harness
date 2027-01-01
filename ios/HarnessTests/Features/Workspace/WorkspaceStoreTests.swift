@@ -118,6 +118,22 @@ struct WorkspaceStoreTests {
         #expect(DashboardRange.thirtyDays.sinceEpochMs(from: reference) == refMs - (30 * dayMs))
     }
 
+    @Test("Memory permissions follow session refresh without losing drafts")
+    @MainActor
+    func testMemoryPermissionsFollowRefreshWithoutLosingDraft() {
+        let session = AppSessionStore(
+            registry: InstanceRegistry(userDefaults: UserDefaults(suiteName: UUID().uuidString)!),
+            signer: DeviceKeySigner(softwareKey: .init())
+        )
+        let memory = MemoryStore(orgSlug: "acme", canManageLessons: { session.isInstanceAdmin })
+        memory.localDraft = "draft"
+        #expect(!memory.canManageLessons())
+        let owner = User(id: "alice", email: "alice@example.com", name: "Alice", instanceAdmin: true)
+        session.instances = [InstanceRecord(id: "one", origin: "https://one.test", deviceId: "phone", user: owner, orgs: [], selectedOrgSlug: "acme")]
+        #expect(memory.canManageLessons())
+        #expect(memory.localDraft == "draft")
+    }
+
     @Test("DashboardStore loads fixture data and verifies members, tasks, quota")
     @MainActor
     func testDashboardLoading() async throws {
@@ -404,7 +420,7 @@ struct WorkspaceStoreTests {
             return (response, Data())
         }
 
-        let store = MemoryStore(apiClient: client, orgSlug: "acme", isOrgAdmin: true)
+        let store = MemoryStore(apiClient: client, orgSlug: "acme", canManageLessons: { true })
 
         try await store.revertWrite(id: "wrt_401")
         let revertedId: String = recorder.get("revertedId") ?? ""

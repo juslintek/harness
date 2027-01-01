@@ -59,37 +59,31 @@ public struct WorkspaceRootView: View {
 
                 HairlineDivider()
 
-                // Content View
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        switch selectedSection {
-                        case .dashboard:
-                            let dashboardStore = DashboardStore(
+                Group {
+                    switch selectedSection {
+                    case .dashboard:
+                        ScrollView {
+                            DashboardSectionView(store: DashboardStore(
                                 apiClient: store.currentAPIClient(),
                                 orgSlug: activeOrgSlug,
                                 orgId: activeOrgId
-                            )
-                            DashboardSectionView(store: dashboardStore)
-
-                        case .memory:
-                            let memoryStore = MemoryStore(
-                                apiClient: store.currentAPIClient(),
-                                orgSlug: activeOrgSlug,
-                                orgId: activeOrgId,
-                                isOrgAdmin: isOrgAdmin,
-                                isInstanceAdmin: store.isInstanceAdmin
-                            )
-                            MemoryVaultView(store: memoryStore)
-
-                        case .account:
-                            let accountStore = AccountStore(
-                                apiClient: store.currentAPIClient(),
-                                orgSlug: activeOrgSlug,
-                                sessionStore: store
-                            )
-                            AccountSettingsView(store: accountStore)
-
-                        case .admin:
+                            ))
+                        }
+                    case .memory:
+                        MemoryVaultView(store: MemoryStore(
+                            apiClient: store.currentAPIClient(),
+                            orgSlug: activeOrgSlug,
+                            orgId: activeOrgId,
+                            canManageLessons: { isOrgAdmin || store.isInstanceAdmin }
+                        ))
+                    case .account:
+                        AccountSettingsView(store: AccountStore(
+                            apiClient: store.currentAPIClient(),
+                            orgSlug: activeOrgSlug,
+                            sessionStore: store
+                        ))
+                    case .admin:
+                        ScrollView {
                             AdminWebLinksSection(
                                 origin: activeInstance?.origin ?? "https://harness.local",
                                 orgSlug: activeOrgSlug,
@@ -97,8 +91,8 @@ public struct WorkspaceRootView: View {
                             )
                         }
                     }
-                    .padding(.vertical, 12)
                 }
+                .padding(.vertical, 12)
                 .background(StudioNorthTheme.surface)
             }
             .navigationTitle("Workspace")

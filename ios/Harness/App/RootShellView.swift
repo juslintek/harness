@@ -2,14 +2,49 @@ import SwiftUI
 
 public struct RootShellView: View {
     @Bindable var store: AppSessionStore
+    @AppStorage("appearance") private var appearance: Appearance = .system
+
+    private enum Appearance: String, CaseIterable {
+        case system, light, dark
+
+        var scheme: ColorScheme? {
+            switch self {
+            case .system: nil
+            case .light: .light
+            case .dark: .dark
+            }
+        }
+    }
 
     public init(store: AppSessionStore) {
         self.store = store
     }
 
+    private enum SetupSheet: String, Identifiable {
+        case pair, onboarding
+        var id: String { rawValue }
+    }
+
+    private var setupSheet: Binding<SetupSheet?> {
+        Binding {
+            if store.isPairingSheetPresented { return .pair }
+            return store.isOnboardingSheetPresented ? .onboarding : nil
+        } set: { sheet in
+            store.isPairingSheetPresented = sheet == .pair
+            store.isOnboardingSheetPresented = sheet == .onboarding
+        }
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
+            if let error = store.errorMessage, store.activeInstance != nil {
+                HStack {
+                    Text(error).font(.footnote)
+                    Button("Retry") { Task { await store.refreshActiveSession() } }
+                }
+                .padding(.horizontal)
+            }
 
             TabView(selection: $store.selectedTab) {
                 ApprovalsRootView(store: store)
@@ -47,13 +82,18 @@ public struct RootShellView: View {
                     }
                     .tag(AppTab.workspace)
             }
+            .id([store.activeInstanceId, store.activeInstance?.selectedOrgSlug])
             .tint(StudioNorthTheme.ink)
         }
-        .sheet(isPresented: $store.isPairingSheetPresented) {
-            PairEnrollView(store: store)
+        .preferredColorScheme(appearance.scheme)
+        .task(id: store.activeInstanceId) {
+            await store.refreshActiveSession()
         }
-        .sheet(isPresented: $store.isOnboardingSheetPresented) {
-            OnboardingWizardView(store: store)
+        .sheet(item: setupSheet) { sheet in
+            switch sheet {
+            case .pair: PairEnrollView(store: store)
+            case .onboarding: OnboardingWizardView(store: store)
+            }
         }
         .sheet(isPresented: $store.isHaltSheetPresented) {
             HaltConfirmSheet(store: store)
@@ -77,7 +117,7 @@ public struct RootShellView: View {
                 }
                 Divider()
                 Button {
-                    store.isPairingSheetPresented = true
+                    store.showPairing()
                 } label: {
                     Label("Pair New Instance...", systemImage: "plus")
                 }
@@ -86,6 +126,12 @@ public struct RootShellView: View {
                 } label: {
                     Label("Setup Wizard...", systemImage: "wand.and.stars")
                 }
+                Picker("Appearance", selection: $appearance) {
+                    ForEach(Appearance.allCases, id: \.self) { mode in
+                        Text(mode.rawValue.capitalized).tag(mode)
+                    }
+                }
+                .pickerStyle(.inline)
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "server.rack")

@@ -59,6 +59,36 @@ private final class PushMockURLProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class PushAndDeepLinkTests: XCTestCase {
+    @MainActor
+    func testForgettingLastAccountClearsItsTokenAndReturnsToSetup() throws {
+        let suiteName = UUID().uuidString
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { suite.removePersistentDomain(forName: suiteName) }
+        let registry = InstanceRegistry(userDefaults: suite)
+        let keychain = KeychainTokenStore(service: suiteName)
+        defer { keychain.clearAll() }
+        let user = User(id: "alice", email: "alice@example.com", name: "Alice")
+        let instance = InstanceRecord(id: "first", origin: "https://one.test", deviceId: "phone", user: user, orgs: [], selectedOrgSlug: "personal")
+        registry.saveInstances([instance])
+        try keychain.saveToken("fixture", for: instance.id)
+        let session = AppSessionStore(registry: registry, keychain: keychain)
+        AccountStore(orgSlug: "personal", sessionStore: session).removeInstance(id: instance.id)
+        XCTAssertNil(keychain.getToken(for: instance.id))
+        XCTAssertNil(session.activeInstance)
+        XCTAssertTrue(session.isOnboardingSheetPresented)
+    }
+
+    @MainActor
+    func testColdLaunchDeliversNotificationOnce() {
+        let manager = PushRegistrationManager()
+        let payload = PushNotificationPayload(deepLink: URL(string: "harness://runs/run_1"), instanceOrigin: nil, kind: "run")
+        manager.route(payload, action: nil)
+        var received: [PushNotificationPayload] = []
+        manager.onNotificationRoute = { notification, _ in received.append(notification) }
+        manager.onNotificationRoute = { notification, _ in received.append(notification) }
+        XCTAssertEqual(received, [payload])
+    }
+
     override func setUp() {
         super.setUp()
         PushMockURLProtocol.reset()
@@ -163,6 +193,47 @@ final class PushAndDeepLinkTests: XCTestCase {
         let runUrl = try XCTUnwrap(URL(string: "harness://runs/run_88"))
         XCTAssertTrue(store.handleDeepLink(url: runUrl))
         XCTAssertEqual(store.selectedTab, .runs)
+    }
+
+    @MainActor
+    func testOriginConflictsNeverSwitchAccountOrQueueApprovals() throws {
+        let suiteName = UUID().uuidString
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { suite.removePersistentDomain(forName: suiteName) }
+        let registry = InstanceRegistry(userDefaults: suite)
+        let user = User(id: "alice", email: "alice@example.com", name: "Alice")
+        let orgs = ["first", "second"].map { OrgMembership(id: $0, slug: $0, name: $0) }
+        registry.saveInstances(["a", "b"].map {
+            InstanceRecord(id: $0, origin: "https://\($0).test", deviceId: $0, user: user, orgs: orgs, selectedOrgSlug: "first")
+        })
+        let store = AppSessionStore(registry: registry)
+        let approval = try XCTUnwrap(URL(string: "harness://approvals/42?origin=https://b.test"))
+        for origin in ["https://unknown.test", "https://a.test"] {
+            let payload = PushNotificationPayload(deepLink: approval, instanceOrigin: origin, kind: "guard_approval")
+            XCTAssertFalse(store.handlePushPayload(payload, guardAction: .approve))
+            XCTAssertEqual(store.activeInstanceId, "a")
+            XCTAssertNil(store.pendingGuardDecision)
+            XCTAssertNil(store.pendingDeepLink)
+        }
+        XCTAssertFalse(store.handleDeepLink(url: try XCTUnwrap(URL(string: "harness://runs/1?origin=https://unknown.test"))))
+        XCTAssertFalse(store.handlePushPayload(PushNotificationPayload(deepLink: nil, instanceOrigin: "https://unknown.test", kind: "guard_approval")))
+        XCTAssertFalse(store.handleDeepLink(url: try XCTUnwrap(URL(string: "harness://runs/1?origin=https://a.test&instanceOrigin=https://b.test"))))
+        let trusted = PushNotificationPayload(deepLink: approval, instanceOrigin: "https://B.test/", kind: "guard_approval")
+        XCTAssertTrue(store.handlePushPayload(trusted, guardAction: .approve))
+        XCTAssertEqual(store.pendingGuardDecision?.approvalId, "42")
+        XCTAssertEqual(store.activeInstanceId, "b")
+        store.selectOrg(slug: "second")
+        XCTAssertNil(store.pendingGuardDecision)
+        XCTAssertNil(store.pendingDeepLink)
+        XCTAssertTrue(store.handlePushPayload(trusted, guardAction: .deny))
+        store.switchInstance(to: "a")
+        XCTAssertNil(store.pendingGuardDecision)
+        XCTAssertNil(store.pendingDeepLink)
+        store.isOnboardingSheetPresented = true
+        XCTAssertTrue(store.handleDeepLink(url: try XCTUnwrap(URL(string: "harness://pair?origin=https://new.test&code=abc"))))
+        XCTAssertTrue(store.isPairingSheetPresented)
+        XCTAssertFalse(store.isOnboardingSheetPresented)
+        XCTAssertEqual(store.activeInstanceId, "a")
     }
 
     func testPushRegistrationManagerCategoryAndMobilePushSubscribe() async throws {

@@ -27,8 +27,7 @@ public final class MemoryStore {
     public let apiClient: HarnessAPIClient?
     public let orgSlug: String
     public let orgId: String?
-    public let isOrgAdmin: Bool
-    public let isInstanceAdmin: Bool
+    public let canManageLessons: @MainActor () -> Bool
 
     public var wsClient: HarnessWSClient?
     private var wsTask: Task<Void, Never>?
@@ -37,14 +36,12 @@ public final class MemoryStore {
         apiClient: HarnessAPIClient? = nil,
         orgSlug: String,
         orgId: String? = nil,
-        isOrgAdmin: Bool = false,
-        isInstanceAdmin: Bool = false
+        canManageLessons: @escaping @MainActor () -> Bool = { false }
     ) {
         self.apiClient = apiClient
         self.orgSlug = orgSlug
         self.orgId = orgId
-        self.isOrgAdmin = isOrgAdmin
-        self.isInstanceAdmin = isInstanceAdmin
+        self.canManageLessons = canManageLessons
     }
 
     public func loadFacets() async {
@@ -253,7 +250,7 @@ public final class MemoryStore {
     }
 
     public func decideLesson(id: String, decision: String, reason: String, body: String? = nil) async throws {
-        guard let apiClient, isOrgAdmin || isInstanceAdmin else { return }
+        guard let apiClient, canManageLessons() else { return }
         let decReq = MemoryLessonDecisionRequest(decision: decision, reason: reason, body: body)
         let bodyData = try JSONEncoder().encode(decReq)
         let req = try apiClient.buildRequest(path: "/api/orgs/\(orgSlug)/memory/lessons/\(id)", method: "POST", body: bodyData)

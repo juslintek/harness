@@ -6,7 +6,8 @@ import { freePort, ROOT, tempDir } from "./gate-6-kit";
 import { androidEnv, runCmd, runCmdAsync } from "./gate-mobile-kit";
 import { type SeededState, seedMobileGate } from "./gate-mobile-seed";
 
-const IOS_UDID = "BFC10D6C-44F3-41E2-823B-95BCB6BCA77D";
+const IOS_UDID = process.env.HARNESS_IOS_UDID ?? "BFC10D6C-44F3-41E2-823B-95BCB6BCA77D";
+const iosOnly = process.argv.includes("--ios-only");
 const ANDROID_AVD = "medium_phone";
 const SCREENSHOT_DIR = join(ROOT, "screenshots", "mobile");
 
@@ -96,59 +97,59 @@ async function runBackendConformance(
   report.check(3, pushRes.status === 201, "backend mobile push subscribe");
 }
 
-function ensureIosBooted(): void {
-  const boot = runCmd(["xcrun", "simctl", "boot", IOS_UDID], { allowFail: true });
-  if (!boot.ok && !boot.stderr.includes("Unable to boot device in current state: Booted")) {
-    throw new Error(`simctl boot failed: ${boot.stderr}`);
-  }
+const iosDir = join(ROOT, "ios");
+const iosArgs = [
+  "-project",
+  "Harness.xcodeproj",
+  "-scheme",
+  "Harness",
+  "-parallel-testing-enabled",
+  "NO",
+  "-destination",
+  `platform=iOS Simulator,id=${IOS_UDID}`,
+];
+
+function prepareIosGate(): void {
   runCmd(["xcrun", "simctl", "bootstatus", IOS_UDID, "-b"]);
+  runCmd(["xcodegen", "generate"], { cwd: iosDir });
+  runCmd(["xcodebuild", "build-for-testing", ...iosArgs], { cwd: iosDir });
 }
 
-async function runIosGate(inst: Instance, seed: SeededState, report: Report): Promise<void> {
-  const iosDir = join(ROOT, "ios");
-  ensureIosBooted();
-  runCmd(["xcodegen", "generate"], { cwd: iosDir });
-
-  const testRes = await runCmdAsync(
-    [
-      "xcodebuild",
-      "test",
-      "-project",
-      "Harness.xcodeproj",
-      "-scheme",
-      "Harness",
-      "-destination",
-      `platform=iOS Simulator,id=${IOS_UDID}`,
-    ],
-    {
-      cwd: iosDir,
-      env: {
-        TEST_RUNNER_HARNESS_TEST_ORIGIN: inst.origin,
-        TEST_RUNNER_HARNESS_TEST_ENROLL_CODE: seed.iosEnrollCode,
-        TEST_RUNNER_HARNESS_TEST_PAIR_CODE: seed.iosPairCode,
-      },
-      allowFail: true,
+async function runIosGate(
+  inst: Instance,
+  seed: SeededState,
+  report: Report,
+  home: string,
+): Promise<void> {
+  const testRes = await runCmdAsync(["xcodebuild", "test-without-building", ...iosArgs], {
+    cwd: iosDir,
+    env: {
+      TEST_RUNNER_HARNESS_SCREENSHOT_DIR: home,
+      TEST_RUNNER_HARNESS_TEST_CHANNEL_ID: seed.channelId,
+      TEST_RUNNER_HARNESS_TEST_ORIGIN: inst.origin,
+      TEST_RUNNER_HARNESS_TEST_ENROLL_CODE: seed.iosEnrollCode,
+      TEST_RUNNER_HARNESS_TEST_PAIR_CODE: seed.iosPairCode,
     },
-  );
+    allowFail: true,
+  });
   if (!testRes.ok) {
-    console.error(testRes.stderr.slice(-1500) || testRes.stdout.slice(-1500));
+    console.error(testRes.stdout.slice(-5000), testRes.stderr.slice(-1500));
   }
-  report.check(4, testRes.ok, "ios xcodegen + xcodebuild test");
+  const approved = inst.db
+    .query("SELECT 1 FROM approvals WHERE id = ? AND status = 'approved'")
+    .get(seed.approvalId);
+  const sent = inst.db
+    .query("SELECT 1 FROM messages WHERE channel_id = ? AND body = ?")
+    .get(seed.channelId, "Hello from XCUITest");
+  report.check(4, testRes.ok && !!approved && !!sent, "iOS tests, live approval and chat delivery");
 
-  ensureIosBooted();
-  runCmd(["xcrun", "simctl", "launch", IOS_UDID, "dev.harness.mobile"], { allowFail: true });
-  Bun.sleepSync(1000);
-  for (const mode of ["light", "dark"] as const) {
-    runCmd(["xcrun", "simctl", "ui", IOS_UDID, "appearance", mode]);
-    Bun.sleepSync(800);
-    runCmd([
-      "xcrun",
-      "simctl",
-      "io",
-      IOS_UDID,
-      "screenshot",
-      join(SCREENSHOT_DIR, `ios-${mode}.png`),
-    ]);
+  if (!testRes.ok) throw new Error("iOS tests failed");
+  for (const [mode, screen] of [
+    ["light", "approvals"],
+    ["dark", "workspace"],
+  ]) {
+    const source = join(home, `e2e-${mode}-${screen}.png`);
+    await Bun.write(join(SCREENSHOT_DIR, `ios-${mode}.png`), Bun.file(source));
   }
   report.check(5, true, "ios light/dark screenshots");
 }
@@ -232,6 +233,7 @@ async function runAndroidGate(inst: Instance, seed: SeededState, report: Report)
 
 async function main(): Promise<void> {
   mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  prepareIosGate();
   const port = freePort();
   const origin = `http://127.0.0.1:${port}`;
   const home = tempDir("mobile");
@@ -243,12 +245,14 @@ async function main(): Promise<void> {
   try {
     const seed = await seedMobileGate(inst);
     await runBackendConformance(inst, seed, report);
-    await runIosGate(inst, seed, report);
-    inst.db.run(
-      "UPDATE approvals SET status = 'pending', decided_by = NULL, decided_at = NULL WHERE id = ?",
-      [seed.approvalId],
-    );
-    await runAndroidGate(inst, seed, report);
+    await runIosGate(inst, seed, report, home);
+    if (!iosOnly) {
+      inst.db.run(
+        "UPDATE approvals SET status = 'pending', decided_by = NULL, decided_at = NULL WHERE id = ?",
+        [seed.approvalId],
+      );
+      await runAndroidGate(inst, seed, report);
+    }
   } catch (err) {
     console.error(`gate-mobile stopped early: ${(err as Error).stack ?? err}`);
   } finally {
@@ -257,9 +261,10 @@ async function main(): Promise<void> {
 
   const passed = report.passed();
   const failures = report.failures();
-  console.log(`gate-mobile: ${passed}/8 assertions passed`);
+  const expected = iosOnly ? 5 : 8;
+  console.log(`gate-mobile: ${passed}/${expected} assertions passed`);
   for (const f of failures) console.log(` - FAIL ${f}`);
-  process.exit(passed === 8 && failures.length === 0 ? 0 : 1);
+  process.exit(passed === expected && failures.length === 0 ? 0 : 1);
 }
 
 await main();

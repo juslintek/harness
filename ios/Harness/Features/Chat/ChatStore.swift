@@ -69,7 +69,9 @@ public final class ChatStore {
         do {
             let req = try apiClient.buildRequest(path: "/api/orgs/\(slug)")
             let res: OrgDirectoryResponse = try await apiClient.send(req)
-            self.orgMembers = (res.members ?? []).map {
+            guard currentSlug == slug, !Task.isCancelled else { return }
+            currentMemberId = res.me?.id
+            self.orgMembers = (res.members ?? []).filter { $0.id != currentMemberId }.map {
                 ChatMember(id: $0.id, kind: $0.kind, handle: $0.handle, displayName: $0.displayName)
             }
         } catch {
@@ -95,6 +97,10 @@ public final class ChatStore {
         isLoading = false
         isLoadingOlder = false
         closeThread()
+    }
+
+    public func leaveChannel() {
+        resetChannel(to: nil)
     }
 
     public func loadInitialMessages(channelId: String) async {
@@ -193,6 +199,8 @@ public final class ChatStore {
             throw HarnessAPIError.invalidURL("No active channel")
         }
         let selection = channelSelection
+        let previousCount = threadRootId.flatMap { root in messages.first { $0.id == root }?.replyCount }
+        let previousReplies = threadRootId == activeThread?.id ? threadMessages : []
         let payload = PostMessageRequest(body: body, threadRootId: threadRootId)
         let bodyData = try JSONEncoder().encode(payload)
         let req = try apiClient.buildRequest(path: "/api/channels/\(active.id)/messages", method: "POST", body: bodyData)
@@ -200,16 +208,20 @@ public final class ChatStore {
         guard channelSelection == selection, !deletedMessages.contains(created.id) else { return created }
         if threadRootId == nil {
             messages = messages.mergedWith([created])
-        } else {
-            if activeThread?.id == threadRootId {
+        } else if !previousReplies.contains(where: { $0.id == created.id }) {
+            let isOpen = activeThread?.id == threadRootId
+            let echoed = isOpen && threadMessages.contains(where: { $0.id == created.id })
+            if isOpen && !echoed {
                 threadMessages = threadMessages.mergedWith([created])
             }
             if let rootIdx = messages.firstIndex(where: { $0.id == threadRootId }) {
                 let r = messages[rootIdx]
+                let count = echoed ? max(r.replyCount, (previousCount ?? 0) + 1, threadMessages.count) : r.replyCount + 1
                 messages[rootIdx] = ChatMessage(id: r.id, channelId: r.channelId, threadRootId: r.threadRootId,
                     authorId: r.authorId, author: r.author, body: r.body, createdAt: r.createdAt,
-                    editedAt: r.editedAt, replyCount: r.replyCount + 1, mentions: r.mentions,
+                    editedAt: r.editedAt, replyCount: count, mentions: r.mentions,
                     taskIds: r.taskIds, tasks: r.tasks)
+                if activeThread?.id == r.id { activeThread = messages[rootIdx] }
             }
         }
         return created
