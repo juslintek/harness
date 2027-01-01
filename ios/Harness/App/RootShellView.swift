@@ -2,6 +2,19 @@ import SwiftUI
 
 public struct RootShellView: View {
     @Bindable var store: AppSessionStore
+    @AppStorage("appearance") private var appearance: Appearance = .system
+
+    private enum Appearance: String, CaseIterable {
+        case system, light, dark
+
+        var scheme: ColorScheme? {
+            switch self {
+            case .system: nil
+            case .light: .light
+            case .dark: .dark
+            }
+        }
+    }
 
     public init(store: AppSessionStore) {
         self.store = store
@@ -72,6 +85,7 @@ public struct RootShellView: View {
             .id([store.activeInstanceId, store.activeInstance?.selectedOrgSlug])
             .tint(StudioNorthTheme.ink)
         }
+        .preferredColorScheme(appearance.scheme)
         .task(id: store.activeInstanceId) {
             await store.refreshActiveSession()
         }
@@ -112,6 +126,12 @@ public struct RootShellView: View {
                 } label: {
                     Label("Setup Wizard...", systemImage: "wand.and.stars")
                 }
+                Picker("Appearance", selection: $appearance) {
+                    ForEach(Appearance.allCases, id: \.self) { mode in
+                        Text(mode.rawValue.capitalized).tag(mode)
+                    }
+                }
+                .pickerStyle(.inline)
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "server.rack")

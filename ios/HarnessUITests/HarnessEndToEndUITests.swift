@@ -31,7 +31,6 @@ final class HarnessEndToEndUITests: XCTestCase {
         }
 
         XCUIDevice.shared.appearance = .light
-        defer { XCUIDevice.shared.appearance = .light }
 
         let app = XCUIApplication()
         app.launchEnvironment["HARNESS_TEST_SIGNER"] = "1"
@@ -84,7 +83,7 @@ final class HarnessEndToEndUITests: XCTestCase {
         let approvedBanner = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] 'approved'")).firstMatch
         XCTAssertTrue(approvedBanner.waitForExistence(timeout: 5.0) || !approveButton.exists)
 
-        captureScreenshot(name: "e2e-light-approvals", env: env)
+        try captureScreenshot(name: "e2e-light-approvals", env: env)
 
         // 3. Board tab: columns + task detail
         tapTab(named: "Board", identifier: "tab.board", in: app)
@@ -138,12 +137,15 @@ final class HarnessEndToEndUITests: XCTestCase {
         let sentMessage = app.staticTexts["Hello from XCUITest"].firstMatch
         XCTAssertTrue(sentMessage.waitForExistence(timeout: 5.0))
 
+        instancePicker.tap()
+        let dark = app.buttons["Dark"].firstMatch
+        XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        dark.tap()
+        XCTAssertTrue(dark.waitForNonExistence(timeout: 5))
         app.terminate()
         app.launchEnvironment.removeValue(forKey: "HARNESS_RESET_STATE")
         app.launchEnvironment.removeValue(forKey: "HARNESS_TEST_PAIR_CODE")
         app.launchEnvironment.removeValue(forKey: "HARNESS_TEST_ORIGIN")
-        XCUIDevice.shared.appearance = .dark
-        app.launchArguments += ["-AppleInterfaceStyle", "Dark"]
         app.launch()
         XCTAssertTrue(app.buttons["button.halt"].waitForExistence(timeout: 8), "Expected restored admin session")
 
@@ -157,7 +159,10 @@ final class HarnessEndToEndUITests: XCTestCase {
         let memoryNote = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", expectedNote)).firstMatch
         XCTAssertTrue(memoryNote.waitForExistence(timeout: 6.0), "Expected seeded memory note")
 
-        captureScreenshot(name: "e2e-dark-workspace", env: env)
+        try captureScreenshot(name: "e2e-dark-workspace", env: env)
+        instancePicker.tap()
+        XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        app.buttons["System"].firstMatch.tap()
     }
 
     @MainActor
@@ -187,8 +192,17 @@ final class HarnessEndToEndUITests: XCTestCase {
     }
 
     @MainActor
-    private func captureScreenshot(name: String, env: [String: String]) {
+    private func captureScreenshot(name: String, env: [String: String]) throws {
         let screenshot = XCUIScreen.main.screenshot()
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let brightness = try XCTUnwrap(context.data).load(as: UInt8.self)
+        XCTAssertEqual(brightness < 128, name.contains("dark"), "Unexpected appearance for \(name)")
         let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
@@ -196,9 +210,9 @@ final class HarnessEndToEndUITests: XCTestCase {
 
         if let dir = env["HARNESS_SCREENSHOT_DIR"], !dir.isEmpty {
             let dirURL = URL(fileURLWithPath: dir, isDirectory: true)
-            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
             let fileURL = dirURL.appendingPathComponent("\(name).png")
-            try? screenshot.pngRepresentation.write(to: fileURL)
+            try screenshot.pngRepresentation.write(to: fileURL)
         }
     }
 }
