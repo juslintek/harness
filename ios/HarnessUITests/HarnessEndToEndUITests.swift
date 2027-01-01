@@ -138,12 +138,15 @@ final class HarnessEndToEndUITests: XCTestCase {
         let sentMessage = app.staticTexts["Hello from XCUITest"].firstMatch
         XCTAssertTrue(sentMessage.waitForExistence(timeout: 5.0))
 
-        let chatBackButton = app.navigationBars.buttons.element(boundBy: 0)
-        if chatBackButton.exists {
-            chatBackButton.tap()
-        }
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "HARNESS_RESET_STATE")
+        app.launchEnvironment.removeValue(forKey: "HARNESS_TEST_PAIR_CODE")
+        app.launchEnvironment.removeValue(forKey: "HARNESS_TEST_ORIGIN")
+        XCUIDevice.shared.appearance = .dark
+        app.launchArguments += ["-AppleInterfaceStyle", "Dark"]
+        app.launch()
+        XCTAssertTrue(app.buttons["button.halt"].waitForExistence(timeout: 8), "Expected restored admin session")
 
-        // 6. Workspace tab: Dashboard & Memory Vault
         tapTab(named: "Workspace", identifier: "tab.workspace", in: app)
         XCTAssertTrue(app.navigationBars["Workspace"].waitForExistence(timeout: 5.0))
 
@@ -154,9 +157,6 @@ final class HarnessEndToEndUITests: XCTestCase {
         let memoryNote = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", expectedNote)).firstMatch
         XCTAssertTrue(memoryNote.waitForExistence(timeout: 6.0), "Expected seeded memory note")
 
-        // 7. Dark mode screenshot
-        XCUIDevice.shared.appearance = .dark
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
         captureScreenshot(name: "e2e-dark-workspace", env: env)
     }
 

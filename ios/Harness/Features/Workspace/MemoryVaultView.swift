@@ -259,7 +259,7 @@ public struct MemoryVaultView: View {
                                 StatusBadge(text: lesson.scope, color: StudioNorthTheme.link)
                             }
 
-                            if lesson.status == "pending" && (store.isOrgAdmin || store.isInstanceAdmin) {
+                            if lesson.status == "pending" && store.canManageLessons() {
                                 HStack(spacing: 8) {
                                     Button("Accept") {
                                         Task {

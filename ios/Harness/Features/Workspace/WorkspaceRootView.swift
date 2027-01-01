@@ -74,8 +74,7 @@ public struct WorkspaceRootView: View {
                             apiClient: store.currentAPIClient(),
                             orgSlug: activeOrgSlug,
                             orgId: activeOrgId,
-                            isOrgAdmin: isOrgAdmin,
-                            isInstanceAdmin: store.isInstanceAdmin
+                            canManageLessons: { isOrgAdmin || store.isInstanceAdmin }
                         ))
                     case .account:
                         AccountSettingsView(store: AccountStore(

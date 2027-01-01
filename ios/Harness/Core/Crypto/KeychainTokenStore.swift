@@ -79,8 +79,16 @@ public final class KeychainTokenStore: Sendable {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
-            return nil
+        return try Self.readData(status: status, value: result)
+    }
+
+    static func readData(status: OSStatus, value: AnyObject?) throws -> Data? {
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+        guard let data = value as? Data else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecDecode))
         }
         return data
     }

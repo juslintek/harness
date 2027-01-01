@@ -9,6 +9,7 @@ public struct PairEnrollView: View {
     @State private var email = ""
     @State private var name = ""
     @State private var recoveryCodes: [String] = []
+    @State private var enrollmentSessionError: String?
     @State private var pairCode: String = ""
     @State private var isScanning = false
     @State private var isSubmitting = false
@@ -31,11 +32,12 @@ public struct PairEnrollView: View {
                             .font(.body.monospaced())
                             .textSelection(.enabled)
                             .privacySensitive()
-                        if let failure = store.errorMessage {
+                        if let failure = enrollmentSessionError ?? store.errorMessage {
                             Text(failure).foregroundStyle(StudioNorthTheme.danger)
                         }
                         ActionPill(title: "I saved my codes") {
-                            if store.instances.isEmpty {
+                            if enrollmentSessionError != nil || store.instances.isEmpty {
+                                enrollmentSessionError = nil
                                 recoveryCodes = []
                                 pairCode = ""
                                 enrolling = false
@@ -204,8 +206,16 @@ public struct PairEnrollView: View {
         Task {
             do {
                 if enrolling {
-                    recoveryCodes = try await store.enroll(origin: address, code: code, email: cleanEmail, name: cleanName)
-                    if recoveryCodes.isEmpty { dismiss() }
+                    let enrollment = try await store.enroll(origin: address, code: code, email: cleanEmail, name: cleanName)
+                    recoveryCodes = enrollment.recoveryCodes
+                    enrollmentSessionError = enrollment.sessionError
+                    if recoveryCodes.isEmpty {
+                        if let enrollmentSessionError {
+                            errorMessage = enrollmentSessionError
+                        } else {
+                            dismiss()
+                        }
+                    }
                 } else {
                     try await store.pair(origin: address, code: code)
                     dismiss()

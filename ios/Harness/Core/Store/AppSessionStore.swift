@@ -41,13 +41,16 @@ public final class AppSessionStore: @unchecked Sendable {
             pendingDeepLink = nil
             pendingGuardDecision = nil
             isHaltSheetPresented = false
-            isHalted = false
         }
     }
     public var selectedTab: AppTab = .approvals
     public var pendingDeepLink: URL?
     public var pendingGuardDecision: (approvalId: String, decision: String)?
-    public var isHalted: Bool = false
+    private var haltedByInstance: [String: Bool] = [:]
+    public var isHalted: Bool {
+        guard let activeInstanceId else { return false }
+        return haltedByInstance[activeInstanceId] ?? false
+    }
     public var isPairingSheetPresented: Bool = false
     public var isOnboardingSheetPresented: Bool = false
     public var isHaltSheetPresented: Bool = false
@@ -112,7 +115,7 @@ public final class AppSessionStore: @unchecked Sendable {
         HarnessAPIClient(
             origin: instance.origin,
             tokenProvider: { [keychain] in keychain.getToken(for: instance.id) },
-            sessionIdProvider: { instance.sessionId },
+            sessionIdProvider: { [registry] in registry.loadInstances().first { $0.id == instance.id }?.sessionId },
             signer: signer,
             session: session
         )
@@ -222,7 +225,7 @@ public final class AppSessionStore: @unchecked Sendable {
     }
 
     @MainActor
-    public func enroll(origin: String, code: String, email: String, name: String, deviceName: String = "iPhone") async throws -> [String] {
+    public func enroll(origin: String, code: String, email: String, name: String, deviceName: String = "iPhone") async throws -> (recoveryCodes: [String], sessionError: String?) {
         guard let signer else { throw DeviceKeySignerError.keyGenerationFailed }
         let client = HarnessAPIClient(origin: origin, tokenProvider: { nil }, signer: signer, session: session)
         let options = try await client.postEnrollOptions(code: code, MobileEnrollOptionsRequest(email: email, name: name, deviceName: deviceName))
@@ -238,9 +241,10 @@ public final class AppSessionStore: @unchecked Sendable {
         do {
             try await saveSession(origin: client.origin, token: verified.token, deviceId: verified.deviceId, user: verified.user)
         } catch {
-            errorMessage = error.localizedDescription
+            let failure = "Enrollment succeeded, but this device could not save the session. Save your recovery codes and pair again. \(error.localizedDescription)"
+            return (verified.recoveryCodes, failure)
         }
-        return verified.recoveryCodes
+        return (verified.recoveryCodes, nil)
     }
 
     @MainActor
@@ -286,21 +290,17 @@ public final class AppSessionStore: @unchecked Sendable {
             orgs: [],
             selectedOrgSlug: previous?.selectedOrgSlug ?? ""
         )
+        let previousSelection = activeInstanceId
         try keychain.saveToken(token, for: record.id)
         instances.append(record)
         registry.saveInstances(instances)
         activeInstanceId = record.id
-        await refreshActiveSession()
+        await refreshActiveSession(fallbackInstanceId: previousSelection)
         guard instances.contains(where: { $0.id == record.id }) else { throw HarnessAPIError.unauthorized }
-        if let previous, activeInstance?.id == record.id, activeInstance?.sessionId != nil {
-            instances.removeAll { $0.id == previous.id }
-            registry.saveInstances(instances)
-            keychain.deleteToken(for: previous.id)
-        }
     }
 
     @MainActor
-    public func refreshActiveSession() async {
+    public func refreshActiveSession(fallbackInstanceId: String? = nil) async {
         guard let active = activeInstance, refreshingInstanceId != active.id else { return }
         refreshingInstanceId = active.id
         defer {
@@ -326,14 +326,33 @@ public final class AppSessionStore: @unchecked Sendable {
                 updated.selectedOrgSlug = me.orgs.first(where: { !$0.personal && $0.slug != "personal" })?.slug ?? me.orgs.first?.slug ?? "personal"
             }
             instances[index] = updated
+            let origin = DeepLinkRouter.normalizeOrigin(updated.origin)
+            let replaced = instances[..<index].filter {
+                $0.user.id == updated.user.id && DeepLinkRouter.normalizeOrigin($0.origin) == origin
+            }
+            let replacedIds = Set(replaced.map(\.id))
+            instances.removeAll { replacedIds.contains($0.id) }
             registry.saveInstances(instances)
+            for id in replacedIds {
+                haltedByInstance[id] = nil
+                keychain.deleteToken(for: id)
+            }
             errorMessage = nil
+            if me.user.instanceAdmin {
+                let priorState = haltedByInstance[active.id]
+                guard let request = try? client.buildRequest(path: "/api/halt"),
+                      let state: HaltResponse = try? await client.send(request, allowStepUpRetry: false),
+                      !Task.isCancelled, activeInstanceId == active.id,
+                      haltedByInstance[active.id] == priorState else { return }
+                haltedByInstance[active.id] = state.halted
+            }
         } catch HarnessAPIError.unauthorized {
             guard !Task.isCancelled, activeInstanceId == active.id else { return }
             keychain.deleteToken(for: active.id)
             registry.removeInstance(id: active.id)
             instances = registry.loadInstances()
-            activeInstanceId = instances.first?.id
+            haltedByInstance[active.id] = nil
+            activeInstanceId = instances.first(where: { $0.id == fallbackInstanceId })?.id ?? instances.first?.id
             isOnboardingSheetPresented = instances.isEmpty && !isPairingSheetPresented
             errorMessage = HarnessAPIError.unauthorized.localizedDescription
         } catch {
@@ -347,8 +366,9 @@ public final class AppSessionStore: @unchecked Sendable {
         guard let active = activeInstance else { return }
         let client = apiClient(for: active)
         let res = try await client.postHalt(HaltRequest(halted: halted))
+        guard instances.contains(where: { $0.id == active.id }) else { return }
+        haltedByInstance[active.id] = res.halted
         guard activeInstanceId == active.id else { return }
-        isHalted = res.halted
         isHaltSheetPresented = false
     }
 }

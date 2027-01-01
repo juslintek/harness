@@ -61,6 +61,9 @@ async function sendApns(
   const host = config.apnsSandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
   const url = config.apnsEndpoint ?? `https://${host}/3/device/${encodeURIComponent(env.pushToken)}`;
   const token = await config.apnsProviderToken?.();
+  if (config.apnsProviderToken && (!token || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))) {
+    throw new Error("Invalid APNs provider token");
+  }
   const alert = TITLES[env.kind] ?? { title: "Harness Notification", body: "New notification" };
   const payload = {
     aps: {
